@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { targetFor, UNVERIFIED, SPEND } from './t3-target.mjs';
-import { pendingKey, pendingLive, protectTarget, targets } from './ownership.mjs';
+import { indexedStarts, indexStart, pendingKey, pendingLive, PENDING_MS, protectTarget, targets, worktreeKey } from './ownership.mjs';
 import { readFileSync, openSync, readSync, closeSync, fstatSync, statSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { processRow, hostProcessIn } from './processes.mjs';
 import { programs, base, toolCommand, runnerPrograms } from './shell.mjs';
 import { check, hash } from '../src/value.mjs';
-import { UNSUPPORTED_SETUP } from '../src/core.mjs';
+import { canonicalPath, gitCommonDirectory } from '../src/config.mjs';
+import { reached, tick, values, UNSUPPORTED_SETUP } from '../src/core.mjs';
 import { timeLeft } from '../src/store.mjs';
 import { canWithdraw, limited } from '../src/runtime.mjs';
 
@@ -188,9 +189,23 @@ const NAMES = {
 export const T3_ISSUES = Object.freeze({
   host: host =>
     `${UNSUPPORTED_SETUP} Hurry Up does not support ${NAMES[host] ?? host} inside T3 Code, so this limit cannot be enforced here (inside T3 Code it works with Claude Code, Codex and Antigravity). Tell the user and do no task work.`,
-  records: `${UNSUPPORTED_SETUP} Hurry Up cannot find T3 Code's records for this session, so it cannot tell what the user asked for. Tell the user and do no task work.`,
-  shape: `${UNSUPPORTED_SETUP} Hurry Up cannot read this T3 Code version's records (they changed), so it cannot tell what the user asked for. Tell the user and do no task work.`,
-  message: `${UNSUPPORTED_SETUP} Hurry Up could not match this message to T3 Code's record of it, so it cannot tell what the user asked for. Tell the user and do no task work.`,
+  records: `${UNSUPPORTED_SETUP} Hurry Up cannot find T3 Code's records for the running session. Reopen the thread and send the request again. Do no task work.`,
+  server: `${UNSUPPORTED_SETUP} Hurry Up cannot find T3 Code's records because the local server could not be identified. Restart T3 Code and resend the request. Do no task work.`,
+  busy: `${UNSUPPORTED_SETUP} T3 Code's database is busy. Wait for T3 to finish saving, then resend the request. Do no task work.`,
+  predecessor: 'T3 Code could not verify the earlier run for this continuation. Send a fresh request in the original thread.',
+  missing: 'The parent request is missing. Ask the parent to restart the helper under its current limit.',
+  stale: 'The active T3 provider changed. Delegate from the current provider session.',
+  different: 'The helper belongs to a different request. Start a new helper for the current request.',
+  ambiguous: 'More than one pending helper could match this task. Wait for the other starts or give each task a distinct description.',
+  workspace: 'Hurry Up could not note this helper without a workspace. Open the project and try again.',
+  size: 'Hurry Up could not note this helper because the task exceeds 256 KiB. Shorten the task and try again.',
+  environment: 'Hurry Up cannot verify this T3 server’s local environment. Remove environmentId to delegate locally.',
+  global:
+    'A worktree helper needs verified global Hurry Up hooks. Install and approve them on the target profile and check the checkout for disabled hooks.',
+  lineage:
+    'Hurry Up cannot verify this worktree helper’s checkout and parent attempt. Retry from the original checkout with shared isolation.',
+  shape: `${UNSUPPORTED_SETUP} Hurry Up cannot read this T3 Code version's records (they changed), so it cannot tell what the user asked for. Reopen the thread and resend the request. Do no task work.`,
+  message: `${UNSUPPORTED_SETUP} Hurry Up could not match this message to T3 Code's record of it, so it cannot tell what the user asked for. Reopen the thread and resend the request. Do no task work.`,
   helper:
     "Hurry Up could not read T3 Code's records of this helper's parent, so it cannot tell whether the parent's limit applies to it; the turn is stopped. Start the helper again.",
   unsure:
@@ -198,9 +213,9 @@ export const T3_ISSUES = Object.freeze({
   crowded:
     'Hurry Up is already waiting for 16 helpers in this folder to start, and keeps a helper under the limit only once it has noted it. Wait for those helpers to start, then start this one.',
   unnoted:
-    "Hurry Up could not note this helper, so it could not keep it under the limit if T3 Code's records cannot be read as it starts. Try again.",
+    'Hurry Up could not note this helper, because local routing storage could not be updated. Check free space and file access, then retry.',
   isolated:
-    'Hurry Up cannot note a helper that T3 Code starts in a checkout of its own (isolation "worktree"), so it could not keep it under the limit if T3 Code\'s records cannot be read as it starts. Delegate it in this checkout (leave isolation out, or "shared").'
+    'Hurry Up cannot note a helper that T3 Code starts in a checkout of its own (isolation "worktree") without a verified Git repository. Delegate it in this checkout (leave isolation out, or "shared").'
 });
 export const T3_KEPT =
   "HURRYUP: Hurry Up could not match this turn to T3 Code's records, so the earlier request's limit (or its open question) still applies to it. If the user asked for something new, tell them.";
@@ -245,6 +260,7 @@ const json = text => {
     return null;
   }
 };
+const budget = () => check(timeLeft(HOOK_REST_MS + 1) > HOOK_REST_MS, 'deadline', "No time left to read the T3 Code thread's runs.");
 const P = 'orchestration_v2_projection_';
 
 /** Read-only lookups in one T3 state folder. Each call opens the database and closes it again. */
@@ -302,6 +318,7 @@ export class T3Records {
           `SELECT provider_thread_id AS id, thread_id AS thread, provider_instance_id AS instance FROM ${P}provider_threads WHERE driver = ? AND json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?`
         )
         .all(driver, native)
+        .map(r => ({ ...r, native }))
     );
     const thread = rows[0]?.thread;
     return thread && rows.every(r => r.thread === thread) ? { thread, providers: rows } : null;
@@ -320,7 +337,9 @@ export class T3Records {
       id = run.payload?.userMessageId;
     const message =
       typeof id === 'string'
-        ? db.prepare(`SELECT message_id AS id, run_id AS run, role, payload_json FROM ${P}messages WHERE message_id = ?`).get(id)
+        ? db
+            .prepare(`SELECT message_id AS id, run_id AS run, role, payload_json FROM ${P}messages WHERE message_id = ? AND thread_id = ?`)
+            .get(id, thread)
         : null;
     return message?.role === 'user' && message.run === run.id ? { thread: provider, run, message: json(message.payload_json) } : null;
   }
@@ -333,50 +352,102 @@ export class T3Records {
       .map(r => json(r.payload_json))
       .filter(p => source(p) === 'user');
   }
-  // The run, at or before `ordinal`, that started the request `ordinal` belongs to: the latest one T3 did not start to
-  // continue an earlier one, as Hurry Up records it (a run it kept is recorded by its own id); null when T3 started every run
-  // before it to continue an earlier one. Runs are read 64 at a time, as far back as the thread goes; a page that would reach
-  // into the time the rest of the hook needs (HOOK_REST_MS) is not read, and the thread is then unread (an error, never null).
+  // Explicit links can skip intervening unrelated requests. Follow only strictly earlier runs
+  // in this thread. Older implicit deliveries fall back to the preceding run, in bounded pages.
   request(db, thread, ordinal) {
     const page = db.prepare(
-      `SELECT r.run_id AS id, r.ordinal, m.payload_json AS message FROM ${P}runs r LEFT JOIN ${P}messages m ON m.message_id = json_extract(r.payload_json, '$.userMessageId') WHERE r.thread_id = ? AND r.ordinal <= ? ORDER BY r.ordinal DESC LIMIT 64`
+      `SELECT r.run_id AS id, r.ordinal, r.payload_json AS run, m.payload_json AS message FROM ${P}runs r
+       LEFT JOIN ${P}messages m ON m.message_id = json_extract(r.payload_json, '$.userMessageId') AND m.run_id = r.run_id AND m.thread_id = r.thread_id AND m.role = 'user'
+       WHERE r.thread_id = ? AND r.ordinal <= ? ORDER BY r.ordinal DESC LIMIT 64`
     );
-    for (let at = ordinal; ;) {
+    const earlier = db.prepare(`SELECT ordinal FROM ${P}runs WHERE thread_id = ? AND run_id = ? AND ordinal < ?`);
+    let at = ordinal,
+      expected;
+    scan: for (;;) {
       const runs = page.all(thread, at);
-      for (const r of runs) if (source(json(r.message)) !== 'continue') return r.id;
+      check(!expected || (runs[0]?.id === expected && json(runs[0].message)), 'predecessor', T3_ISSUES.predecessor);
+      expected = null;
+      for (const row of runs) {
+        const message = json(row.message),
+          run = json(row.run);
+        const link = predecessor(message, run);
+        if (link !== undefined) {
+          check(typeof link === 'string' && link, 'predecessor', T3_ISSUES.predecessor);
+          budget();
+          const prior = earlier.get(thread, link, row.ordinal);
+          check(prior, 'predecessor', T3_ISSUES.predecessor);
+          expected = link;
+          at = prior.ordinal;
+          continue scan;
+        }
+        if (source(message) !== 'continue') return row.id;
+      }
       if (runs.length < 64) return null;
-      check(timeLeft(HOOK_REST_MS + 1) > HOOK_REST_MS, 'deadline', "No time left to read the T3 Code thread's runs.");
+      budget();
       at = runs.at(-1).ordinal - 1;
     }
   }
-  // The delegated-task records of child thread `child` (of parent thread `parent` only, when given; null for more than 64):
-  // each with its id, the parent thread, the provider instance (the helper's), the ordinal of the parent's run it is recorded
-  // under, the provider instance that run ran on then (delegator: that of the run's attempt whose root node the record's
-  // parent node is under, which a later restart of the run in another attempt does not change; null when not recorded),
-  // whether the user's own message made it (byUser), and whether it is a follow-up. A message to a child whose task has
-  // published its result starts a follow-up task (Orchestrator.ts recordSubagentFollowup): a record of its own, under the
-  // parent's run of the time, that the child's run answering it names (delegatedTaskId). The original record is the one no
-  // run of the child names.
-  tasks(db, child, parent = null) {
-    const rows = db
-      .prepare(
-        `SELECT s.subagent_id AS id, s.run_id AS run, s.thread_id AS parent, s.provider_instance_id AS instance, r.ordinal, (SELECT a.provider_instance_id FROM ${P}nodes n JOIN ${P}run_attempts a ON a.root_node_id = n.root_node_id AND a.run_id = s.run_id WHERE n.node_id = s.parent_node_id LIMIT 1) AS delegator, json_extract(s.payload_json, '$.createdBy') = 'user' AS byUser, EXISTS (SELECT 1 FROM ${P}runs c WHERE c.thread_id = s.child_thread_id AND json_extract(c.payload_json, '$.delegatedTaskId') = s.subagent_id) AS followup FROM ${P}subagents s LEFT JOIN ${P}runs r ON r.run_id = s.run_id AND r.thread_id = s.thread_id WHERE s.child_thread_id = ? AND (? IS NULL OR s.thread_id = ?) LIMIT 65`
-      )
-      .all(child, parent, parent);
-    return rows.length > 64 ? null : rows.map(r => ({ ...r, byUser: r.byUser === 1, followup: r.followup === 1 }));
+  // A rejected predecessor cannot answer a question, but must not lock a new,
+  // independently verified human request out of the thread.
+  previous(db, thread, now) {
+    const kind = source(now.message);
+    if (kind !== 'agent' && kind !== 'user') return null;
+    try {
+      return this.request(db, thread, now.run.ordinal - 1);
+    } catch (error) {
+      if (kind === 'user' && error.code === 'predecessor') return null;
+      throw error;
+    }
   }
-  // The delegated-task record a run of child thread `child` answers (`task`: the run's delegatedTaskId), or null. Whatever
-  // its origin (delegate_task's app_owned, provider_native, or one Hurry Up does not know): a helper of a request under a
-  // limit joins it. A follow-up the parent sent is its own record; a run that names none, or a follow-up the user's own
-  // message made (typed into the child, or T3 resuming it after a usage limit), answers the original: the user's input in a
-  // helper thread starts no work for the parent's request of the time.
+  // A follow-up has its own task id. A user's follow-up still answers the original task.
+  // Query named tasks directly; history for ownership checks has no fixed length.
+  tasks(db, child, task = null) {
+    const query = db.prepare(
+      `SELECT s.subagent_id AS id, s.run_id AS run, s.thread_id AS parent, s.provider_instance_id AS instance, r.ordinal,
+        a.provider_instance_id AS delegator, a.root_node_id AS attempt, s.parent_node_id AS node,
+        json_extract(s.payload_json, '$.createdBy') = 'user' AS byUser,
+        EXISTS (SELECT 1 FROM ${P}runs c WHERE c.thread_id = s.child_thread_id AND json_extract(c.payload_json, '$.delegatedTaskId') = s.subagent_id) AS followup
+       FROM ${P}subagents s LEFT JOIN ${P}runs r ON r.run_id = s.run_id AND r.thread_id = s.thread_id
+       LEFT JOIN ${P}nodes n ON n.node_id = s.parent_node_id AND n.thread_id = s.thread_id AND n.run_id = s.run_id
+       LEFT JOIN ${P}run_attempts a ON a.root_node_id = n.root_node_id AND a.run_id = s.run_id AND a.thread_id = s.thread_id
+       WHERE s.child_thread_id = ? ${task === null ? '' : 'AND s.subagent_id = ?'} AND s.subagent_id > ?
+       ORDER BY s.subagent_id LIMIT 64`
+    );
+    const out = [],
+      params = task === null ? [child] : [child, task];
+    for (;;) {
+      const rows = query.all(...params, out.at(-1)?.id ?? '');
+      for (const r of rows) out.push({ ...r, byUser: r.byUser === 1, followup: r.followup === 1 });
+      if (rows.length < 64) return out;
+      budget();
+    }
+  }
+  workspace(db, thread) {
+    const row = db.prepare(`SELECT project_id AS project, payload_json FROM ${P}threads WHERE thread_id = ?`).get(thread);
+    if (!row) return null;
+    const payload = json(row.payload_json);
+    check(payload, 'predecessor', T3_ISSUES.lineage);
+    return { project: row.project, path: payload.worktreePath, lineage: payload.lineage, fork: payload.forkedFrom };
+  }
+  // null means independent. An unresolved child must never be handled as a new root.
   delegated(db, child, task = null) {
+    if (task !== null) {
+      const named = typeof task === 'string' && this.tasks(db, child, task)[0];
+      if (!named) return { unresolved: true };
+      if (!named.byUser) return named;
+    }
     const rows = this.tasks(db, child);
-    if (!rows) return null;
-    const named = typeof task === 'string' ? rows.find(r => r.id === task) : null,
-      original = rows.filter(r => !r.followup);
-    if (typeof task === 'string' && !named) return null;
-    return named && !named.byUser ? named : original.length === 1 ? original[0] : null;
+    if (!rows.length) {
+      const workspace = this.workspace(db, child);
+      if (
+        workspace?.lineage?.relationshipToParent !== 'subagent' &&
+        workspace?.fork?.type !== 'node' &&
+        (!workspace?.lineage?.parentThreadId || workspace.lineage.relationshipToParent === 'fork')
+      )
+        return null;
+    }
+    const original = rows.filter(r => !r.followup);
+    return original.length === 1 ? original[0] : { unresolved: true };
   }
   // Whether thread `thread` has a message queued to run after the current one, other than run `except`: T3 starts it once
   // that run ends, or once the one it waits behind is gone.
@@ -385,11 +456,18 @@ export class T3Records {
       db.prepare(`SELECT 1 FROM ${P}runs WHERE thread_id = ? AND status = 'queued' AND run_id IS NOT ? LIMIT 1`).get(thread, except)
     );
   }
+  attempt(db, run, thread, instance) {
+    const current = db
+      .prepare(`SELECT root_node_id AS root,provider_thread_id AS provider,provider_instance_id AS instance
+      FROM ${P}run_attempts WHERE run_id=? AND thread_id=? ORDER BY attempt_ordinal DESC LIMIT 1`)
+      .get(run.id, thread);
+    return current?.instance === instance && current.provider === run.providerThread ? current.root : null;
+  }
   // A delegated task's first run identifies its provider and task even after the run ends.
   firstRun(db, thread) {
     const r = db
       .prepare(
-        `SELECT r.provider_thread_id AS providerThread, m.payload_json AS message FROM ${P}runs r LEFT JOIN ${P}messages m ON m.message_id = json_extract(r.payload_json, '$.userMessageId') WHERE r.thread_id = ? AND r.ordinal = 1`
+        `SELECT r.provider_thread_id AS providerThread, m.payload_json AS message FROM ${P}runs r LEFT JOIN ${P}messages m ON m.message_id = json_extract(r.payload_json, '$.userMessageId') AND m.thread_id = r.thread_id AND m.run_id = r.run_id AND m.role = 'user' WHERE r.thread_id = ? AND r.ordinal = 1`
       )
       .get(thread);
     return { providerThread: r?.providerThread, message: json(r?.message) };
@@ -412,8 +490,17 @@ export class T3Records {
         rows.some(r => r.parent !== thread || r.instance !== rows[0].instance)
       )
         return null;
-      const requests = new Set(rows.map(r => this.request(db, thread, r.ordinal)));
-      return { instance: rows[0].instance, requests: [...requests] };
+      const ordinals = new Set(rows.map(r => r.ordinal));
+      const requests = new Set([...ordinals].map(ordinal => this.request(db, thread, ordinal)));
+      const workspace = this.workspace(db, child);
+      return {
+        instance: rows[0].instance,
+        requests: [...requests],
+        thread: child,
+        node: rows.find(r => !r.followup).id,
+        workspace,
+        sharedPath: workspace?.path ? this.workspace(db, thread)?.path : null
+      };
     });
   }
 }
@@ -424,6 +511,18 @@ export class T3Records {
 // /compact of an idle Claude thread, IdleCompactionService), 'agent' (an agent's message through T3's tools: to another
 // thread, a new thread's first message, an agent's schedule), or null.
 const object = v => Boolean(v) && typeof v === 'object';
+// These server-authored messages need run metadata as well as provenance.
+function predecessor(p, run) {
+  if (p?.createdBy === 'agent' && p.creationSource === 'server') {
+    if (String(p.id).startsWith('limit-resume:')) return run?.usageLimitContinuationOfRunId ?? null;
+    if (object(p.delegatedCompletion)) return p.delegatedCompletion.parentRunId;
+    if (object(p.notification)) return run?.restartContinuationOfRunId;
+  }
+  if (p?.createdBy === 'user' && p.creationSource === 'web' && p.notification?.source?.kind === 'system')
+    return run?.manualContinuationOfRunId ?? null;
+  if (p?.createdBy === 'user' && p.creationSource === 'server' && String(p.id).startsWith('limit-resume:'))
+    return run?.usageLimitContinuationOfRunId;
+}
 export function source(p) {
   if (!object(p)) return null;
   const { createdBy: by, creationSource: from } = p;
@@ -638,15 +737,15 @@ export function sameText(prompt, p) {
 const verified = new WeakMap();
 function checked(c) {
   const server = c.t3();
-  if (!server?.stateDir) return { issue: T3_ISSUES.records };
+  if (!server?.stateDir) return { issue: T3_ISSUES.server };
   if (!verified.has(server)) {
     const build = t3Build(server.serverArgs, { comm: server.serverComm, version: server.serverVersion }),
       records = new T3Records(server.stateDir);
     let result;
     try {
       result = records.shape() ? { records } : { issue: T3_ISSUES.shape };
-    } catch {
-      result = { issue: T3_ISSUES.records };
+    } catch (error) {
+      result = { issue: passing(error, records.path) ? T3_ISSUES.busy : T3_ISSUES.records };
     }
     verified.set(server, {
       result,
@@ -661,26 +760,193 @@ function checked(c) {
 // How long a turn waits for T3 to record it: a session's first turn, and any later one.
 const FIRST_WAIT_MS = 4000,
   LATER_WAIT_MS = 1000;
-// A helper started under a limit (delegate_task allowed at its parent's PreToolUse) is noted by the folder it starts in (T3
-// starts it in its parent's workspace; one that delegate_task's isolation starts in a new worktree cannot be noted): the
-// text T3 sends it (OrchestratorMcpService taskPrompt, the task trimmed as T3's schema trims it), its parent's request and
-// provider instance. A new session whose T3 records cannot be read joins the parent whose noted task its first prompt is; one
-// whose first prompt matches no note in a folder with notes, or the notes of more than one request, may be a helper all the
-// same, and is stopped; so is an agent's new session there whose delegation T3 has not recorded in time (t3Turn). A note is
-// done with once T3's records show a helper of its request, whose thread T3 started with its task, joined (t3Joined,
-// t3Reconcile), and is removed; each helper thread ends one note at most, which its claim (kept by T3 thread, request and
-// provider instance) records, however many native sessions T3 runs it in (a resume that cannot resume starts one). Otherwise
-// it lapses after PENDING_MS. A folder holds at most PENDING_MAX notes: another delegate_task call there, or one that cannot
-// be noted, is refused.
+// A shared start is indexed by folder. An isolated start is indexed by Git common
+// directory until T3 publishes a checkout, child node and delegating attempt.
 const PENDING_MAX = 16,
   PENDING_TEXT = 256 * 1024;
 const endedKey = (thread, binding) => ({ t3Ended: hash([thread, hash(binding.root), binding.t3.instance]) });
-const noted = (prompt, p) => typeof prompt === 'string' && sameText(prompt, { text: p.text, attachments: [] });
+function noted(prompt, p, message) {
+  const sender = p.parent.t3?.thread;
+  const expected = { text: p.text, createdBy: 'agent', creationSource: 'mcp', senderThreadId: sender };
+  if (
+    message &&
+    (source(message) !== 'agent' || (message.senderThreadId !== undefined && message.senderThreadId !== sender) || message.text !== p.text)
+  )
+    return false;
+  return sameText(prompt, expected);
+}
 const sameParent = (p, root, instance) => hash(p.parent.root) === hash(root) && (p.targetInstance ?? p.instance) === instance;
-const waiting = (c, cwd) =>
-  pendingLive(c.t3Store.read(pendingKey(cwd)), c.runtime.now().wall).filter(
-    p => targets(p, c.install.installationId) || (!p.targetInstallationId && c.t3Store === c.bindings)
-  );
+function waiting(c, cwd) {
+  const now = c.runtime.now().wall,
+    store = c.t3Store,
+    common = gitCommonDirectory(cwd);
+  const keys = [pendingKey(cwd), ...(common ? [worktreeKey(common)] : [])];
+  return keys.flatMap(key => [
+    ...pendingLive(store.read(key), now).filter(
+      p => targets(p, c.install.installationId) || (!p.targetInstallationId && store === c.bindings)
+    ),
+    ...(c.t3()?.unknown ? indexedStarts(c, key, now) : [])
+  ]);
+}
+function globalTarget(c, binding, target, cwd) {
+  // verify bypasses the running-profile shortcut. Pin a missing selector to the parent's instance.
+  const selected = target?.providerInstanceId || target?.driverKind ? target : { ...target, providerInstanceId: binding.t3.instance };
+  // Never accept a driver-only fallback to the running caller when the registry is absent.
+  if (!c.t3()?.stateDir || !statSync(join(c.t3().stateDir, 'settings.json'), { throwIfNoEntry: false })?.size)
+    return { issue: T3_ISSUES.global };
+  const result = targetFor(c, binding, selected, cwd, T3_DRIVERS, { verify: true, requireGlobal: true });
+  if (result.issue) return { issue: result.issue === UNVERIFIED ? T3_ISSUES.global : result.issue };
+  const installations = result.installations.filter(i => i.scope === 'global');
+  return installations.length ? { ...result, installations } : { issue: T3_ISSUES.global };
+}
+function isolatedTarget(c, binding, target, cwd) {
+  const common = gitCommonDirectory(cwd);
+  if (!common || !existsSync(join(cwd, '.git')) || c.t3Store === c.bindings) return { issue: T3_ISSUES.isolated };
+  const { records, issue } = checked(c);
+  if (!records) return { issue };
+  const launch = records.read(db => {
+    const t = binding.t3,
+      provider = records.thread(db, [t.native ?? binding.session], T3_DRIVERS[c.install.host]);
+    const current = provider?.thread === t.thread && records.running(db, provider);
+    if (!current || current.thread.instance !== t.instance) return null;
+    const workspace = records.workspace(db, t.thread);
+    if (target?.projectId && target.projectId !== workspace?.project) return null;
+    if (workspace?.path && gitCommonDirectory(workspace.path) !== common) return null;
+    const attempt = records.attempt(db, current.run, t.thread, t.instance);
+    return attempt ? { common, attempt, run: current.run.id, cwd: canonicalPath(cwd) } : null;
+  });
+  if (!launch) return { issue: T3_ISSUES.lineage };
+  return { ...globalTarget(c, binding, target, cwd), launch };
+}
+const worktreeClaim = (thread, node) => ({ t3Checkout: hash([thread, node]) });
+// Recheck hooks in the checkout that will actually receive a follow-up.
+function helperTarget(c, binding, helper, cwd) {
+  const target = { providerInstanceId: helper.instance },
+    workspace = helper.workspace;
+  const claim = c.t3Store.read(worktreeClaim(helper.thread, helper.node));
+  if (!claim && (!workspace?.path || (helper.sharedPath && canonicalPath(helper.sharedPath) === canonicalPath(workspace.path))))
+    return targetFor(c, binding, target, cwd, T3_DRIVERS);
+  if (
+    !claim ||
+    !workspace?.path ||
+    claim.cwd !== canonicalPath(workspace.path) ||
+    workspace.lineage?.parentThreadId !== binding.t3.thread ||
+    workspace.lineage.relationshipToParent !== 'subagent' ||
+    workspace.fork?.type !== 'node' ||
+    workspace.fork.nodeId !== helper.node ||
+    claim.root !== hash(binding.root) ||
+    claim.instance !== helper.instance ||
+    gitCommonDirectory(claim.cwd) !== claim.common
+  )
+    return { issue: T3_ISSUES.lineage };
+  const resolved = globalTarget(c, binding, target, claim.cwd);
+  if (resolved.issue) return resolved;
+  return resolved.installations.some(i => i.installationId === claim.installation) ? resolved : { issue: T3_ISSUES.global };
+}
+function expired(c, parent) {
+  const runtime = c.runtimeFor(parent),
+    receipt = runtime.receipt(parent.root);
+  if (!limited(receipt) || receipt.recovered || receipt.recoveredTerminal) return true;
+  const state = receipt.state;
+  tick(state, runtime.now());
+  return state.triggered || reached(state.intent.rule, values(state));
+}
+// T3's forkedFrom points at the subagent node, itself under the attempt which
+// launched the original task. A sibling with identical text cannot consume its note.
+function checkoutFor(c, records, thread, child, parent, first, input) {
+  const proof = records.read(db => {
+    const w = records.workspace(db, thread.thread);
+    if (!w?.path) return null;
+    const origin = records.workspace(db, child.parent);
+    if (origin?.path && canonicalPath(origin.path) === canonicalPath(w.path)) return null;
+    if (
+      w.lineage?.relationshipToParent !== 'subagent' ||
+      w.lineage.parentThreadId !== child.parent ||
+      w.fork?.type !== 'node' ||
+      typeof w.fork.nodeId !== 'string' ||
+      (origin && origin.project !== w.project)
+    )
+      return false;
+    const original = records.tasks(db, thread.thread, w.fork.nodeId)[0];
+    if (!original || original.followup || original.parent !== child.parent || original.instance !== thread.instance) return false;
+    const node = db
+      .prepare(
+        `SELECT 1 FROM ${P}nodes WHERE node_id=? AND parent_node_id=? AND root_node_id=? AND thread_id=? AND run_id=? AND kind='subagent'`
+      )
+      .get(original.id, original.node, original.attempt, original.parent, original.run);
+    return node && { cwd: canonicalPath(w.path), original };
+  });
+  if (proof === null) {
+    // A partially published checkout must not be mistaken for a shared child.
+    const common = gitCommonDirectory(input.cwd);
+    const starts = common && pendingLive(c.t3Store.read(worktreeKey(common)), c.runtime.now().wall);
+    if (
+      starts?.some(
+        p =>
+          targets(p, c.install.installationId) &&
+          p.launch?.attempt === child.attempt &&
+          sameParent(p, parent.root, thread.instance) &&
+          p.text === first?.text
+      )
+    )
+      return { block: T3_ISSUES.lineage };
+    return {};
+  }
+  if (!proof || typeof input.cwd !== 'string' || canonicalPath(input.cwd) !== proof.cwd) return { block: T3_ISSUES.lineage };
+  const { cwd, original } = proof,
+    common = gitCommonDirectory(cwd);
+  if (!common || !statSync(join(cwd, '.git')).isFile() || !parent.owner || expired(c, parent)) return { block: T3_ISSUES.lineage };
+  const target = globalTarget(c, parent, { providerInstanceId: thread.instance }, cwd);
+  if (target.issue || !target.installations.some(i => i.installationId === c.install.installationId))
+    return { block: target.issue ?? T3_ISSUES.global };
+  const prior = c.t3Store.read(worktreeClaim(thread.thread, original.id));
+  if (prior)
+    return prior.cwd === cwd &&
+      prior.common === common &&
+      prior.instance === thread.instance &&
+      prior.installation === c.install.installationId &&
+      (child.followup || prior.root === hash(parent.root))
+      ? { checkout: prior }
+      : { block: T3_ISSUES.different };
+  // Reserve exactly one launch for the verified child before returning it to the
+  // hook. Parallel hook deliveries for this child are safe, sibling claims are not.
+  return c.t3Store.transaction(worktreeKey(common), list => {
+    const live = pendingLive(list, c.runtime.now().wall);
+    const matches = live.filter(
+      p =>
+        targets(p, c.install.installationId) &&
+        p.launch?.common === common &&
+        p.launch.cwd !== cwd &&
+        p.launch.run === original.run &&
+        p.launch.attempt === original.attempt &&
+        p.delegatorInstance === original.delegator &&
+        p.parent.t3.thread === child.parent &&
+        sameParent(p, parent.root, thread.instance) &&
+        source(first) === 'agent' &&
+        first.senderThreadId === child.parent &&
+        first.text === p.text
+    );
+    if (matches.length !== 1) return { value: live, result: { block: matches.length ? T3_ISSUES.ambiguous : T3_ISSUES.lineage } };
+    const note = matches[0],
+      claimedBy = hash([thread.thread, original.id, cwd, c.install.installationId]);
+    if (note.claimedBy && note.claimedBy !== claimedBy) return { value: live, result: { block: T3_ISSUES.ambiguous } };
+    note.claimedBy = claimedBy;
+    return {
+      value: live,
+      result: {
+        checkout: {
+          id: note.id,
+          node: original.id,
+          cwd,
+          common,
+          installation: c.install.installationId,
+          instance: thread.instance,
+          root: hash(parent.root)
+        }
+      }
+    };
+  });
+}
 // The refusal of a delegate_task call under a limit that is not noted, or null.
 export function t3Delegating(c, binding, tool, args, cwd) {
   const unwrapped = t3Unwrap(tool, args);
@@ -694,7 +960,7 @@ export function t3Delegating(c, binding, tool, args, cwd) {
     try {
       const helper = ownHelper(c, binding, checked(c).records, inner?.threadId);
       if (!helper || elsewhere(c, name, inner)) return T3_ISSUES.helper;
-      const target = targetFor(c, binding, { providerInstanceId: helper.instance }, cwd, T3_DRIVERS);
+      const target = helperTarget(c, binding, helper, cwd);
       if (target.issue) return target.issue;
       for (const installation of target.installations)
         if (installation.installationId !== binding.root.installation) protectTarget(installation.directory, binding, c.runtime.now().wall);
@@ -708,14 +974,15 @@ export function t3Delegating(c, binding, tool, args, cwd) {
   // T3 refuses a task that is not text, or only spaces: no helper starts.
   const trimmed = typeof task === 'string' ? task.trim() : '';
   if (!trimmed) return null;
-  if (inner.isolation === 'worktree') return T3_ISSUES.isolated;
-  if (typeof cwd !== 'string' || !cwd || trimmed.length > PENDING_TEXT) return T3_ISSUES.unnoted;
+  if (typeof cwd !== 'string' || !cwd) return T3_ISSUES.workspace;
+  if (Buffer.byteLength(trimmed) > PENDING_TEXT) return T3_ISSUES.size;
   // T3 reads an argument given as null as one left out (McpHttpServer decodeAsAdvertised, 0.1.2).
   const text =
     role === undefined || role === null || role === 'general' ? trimmed : `Act as the ${role} sub-agent for this task.\n\n${trimmed}`;
   try {
-    if (elsewhere(c, 'delegate_task', inner)) return REMOTE;
-    const target = targetFor(c, binding, inner.target, cwd, T3_DRIVERS);
+    if (elsewhere(c, 'delegate_task', inner)) return remoteIssue(c);
+    const target =
+      inner.isolation === 'worktree' ? isolatedTarget(c, binding, inner.target, cwd) : targetFor(c, binding, inner.target, cwd, T3_DRIVERS);
     if (target.issue) return target.issue;
     // Publish a pre-upgrade local route before another installation has to look it up.
     if (!binding.owner && c.t3Store !== c.bindings) {
@@ -725,10 +992,11 @@ export function t3Delegating(c, binding, tool, args, cwd) {
     }
     const now = c.runtime.now().wall,
       store = c.t3Store,
-      key = pendingKey(cwd),
+      key = target.launch ? worktreeKey(target.launch.common) : pendingKey(cwd),
       ids = target.installations.map(i => i.installationId);
     const note = {
       id: randomUUID(),
+      ...(target.launch ? { launch: target.launch } : {}),
       text,
       parent: binding,
       instance: target.instance,
@@ -740,16 +1008,38 @@ export function t3Delegating(c, binding, tool, args, cwd) {
     };
     const issue = store.transaction(key, list => {
       const live = pendingLive(list, now);
-      if (live.length >= PENDING_MAX) return { value: live, result: T3_ISSUES.crowded };
+      if (live.length >= PENDING_MAX)
+        return {
+          value: live,
+          result:
+            T3_ISSUES.crowded +
+            ' The earliest note expires at ' +
+            new Date(Math.min(...live.map(p => p.at)) + PENDING_MS).toISOString() +
+            '.'
+        };
+      if (
+        target.launch &&
+        live.some(
+          p =>
+            p.launch?.attempt === target.launch.attempt &&
+            p.text === text &&
+            p.instance === target.instance &&
+            ids.some(id => targets(p, id))
+        )
+      )
+        return { value: live, result: T3_ISSUES.ambiguous };
       return { value: [...live, note], result: null };
     });
     if (issue) return issue;
     // Publish before claiming so even an immediately finished parent is protected. Never
     // hold the routing lock while acquiring a target lock, or two target locks together.
     try {
-      for (const installation of target.installations)
+      for (const installation of target.installations) {
+        const server = basename(store.directory);
+        if (store !== c.bindings) indexStart(installation.directory, server, key, now, canonicalPath(c.t3().stateDir));
         if (installation.installationId !== binding.root.installation)
-          protectTarget(installation.directory, binding, now, { server: basename(store.directory), cwd });
+          protectTarget(installation.directory, binding, now, { server, cwd, ...(target.launch ? { common: target.launch.common } : {}) });
+      }
       return null;
     } catch {
       store.transaction(key, list => ({ value: list.filter(p => p.id !== note.id) }));
@@ -771,7 +1061,7 @@ function noting(c, input) {
 // A new session T3's records cannot show to be a helper: the helper whose noted task its first prompt is, a block when its
 // folder has notes (or they cannot be read) and none, or the notes of more than one request, are its task, or null. A matched
 // note stays: another session with the same first prompt in that folder joins the same parent.
-function pendingHelper(c, input) {
+function pendingHelper(c, input, message) {
   if (typeof input.cwd !== 'string' || !input.cwd) return null;
   let open;
   try {
@@ -779,14 +1069,20 @@ function pendingHelper(c, input) {
   } catch {
     return { block: T3_ISSUES.unsure };
   }
-  const matches = open.filter(p => noted(input.prompt, p)),
+  if (open.some(p => p.launch)) return { block: T3_ISSUES.lineage };
+  const matches = open.filter(p => noted(input.prompt, p, message)),
     match = matches[0];
   if (!match) return open.length ? { block: T3_ISSUES.unsure } : null;
-  if (matches.some(p => !sameParent(p, match.parent.root, match.instance) || p.delegatorInstance !== match.delegatorInstance))
-    return { block: T3_ISSUES.unsure };
+  if (
+    matches.some(
+      p => !sameParent(p, match.parent.root, match.instance) || p.delegatorInstance !== match.delegatorInstance || p.server !== match.server
+    )
+  )
+    return { block: T3_ISSUES.ambiguous };
   return {
     kind: 'helper',
     parent: match.parent,
+    ...(match.stateDir ? { verificationState: match.stateDir } : {}),
     t3: { thread: null, instance: match.instance, helperOf: match.parent.t3?.thread ?? null, task: hash(match.text), cwd: input.cwd }
   };
 }
@@ -794,15 +1090,25 @@ function pendingHelper(c, input) {
 // none when no such note waits, or when that thread already claimed its one (a claim left without a note removed, by a
 // failure between the two or another helper's removal of the same task, lets that note lapse).
 function endNote(c, cwd, thread, binding, is) {
+  const checkout = binding.t3.checkout,
+    key = checkout ? worktreeKey(checkout.common) : pendingKey(cwd);
   const now = c.runtime.now().wall,
     mine = p =>
-      (!p.targetInstallationId || targets(p, c.install.installationId)) && sameParent(p, binding.root, binding.t3.instance) && is(p);
+      (!checkout || p.id === checkout.id) &&
+      (!p.targetInstallationId || targets(p, c.install.installationId)) &&
+      sameParent(p, binding.root, binding.t3.instance) &&
+      is(p);
   if (
-    !pendingLive(c.t3Store.read(pendingKey(cwd)), now).some(mine) ||
-    !c.t3Store.transaction(endedKey(thread, binding), old => ({ value: true, result: !old }))
+    !pendingLive(c.t3Store.read(key), now).some(mine) ||
+    (!checkout && !c.t3Store.transaction(endedKey(thread, binding), old => ({ value: true, result: !old })))
   )
     return;
-  c.t3Store.transaction(pendingKey(cwd), list => {
+  if (checkout)
+    c.t3Store.transaction(worktreeClaim(thread, checkout.node), prior => {
+      check(!prior || prior.id === checkout.id, 'claims', T3_ISSUES.ambiguous);
+      return { value: checkout };
+    });
+  c.t3Store.transaction(key, list => {
     const live = pendingLive(list, now),
       at = live.findIndex(mine);
     return { value: at < 0 ? live : live.filter((_, i) => i !== at), result: null };
@@ -826,6 +1132,14 @@ export function t3Joined(c, input, binding, task) {
 // its first message is the user's), it is not checked again. Records not complete yet are checked on the next hook.
 export function t3Reconcile(c, binding) {
   const t3 = binding?.t3;
+  if (binding?.parent && t3?.checkout) {
+    try {
+      endNote(c, t3.checkout.cwd, t3.thread, binding, p => p.id === t3.checkout.id);
+    } catch {
+      /* retry on next hook */
+    }
+    return;
+  }
   if (!binding?.parent || t3?.thread !== null || typeof t3.task !== 'string' || typeof t3.cwd !== 'string') return;
   const key = { t3Checked: hash(binding.session) },
     done = () => c.bindings.transaction(key, () => ({ value: true, result: null }));
@@ -839,10 +1153,11 @@ export function t3Reconcile(c, binding) {
       driver = T3_DRIVERS[c.install.host];
     const found = records.peek(db => {
       if (!records.fits(db)) return null;
-      const thread = records.thread(db, [binding.session], driver);
+      const thread = records.thread(db, [binding.t3?.native ?? binding.session], driver);
       if (!thread) return null;
       const child = records.delegated(db, thread.thread),
         { providerThread, message: first } = records.firstRun(db, thread.thread);
+      if (child?.unresolved) return null;
       if (!child) return source(first) === 'user' ? { user: true } : null;
       const provider = thread.providers.find(row => row.id === providerThread);
       if (!provider || !first) return null;
@@ -854,7 +1169,8 @@ export function t3Reconcile(c, binding) {
             request,
             taskRecord: child,
             provider: provider.instance,
-            task: source(first) === 'agent' ? first.text : null
+            task:
+              source(first) === 'agent' && (first.senderThreadId === undefined || first.senderThreadId === child.parent) ? first.text : null
           }
         : null;
     });
@@ -901,32 +1217,38 @@ function delegatingRoot(c, child, request) {
   const prior = c.route({ t3: child.parent, run: child.run, instance: child.delegator });
   return prior && hash(prior.root) === hash(held.root) ? prior : null;
 }
-function helperOf(c, records, thread, child) {
-  if (child.instance !== thread.instance) return { block: T3_ISSUES.helper };
+function helperOf(c, records, thread, child, input) {
+  if (child.instance !== thread.instance) return { block: T3_ISSUES.stale };
   const { request, first } = records.read(db => ({
     request: records.request(db, child.parent, child.ordinal),
     first: records.first(db, thread.thread)
   }));
+  if (first?.senderThreadId !== undefined && first.senderThreadId !== child.parent) return { block: T3_ISSUES.helper };
   const parent = request ? delegatingRoot(c, child, request) : null;
   if (!parent) {
     const held = request && c.t3Root(child.parent, request);
-    return held?.owner && limitedBy(c, held) ? { block: T3_ISSUES.helper } : null;
+    if (!held) return { block: T3_ISSUES.missing };
+    return held.owner && limitedBy(c, held) ? { block: T3_ISSUES.helper } : null;
   }
   if (child.delegator !== child.instance && (!parent.owner || !limitedBy(c, parent))) return null;
+  const { checkout, block } = checkoutFor(c, records, thread, child, parent, first, input);
+  if (block) return { block };
   return {
     kind: 'helper',
     parent,
-    t3: { thread: thread.thread, instance: thread.instance, helperOf: child.parent },
+    t3: { thread: thread.thread, instance: thread.instance, helperOf: child.parent, ...(checkout ? { checkout } : {}) },
     ...(!child.followup && source(first) === 'agent' && typeof first.text === 'string' ? { task: first.text } : {})
   };
 }
 export async function t3Turn(c, input, participant, options) {
   const turn = await classify(c, input, participant, options);
+  if (turn?.t3 && participant !== input.session_id && !turn.t3.native && turn.t3.thread === null) turn.t3.native = input.session_id;
   const current = c.lookup(participant);
   if (current?.parent && current.t3) {
     // Never reinterpret a reused helper's new task as a root, or let a new request
     // inherit a previous helper's transcript and bill it twice.
-    if (turn?.kind !== 'helper' || hash(current.root) !== hash(turn.parent.root)) return { block: T3_ISSUES.helper };
+    if (turn?.block) return turn;
+    if (turn?.kind !== 'helper' || hash(current.root) !== hash(turn.parent.root)) return { block: T3_ISSUES.different };
   }
   const held = turn?.parent ?? turn?.from;
   if (
@@ -944,7 +1266,10 @@ export async function t3Turn(c, input, participant, options) {
   try {
     const receipt = c.runtimeFor(held).receipt(held.root);
     if (limited(receipt) && receipt.state.intent.limits.cost !== undefined && !c.install.capabilities.usage) return { block: SPEND };
-    const target = targetFor(c, held, { providerInstanceId: turn.t3.instance }, input.cwd, T3_DRIVERS, { verify: true });
+    // An outstanding launch can identify its own server for registration verification only.
+    // It does not establish the identity of this hook's T3 process or authorize new starts.
+    const verifier = turn.verificationState ? Object.assign(Object.create(c), { t3: () => ({ stateDir: turn.verificationState }) }) : c;
+    const target = targetFor(verifier, held, { providerInstanceId: turn.t3.instance }, input.cwd, T3_DRIVERS, { verify: true });
     if (target.issue || !target.installations.some(i => i.installationId === c.install.installationId))
       return { block: target.issue ?? UNVERIFIED };
     protectTarget(c.install.directory, held, c.runtime.now().wall);
@@ -959,6 +1284,22 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   const host = c.install.host,
     driver = T3_DRIVERS[host];
   if (!driver) return { issue: T3_ISSUES.host(host) };
+  if (input.workspacePaths?.length > 1) {
+    try {
+      const records = checked(c).records;
+      const workspace = records?.read(db => {
+        const thread = records.thread(db, [participant], driver);
+        return thread && records.workspace(db, thread.thread);
+      });
+      if (workspace?.path) {
+        const cwd = input.workspacePaths.find(path => typeof path === 'string' && canonicalPath(path) === canonicalPath(workspace.path));
+        if (!cwd) return { block: T3_ISSUES.lineage };
+        input.cwd = cwd;
+      } else if (!workspace && input.workspacePaths.some(cwd => noting(c, { cwd }))) return { block: T3_ISSUES.unsure };
+    } catch {
+      return { block: T3_ISSUES.lineage };
+    }
+  }
   // Without T3's records a new session may still be a helper an agent under a limit just started (pendingHelper).
   const current = c.lookup(participant),
     first = !current,
@@ -968,7 +1309,7 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   // folder with notes waiting it waits for that too, and is then decided by the notes (pendingHelper).
   const linking = first && noting(c, input),
     unlinked = f => linking && source(f.message) === 'agent' && !f.child;
-  if (server.unknown) return unread();
+  if (server.unknown) return unread(T3_ISSUES.server);
   const { records, issue } = checked(c);
   if (!records) return unread(issue);
   let found;
@@ -984,8 +1325,9 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
           ? {
               ...now,
               child: records.delegated(db, thread.thread, now.run.payload?.delegatedTaskId),
-              request: source(now.message) === 'continue' ? records.request(db, thread.thread, now.run.ordinal) : now.run.id,
-              previous: source(now.message) === 'user' ? records.request(db, thread.thread, now.run.ordinal - 1) : null,
+              request: records.request(db, thread.thread, now.run.ordinal),
+              kind: predecessor(now.message, now.run.payload) !== undefined ? 'continue' : source(now.message),
+              previous: records.previous(db, thread.thread, now),
               typed: current?.t3?.run === now.run.id && limited(receipt) ? records.typed(db, now.run.id) : []
             }
           : null;
@@ -993,19 +1335,30 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
       if ((found && !unlinked(found)) || performance.now() + 100 > until || timeLeft(HOOK_REST_MS + 100) < HOOK_REST_MS + 100) break;
       await wait(100);
     }
-  } catch {
-    return unread();
+  } catch (error) {
+    if (error.code === 'predecessor') return { block: error.message };
+    if (error.code === 'deadline') return { block: T3_ISSUES.busy };
+    return unread(passing(error, records.path) ? T3_ISSUES.busy : T3_ISSUES.records);
   }
   if (!found) return unread();
-  const { thread, run, message, child } = found,
-    t3 = { thread: thread.thread, run: run.id, request: found.request, instance: thread.instance };
+  const { thread, run, message, child, kind } = found,
+    t3 = {
+      thread: thread.thread,
+      run: run.id,
+      request: found.request,
+      instance: thread.instance,
+      ...(thread.native !== participant ? { native: thread.native } : {})
+    };
   // A turn of a run Hurry Up already holds is more input to it (what the user types while it runs, a redelivery). While Hurry
   // Up waits for the user's answer, what the user typed into the run (other than the message last read) is that answer.
   // Under an active limit only a matching, user-authored withdrawal can change the receipt.
-  if (child && source(message) === 'agent' && message.senderThreadId !== child.parent) return { block: T3_ISSUES.helper };
-  if (current?.parent && current.t3 && child) {
+  if (child?.unresolved) return { block: T3_ISSUES.missing };
+  if (child) {
+    if (kind === 'agent' && message.senderThreadId !== child.parent) return { block: T3_ISSUES.helper };
     try {
-      return helperOf(c, records, thread, child) ?? { block: T3_ISSUES.helper };
+      const helper = helperOf(c, records, thread, child, input);
+      if (helper) return helper;
+      if (linking || current?.parent || kind !== 'agent') return { block: T3_ISSUES.missing };
     } catch {
       return { block: T3_ISSUES.helper };
     }
@@ -1038,7 +1391,6 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
       ? { kind: 'user', text: message.text, t3: held, ...replyOf(message), from: holder }
       : { kind: 'continue', t3: held, from: holder };
   }
-  const kind = source(message);
   // A continuing turn is not read, and T3 may send it differently (a restart sends only its note, or nothing). T3 runs it in a
   // new native session when it cannot resume the one the thread ran in, or in one that ran an earlier request of the thread
   // (back on an earlier provider instance): that session continues the request T3's records name, a root's as Hurry Up holds
@@ -1047,29 +1399,11 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   if (kind === 'continue') {
     const held = found.request ? c.t3Root(thread.thread, found.request) : null;
     if (held && !held.parent) return { kind, t3, from: held };
-    if (!current && child)
-      try {
-        const helper = helperOf(c, records, thread, child);
-        if (helper) return helper;
-      } catch {
-        return { block: T3_ISSUES.helper };
-      }
     return { kind, t3 };
   }
   if (unlinked(found)) {
-    const helper = pendingHelper(c, input);
+    const helper = pendingHelper(c, input, message);
     if (helper) return helper;
-  }
-  // A delegated task's first turn is told by T3's records alone: its text is never read for limits, so it joins its parent's
-  // request whatever it says.
-  if (kind === 'agent' && child) {
-    try {
-      const helper = helperOf(c, records, thread, child);
-      if (helper) return helper;
-      if (linking) return { block: T3_ISSUES.helper };
-    } catch {
-      return { block: T3_ISSUES.helper };
-    }
   }
   if (!sameText(input.prompt, message)) return { issue: T3_ISSUES.message, ...(kind ? { recorded: true, t3 } : {}) };
   // The user's answer to Hurry Up's question may come in another native session than the request's, as a continuing turn may:
@@ -1079,7 +1413,11 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
     const held = found.previous ? c.t3Root(thread.thread, found.previous) : null;
     return { kind, text: message.text, t3, ...replyOf(message), from: held && !held.parent ? held : null };
   }
-  if (kind === 'agent') return { kind, t3 };
+  if (kind === 'agent') {
+    const held = found.previous && c.t3Root(thread.thread, found.previous);
+    if (held && !held.parent && c.question(held)) return { kind, t3: { ...t3, request: held.t3.request }, from: held };
+    return { kind, t3 };
+  }
   return { issue: T3_ISSUES.message };
 }
 
@@ -1235,21 +1573,22 @@ const limitedBy = (c, binding) => {
 // (t3Turn). The run must be this session's own (a late hook of a session T3 has since replaced sees another session's run).
 // claim: a run Hurry Up kept under this request without reading T3's record of it (hooks.mjs) is recorded as this request's,
 // only before the tool runs and only when no request holds it yet.
-function joinsHere(c, binding, records, claim) {
+function joinIssue(c, binding, records, claim) {
   const t3 = binding.t3,
     driver = T3_DRIVERS[c.install.host];
   try {
     const request = records.read(db => {
-      const thread = records.thread(db, [binding.session], driver),
+      const thread = records.thread(db, [binding.t3?.native ?? binding.session], driver),
         now = thread?.thread === t3.thread ? records.running(db, thread) : null;
       if (!now || now.thread.instance !== t3.instance) return null;
-      return source(now.message) === 'continue' ? records.request(db, t3.thread, now.run.ordinal) : now.run.id;
+      return records.request(db, t3.thread, now.run.ordinal);
     });
-    if (!request) return false;
+    if (!request) return T3_ISSUES.stale;
     const held = c.t3Root(t3.thread, request) ?? (claim ? c.t3Claim(t3.thread, request, binding) : null);
-    return Boolean(held) && hash(held.root) === hash(binding.root);
-  } catch {
-    return false;
+    if (!held) return T3_ISSUES.missing;
+    return hash(held.root) === hash(binding.root) ? null : T3_ISSUES.different;
+  } catch (error) {
+    return passing(error, records.path) ? T3_ISSUES.busy : T3_ISSUES.records;
   }
 }
 // Whether thread `child` is a helper of this binding's request, from T3's records (T3Records helper).
@@ -1307,11 +1646,12 @@ const ORGANIZE = {
   mark_unread: 'list'
 };
 const REMOTE = 'Delegation must stay on this T3 server. Remove the remote environmentId.';
+const remoteIssue = c => (localEnvironment(c) ? REMOTE : T3_ISSUES.environment);
 const outsideWork = issue => ({ work: 'delegate', unjoinable: true, ...(issue ? { issue } : {}) });
 /**
  * The work a T3 tool call is: { work, unjoinable? }, or null for a tool that is not T3's. T3's records are read only while a
  * limit is set, and only when they have the tables and columns Hurry Up reads. claim: a PreToolUse of a turn Hurry Up kept
- * under its request (joinsHere).
+ * under its request (joinIssue).
  */
 export function t3Work(c, binding, tool, raw, { claim = false, cwd } = {}) {
   const unwrapped = t3Unwrap(tool, raw);
@@ -1334,7 +1674,22 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd } = {}) {
   // closing call there spends nothing here and is closing while no limit is set (as below).
   const remote = elsewhere(c, name, args),
     limit = () => limitedBy(c, binding);
+  if (
+    name === 'schedule_task' &&
+    typeof args?.scheduledTaskId === 'string' &&
+    args.scheduledTaskId &&
+    args.enabled === false &&
+    Object.keys(args).every(k => ['scheduledTaskId', 'enabled'].includes(k))
+  )
+    return { work: 'close' };
   if (name === 't3_thread_organize') {
+    if (
+      action === 'snooze' &&
+      !remote &&
+      args.snoozedUntil == null &&
+      Object.keys(args).every(k => ['action', 'snoozedUntil', 'threadId', 'environmentId'].includes(k))
+    )
+      return { work: 'close' };
     // An action T3 does not list (which it refuses) is read as work outside the limit.
     const kind = typeof action === 'string' && Object.hasOwn(ORGANIZE, action) ? ORGANIZE[action] : null;
     if (!kind) return outsideWork();
@@ -1347,7 +1702,7 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd } = {}) {
       ? { work: 'close' }
       : outsideWork();
   }
-  if (remote && !CLOSE.has(name)) return outsideWork(name === 'delegate_task' && limit() ? REMOTE : null);
+  if (remote && !CLOSE.has(name)) return outsideWork(name === 'delegate_task' && limit() ? remoteIssue(c) : null);
   // An interrupt ends the target thread's run: T3 then starts that thread's next queued message, and a helper's end wakes the
   // thread that delegated it (Orchestrator startNextQueuedRun, finalizeDelegatedCompletionDelivery). Under a limit it is closing
   // only where T3's records show neither is work outside the request: nothing is queued there, and it is this thread, this
@@ -1387,8 +1742,17 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd } = {}) {
         ? { work: 'delegate' }
         : outsideWork();
     const { records } = checked(c);
-    if (!records || !joinsHere(c, binding, records, claim)) return outsideWork();
-    if (args?.isolation === 'worktree') return outsideWork(T3_ISSUES.isolated);
+    if (!records) return outsideWork(checked(c).issue);
+    const mismatch = joinIssue(c, binding, records, claim);
+    if (mismatch) return outsideWork(mismatch);
+    if (args?.isolation === 'worktree') {
+      try {
+        const result = isolatedTarget(c, binding, target, cwd);
+        return result.issue ? outsideWork(result.issue) : { work: 'delegate' };
+      } catch {
+        return outsideWork(T3_ISSUES.lineage);
+      }
+    }
     const resolved = targetFor(c, binding, target, cwd, T3_DRIVERS);
     return resolved.issue ? outsideWork(resolved.issue) : { work: 'delegate' };
   }
@@ -1409,9 +1773,15 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd } = {}) {
   if (TO_HELPER.has(name) && t3?.request && typeof args?.threadId === 'string' && limit()) {
     const { records } = checked(c);
     const helper = ownHelper(c, binding, records, args.threadId);
-    if (!helper || !joinsHere(c, binding, records, claim)) return outsideWork();
-    const resolved = targetFor(c, binding, { providerInstanceId: helper.instance }, cwd, T3_DRIVERS);
-    return resolved.issue ? outsideWork(resolved.issue) : { work: 'delegate' };
+    if (!helper) return outsideWork(T3_ISSUES.different);
+    const mismatch = joinIssue(c, binding, records, claim);
+    if (mismatch) return outsideWork(mismatch);
+    try {
+      const resolved = helperTarget(c, binding, helper, cwd);
+      return resolved.issue ? outsideWork(resolved.issue) : { work: 'delegate' };
+    } catch {
+      return outsideWork(T3_ISSUES.unnoted);
+    }
   }
   return OUTSIDE.has(name) ? outsideWork() : { work: 'task' };
 }

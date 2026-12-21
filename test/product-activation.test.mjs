@@ -12,10 +12,20 @@ import { launcherIdentity, sessionCommand } from '../integrations/shell.mjs';
 import { privateTemp } from './private-temp.mjs';
 import { clockSnapshot, formatClock, report, config, start, reduce, canStop } from '../src/core.mjs';
 import { snapshot } from '../src/pricing.mjs';
+import { limitLabel } from '../integrations/limits.mjs';
+import { respond } from '../integrations/control.mjs';
 import { usd } from '../src/value.mjs';
 
 const clock = n => ({ wall: 1000 + n, mono: 1000 + n, boot: 'boot' });
-const catalog = { fixture: { models: { paid: { cost: { input: 2, output: 1 } }, free: { cost: { input: 0, output: 0 } } } } };
+const catalog = {
+  fixture: {
+    models: {
+      paid: { cost: { input: 2, output: 1 } },
+      unpriced: { cost: { input: 0, output: 0 } },
+      free: { cost: { input: 0, output: 0 } }
+    }
+  }
+};
 const price = model => snapshot(catalog, 'fixture', model);
 const capabilities = { steer: true, usage: true, children: true, stop: true };
 const root = { host: 'fixture', turn: 'turn', agent: 'root' };
@@ -636,4 +646,175 @@ test('free side requests keep a paid spend target active before and after arming
     await c.usage(b, { ...usage(100000), activity: 'conversation', model: 'free' });
     assert.match(c.runtime.read(b.root).issues.join(' '), /free model.*time target/);
   }
+});
+
+test('a matching shortcut arm is read-only across spellings, order and equivalent units', async t => {
+  const { c, command, advance, run } = fixture(t);
+  for (const name of ['HURRY UP', '/skill:hurry-up', '$hurry-up', '/persist', 'PERSIST']) {
+    const persistent = name.toLowerCase().endsWith('persist'),
+      flag = persistent ? '--persist' : '--cap';
+    const b = c.receive(name, 'turn', name + ' $2 10m nudge');
+    const before = c.runtime.receipt(b.root);
+    advance(1234);
+    const result = await command(b, 'hurry-up arm ' + flag + ' 600s --spend 2.00 --mode nudge');
+    assert.match(result.text, /Active limit/);
+    assert.equal(run('arm', flag, '600s', '--spend', '2.00', '--mode', 'nudge').stdout.trim(), result.text);
+    assert.deepEqual(c.runtime.receipt(b.root), before);
+    await assert.rejects(command(b, 'hurry-up arm ' + flag + ' 10m --spend 2'), /locked/);
+    await assert.rejects(command(b, 'hurry-up arm ' + flag + ' 10m --mode nudge'), /locked/);
+  }
+  const waiting = c.receive('question', 'turn', 'HURRY UP 1m 2m');
+  await assert.rejects(command(waiting, 'hurry-up arm --cap 1m'), /locked/);
+});
+test('alwaysOn survives eight unresolved answers with its original time, ledger and mode', async t => {
+  const { dir, c, advance } = fixture(t);
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ defaultCap: { timeMs: 5000, alwaysOn: true, mode: 'stop-now' } }));
+  const b = c.receive('root', 'turn', 'HURRY UP 1m 2m');
+  await c.expect(b, 'first', model);
+  await c.usage(b, usage(100));
+  const before = c.runtime.read(b.root);
+  assert.ok(Object.keys(before.ledger).length);
+  advance(6000);
+  for (let i = 0; i < 8; i++) c.runtime.clarify(b.root, 'reply' + i, 'not sure');
+  const receipt = c.runtime.receipt(b.root);
+  assert.equal(receipt.closed, undefined);
+  assert.equal(receipt.awaiting, false);
+  assert.deepEqual(receipt.state.ledger, before.ledger);
+  assert.equal(receipt.state.elapsed, 6000);
+  assert.equal(receipt.state.intent.limits.timeMs, 5000);
+  assert.equal(receipt.state.triggered, true);
+  assert.equal((await c.boundary(b, { id: 'late', work: 'task' }, { steer: async () => true })).allow, false);
+});
+test('recovered roots cannot resume or bind new native turns and retain historical accounting', t => {
+  const { c } = fixture(t);
+  for (const flag of ['recovered', 'recoveredTerminal']) {
+    const b = c.receive(flag, 'turn', 'HURRY UP 5m');
+    c.finish(b, 'done');
+    c.runtime.store.transaction(b.root, r => ({ value: { ...r, [flag]: true } }));
+    const snapshot = c.runtime.receipt(b.root);
+    for (const fn of [() => c.resumeRoot(b, 'late'), () => c.continueRoot(flag, 'later')])
+      assert.throws(fn, /This request was recovered. Send a new request to continue./);
+    assert.deepEqual(c.runtime.receipt(b.root), snapshot);
+    assert.equal(c.lookup(flag, 'later'), null);
+    assert.ok(c.receive(flag, 'fresh', 'HURRY UP 1m'));
+  }
+});
+test('disabled paths explain requested activation only and config warnings are separate from host versions', async t => {
+  const { c, dir, command } = fixture(t);
+  const config = join(dir, 'config.json');
+  writeFileSync(config, JSON.stringify({ disabledPaths: [dir] }));
+  const plain = c.receive('plain', 'turn', 'ordinary work', { cwd: dir });
+  assert.equal(c.guidance(plain), '');
+  const explicit = c.receive('explicit', 'turn', 'HURRY UP 1m', { cwd: dir });
+  assert.match(c.guidance(explicit), /disabledPaths/);
+  assert.ok(!c.guidance(explicit).includes(dir));
+  await assert.rejects(command(plain, 'hurry-up arm --cap 1m'), /disabledPaths/);
+  writeFileSync(config, '{bad');
+  const invalid = c.receive('invalid', 'turn', 'HURRY UP 1m', { cwd: dir });
+  assert.match(c.guidance(invalid), /ignored invalid user config.*HURRY_UP_CONFIG_HOME/);
+  assert.doesNotMatch(c.guidance(invalid), /not been tested with ignored/);
+});
+test('collecting an unavailable activation answer reports unconfirmed activation', t => {
+  const { run } = fixture(t);
+  const result = run('arm', '--cap', '1m');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /unconfirmed.*clock.*status --current/i);
+  assert.doesNotMatch(result.stderr, /No limit changed/);
+});
+test('clock and status stay read-only across shell post hooks even without the original input', async t => {
+  const { c, dir } = fixture(t, 'claude');
+  const b = c.receive('root', 'turn', 'PERSIST 5m');
+  assert.equal((await c.stopAttempt(b)).allowStop, false);
+  for (const [i, command] of ['hurry-up clock', 'hurry-up status --current'].entries()) {
+    const event = { session_id: 'root', prompt_id: 'turn', tool_name: 'Bash', tool_use_id: 'read' + i, cwd: dir, tool_input: { command } };
+    await hook(c, { ...event, hook_event_name: 'PreToolUse' });
+    await hook(c, {
+      ...event,
+      hook_event_name: 'PostToolUse',
+      tool_input: i ? undefined : event.tool_input,
+      tool_response: { stdout: 'ok' }
+    });
+  }
+  const who = c.runtime.read(b.root).people.root;
+  assert.equal(who.workedSinceBounce, false);
+  assert.equal(who.outcomes?.length ?? 0, 0);
+  assert.equal((await c.stopAttempt(b)).allowStop, true);
+});
+test('MCP answers expire after a minute', t => {
+  const { c } = fixture(t, 'claude'),
+    b = c.receive('root', 'turn', 'HURRY UP 1m');
+  const args = { binding: c.runtime.receipt(b.root).binding },
+    name = 'hurryup_clock';
+  c.authorizeStatus(b, name, args);
+  const read = () => respond({ id: 1, method: 'tools/call', params: { name, arguments: args } }, c.install).result;
+  assert.match(read().content[0].text, /elapsed/);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 61000);
+  assert.equal(read().isError, true);
+  assert.match(read().content[0].text, /expired.*clock/i);
+});
+
+test('clock, limits and refusals report the actual blocker without mutating accounting', async t => {
+  const { c } = fixture(t);
+  for (const [name, prompt, model, pattern] of [
+    ['waiting', 'HURRY UP 1m 2m', null, /waiting/i],
+    ['missing', 'HURRY UP $1', { provider: 'private', model: 'missing' }, /--price-as/],
+    ['zero', 'HURRY UP $1', { provider: 'fixture', model: 'unpriced' }, /--pricing-map/],
+    ['unsettled', 'HURRY UP $1', { provider: 'fixture', model: 'paid' }, /unsettled/i]
+  ]) {
+    const b = c.receive(name, 'turn', prompt);
+    if (model) await c.select(b, model);
+    if (name === 'unsettled') c.event(b, { type: 'expect', id: 'missing', activity: 'gone', pending: false });
+    const before = c.runtime.receipt(b.root);
+    assert.match(c.status(b), pattern);
+    assert.match(limitLabel(before), pattern);
+    assert.deepEqual(c.runtime.receipt(b.root), before);
+    const decision = await c.boundary(b, { id: 'attempt', work: 'task' }, { steer: async () => true });
+    assert.equal(decision.allow, false);
+    assert.match(c.refusal(b, decision), pattern);
+    if (name === 'missing') assert.match(c.refusal(b, decision), /^HURRYUP: Model price missing/);
+  }
+});
+test('small amounts and fractional seconds stay visible in status and summaries', t => {
+  const { c, advance } = fixture(t);
+  const b = c.receive('root', 'turn', 'HURRY UP 1.5s $0.001');
+  const before = c.runtime.receipt(b.root);
+  for (const text of [c.guidance(b), c.status(b), limitLabel(before), report(before.state)]) {
+    assert.match(text, /1\.5s/);
+    assert.match(text, /\$0\.001/);
+  }
+  advance(1);
+  assert.match(c.status(b), /1\.499s left/);
+});
+test('loop guard and wrap-up have distinct explanations on clock and limits', t => {
+  const { c, advance } = fixture(t);
+  const b = c.receive('root', 'turn', 'PERSIST 10s');
+  advance(9200);
+  assert.match(c.status(b), /wrap-up/);
+  for (let i = 0; i < 4; i++) c.toolOutcome(b, { id: String(i), tool: 'Bash', errorSignature: 'repeat', progressed: false });
+  const receipt = c.runtime.receipt(b.root);
+  assert.match(limitLabel(receipt), /loop guard/i);
+  assert.match(c.status(b), /loop guard/i);
+});
+
+test('a shell echo of an issued clock grant is still a read, and a different command is work', async t => {
+  const { c } = fixture(t),
+    b = c.receive('root', 'turn', 'PERSIST 5m');
+  assert.equal((await c.stopAttempt(b)).allowStop, false);
+  const input = { command: 'hurry-up clock' };
+  await c.command(b, 'bash', input);
+  assert.match(input.command, /--hurry-up-command=/);
+  const post = (id, command) => c.afterTool(b, { id, work: 'tick' }, { steer: async () => true }, 'bash', 'ok', false, { command });
+  await post('issued', input.command);
+  assert.equal(c.runtime.read(b.root).people.root.workedSinceBounce, false);
+  assert.deepEqual(c.runtime.read(b.root).people.root.outcomes ?? [], []);
+  await post('different', input.command + ' && echo work');
+  assert.equal(c.runtime.read(b.root).people.root.outcomes.length, 1);
+});
+test('an explicit spend activation explains a missing price immediately', async t => {
+  const { c } = fixture(t),
+    b = c.receive('root', 'turn', 'Ordinary work');
+  const reply = await c.command(b, 'bash', { command: 'hurry-up arm --spend 1' }, { model: { provider: 'missing', model: 'custom' } });
+  assert.match(reply.text, /--pricing-map/);
+  assert.match(c.guidance(b), /--price-as/);
 });

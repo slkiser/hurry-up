@@ -69,6 +69,9 @@ test('the skills CLI sees exactly two public skills and both describe the one-co
     assert.notEqual(data.metadata?.internal, true);
     assert.ok(raw.includes('node ~/.hurry-up/bin/hurry-up.mjs arm '));
     assert.match(raw, /no limit is active yet/);
+    for (const phrase of ['HURRY UP OFF', 'PERSIST OFF', 'no limit', 'cancel hurry up', '/skill:' + name])
+      assert.ok(raw.includes('`' + phrase + '`'));
+    assert.match(raw, /matching active confirmation/i);
     assert.match(raw, /`pnpm dlx hurry-up install --host <cli> --scope global --yes`/);
     assert.match(raw, /only after the user says yes/);
     assert.match(raw, /T3 Code[\s\S]*--host-home/);

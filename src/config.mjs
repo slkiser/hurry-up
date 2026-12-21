@@ -85,7 +85,7 @@ export function validateUserConfig(raw) {
 
 // Resolve the existing prefix even when a workspace or a directory inside it has not been created yet.
 /** @param {string} path */
-function canonicalPath(path) {
+export function canonicalPath(path) {
   for (let dir = path; ; dir = dirname(dir)) {
     try {
       const real = (realpathSync.native ?? realpathSync)(dir);
@@ -114,12 +114,13 @@ function gitPointer(path, info = lstatSync(path)) {
 }
 
 /** @param {string} start */
-function worktreePaths(start) {
+function worktreePaths(start, includeMain = false) {
   try {
     for (let dir = start; ; dir = dirname(dir)) {
       const file = join(dir, '.git');
       const info = lstatSync(file, { throwIfNoEntry: false });
       if (info) {
+        if (includeMain && info.isDirectory()) return [canonicalPath(file)];
         const target = gitPointer(file, info)?.match(/^gitdir:\s+(.+)$/);
         if (!target) break;
         const gitDir = resolve(dir, target[1]);
@@ -135,6 +136,20 @@ function worktreePaths(start) {
     // Missing or unreadable Git metadata leaves the workspace itself available for matching.
   }
   return [];
+}
+
+/** @param {unknown} cwd */
+export function gitCommonDirectory(cwd) {
+  if (typeof cwd !== 'string' || !isAbsolute(cwd)) return null;
+  const [common] = worktreePaths(canonicalPath(cwd), true);
+  if (!common) return null;
+  try {
+    return lstatSync(common).isDirectory() && lstatSync(join(common, 'objects')).isDirectory() && gitPointer(join(common, 'HEAD'))
+      ? common
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

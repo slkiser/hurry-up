@@ -101,6 +101,8 @@ test('Antigravity: the limit rides every model call; a lazy MCP status call is d
   assert.match(first.injectSteps[0].ephemeralMessage, /^HURRYUP: Active limit: 5m/);
   const second = await call({ hook_event_name: 'PreInvocation', invocationNum: 1, initialNumSteps: 1 });
   assert.match(second.injectSteps[0].ephemeralMessage, /HURRYUP: Active limit/, 'an ephemeral message is not kept: it rides each call');
+  assert.ok(second.injectSteps[0].ephemeralMessage.length < first.injectSteps[0].ephemeralMessage.length / 2);
+  assert.match(second.injectSteps[0].ephemeralMessage, /left/);
   assert.deepEqual(
     await call({ hook_event_name: 'PreToolUse', stepIdx: 3, toolCall: { name: 'view_file', args: {} } }),
     {},
@@ -365,4 +367,26 @@ test('Antigravity asks only for time and announces withdrawal or clarification c
     {}
   );
   assert.deepEqual(await send('ordinary follow-up', 3), {});
+});
+
+test('Antigravity explains an explicit disabled activation and stays quiet on ordinary input', async t => {
+  const { c, dir } = setup(t, 'antigravity');
+  const prev = process.env.HURRY_UP_CONFIG_HOME;
+  process.env.HURRY_UP_CONFIG_HOME = dir;
+  t.after(() => {
+    if (prev === undefined) delete process.env.HURRY_UP_CONFIG_HOME;
+    else process.env.HURRY_UP_CONFIG_HOME = prev;
+  });
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ disabledPaths: [dir] }));
+  const ask = text =>
+    agy(c, {
+      hook_event_name: 'PreInvocation',
+      invocationNum: 0,
+      initialNumSteps: 1,
+      conversationId: text,
+      workspacePaths: [dir],
+      transcriptPath: transcript(dir, text, [REQUEST(text)])
+    });
+  assert.deepEqual(await ask('Ordinary work'), {});
+  assert.match((await ask('HURRY UP 1m')).injectSteps[0].ephemeralMessage, /disabledPaths/);
 });

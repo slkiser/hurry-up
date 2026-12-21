@@ -15,8 +15,11 @@ import { dirname, relative, isAbsolute } from 'node:path';
 import { check, hash } from '../src/value.mjs';
 import { reserveText } from '../src/semantic.mjs';
 import { limited } from '../src/runtime.mjs';
-import { toolKey, syncTranscript, readTranscript, claudeProvider, transcriptVersion, namedModel, readCodexHelper } from './transcript.mjs';
+import { timeLeft, setDeadline, DEADLINE_RESERVE_MS } from '../src/store.mjs';
+import { toolKey, syncTranscript, claudeProvider, transcriptVersion, namedModel, readCodexHelper } from './transcript.mjs';
 import {
+  metadata,
+  waitForCodexHeader,
   codexParticipant,
   codexVersion,
   startCodexChild,
@@ -71,7 +74,7 @@ function localTool(name) {
 function hostModel(host, input, args, env = process.env) {
   try {
     if (host === 'codex' && typeof input.model === 'string' && input.transcript_path) {
-      const provider = readTranscript(input.transcript_path).records.find(r => r.type === 'session_meta')?.payload?.model_provider;
+      const provider = metadata(input)?.model_provider;
       return typeof provider === 'string' ? { provider, model: input.model } : null;
     }
     const named = host === 'claude' ? ((args ?? '').match(/(?:^| )--model(?=[= ]|$)/g)?.length ?? 0) : 0;
@@ -142,9 +145,24 @@ export function grokInstalled(install, cwd) {
 
 /** Native command-hook handler shared only where the two hosts publish matching fields. */
 export async function hook(c, input) {
+  if (c.install.host !== 'codex' || input.hook_event_name !== 'SessionEnd') return commandHook(c, input);
+  // Codex caps this one hook at three seconds, including Node startup. The
+  // standalone entry's deadline is relative to process start. Preserve tighter limits.
+  const now = performance.now(),
+    prior = now + timeLeft(Infinity) + DEADLINE_RESERVE_MS;
+  setDeadline(Math.min(prior, Number.isFinite(prior) ? 2700 : now + 2700));
+  try {
+    return await commandHook(c, input);
+  } finally {
+    setDeadline(prior);
+  }
+}
+async function commandHook(c, input) {
   const host = c.install.host,
     name = input.hook_event_name;
   check(['codex', 'claude'].includes(host) && typeof name === 'string', 'hook', 'Invalid command-hook input.');
+  const received = name === 'UserPromptSubmit' ? c.runtime.now() : undefined;
+  if (host === 'codex') await waitForCodexHeader(input);
   if (name === 'SessionEnd') {
     // SessionEnd has no reliable prompt identity and may arrive without Stop after a host error or user exit. It ends this
     // root. Helpers run inside the host process, so they end with it: a helper the host stopped without SubagentStop (Claude
@@ -165,16 +183,18 @@ export async function hook(c, input) {
       host === 'claude' ? ['prompt_input_exit', 'logout', 'other'].includes(input.reason) : !['clear', 'resume'].includes(input.reason);
     // A Codex session's helpers of earlier requests run in the same process: they end with it too, each read once more for its
     // own request (codex-lifecycle.mjs).
+    // Settlement and usage can still arrive on a finished participant. Commit the root's
+    // finish before optional transcript reconciliation can exhaust Codex's short deadline.
+    if (host === 'codex') c.finish(binding, identity);
     if (host === 'codex' && ends) await endCodexHelpers(c, binding, identity);
     if (ends) await c.endHelpers(binding, identity);
     if (host === 'codex' && ends) clearCodexTerminals(c, input.session_id);
     await syncTranscript(c, binding, input);
-    c.finish(binding, identity);
+    if (host !== 'codex') c.finish(binding, identity);
     return {};
   }
   const session = input.session_id,
     turn = host === 'codex' ? input.turn_id : input.prompt_id;
-  const received = name === 'UserPromptSubmit' ? c.runtime.now() : undefined;
   const participant = host === 'codex' ? codexParticipant(input) : (input.agent_id ?? session);
   // T3 Code's own background calls through Codex (titles, branch names, commit messages) are not the user's work: Hurry Up
   // does nothing in them (t3.mjs). Such a session never has a binding, so only a session without one is checked.
@@ -212,7 +232,8 @@ export async function hook(c, input) {
     const kept = Boolean(t3?.issue && !notified && c.limiting(participant));
     // An agent's message never answers Hurry Up's question: while it waits, that run continues the request, still asking.
     const asked =
-      t3?.kind === 'agent' && Boolean(c.lookup(participant) && !c.lookup(participant).parent && c.question(c.lookup(participant)));
+      t3?.kind === 'agent' &&
+      Boolean(t3.from || (c.lookup(participant) && !c.lookup(participant).parent && c.question(c.lookup(participant))));
     // T3 may continue a request in a native session of its own, or in one that ran another request of the thread (t3.mjs): from
     // names the request, and that other request is over.
     const from = t3?.from,
@@ -353,6 +374,8 @@ export async function hook(c, input) {
   // told follows from the answer: the limit, a limit already reached, or another question.
   const tool = host === 'codex' ? codexTool(input.tool_name) : input.tool_name,
     form = `form:${hash([String(turn), String(input.tool_use_id)])}`;
+  const commandKey = { sessionCommand: hash([binding.root, binding.agent, binding.turn, tool, input.tool_use_id]) };
+  if (name !== 'PreToolUse' && !t3 && !input.tool_target_is_remote && c.bindings.read(commandKey)) return {};
   if (name === 'PreToolUse' && !t3 && !input.tool_target_is_remote) {
     const command = await c.command(binding, tool, input.tool_input, {
       preview,
@@ -364,7 +387,8 @@ export async function hook(c, input) {
         await syncTranscript(c, binding, input);
       }
     });
-    if (command)
+    if (command) {
+      if (!preview) c.bindings.transaction(commandKey, () => ({ value: true }));
       return {
         hookSpecificOutput: {
           hookEventName: name,
@@ -374,6 +398,7 @@ export async function hook(c, input) {
           ...(command.text ? { additionalContext: command.text } : {})
         }
       };
+    }
   }
   const asking = !binding.parent && QUESTION_TOOLS[host]?.includes(tool) && (Boolean(c.question(binding)) || c.answered(binding, form));
   // Only the user fills in the form: Claude Code's AskUserQuestion accepts answers the agent wrote (it shows the form and

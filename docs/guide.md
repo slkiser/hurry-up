@@ -69,6 +69,8 @@ Keep testing the import with real files and fix failures.
 
 Use durations such as `90s`, `1.5h` or `1h30m` and estimated API prices such as `$3` or `50c`. With both limits, the first one reached wins. Without a shortcut, the skill runs a standalone command such as `node ~/.hurry-up/bin/hurry-up.mjs arm --cap 10m --spend 2` or `node ~/.hurry-up/bin/hurry-up.mjs arm --persist --spend 3` before task work or delegation. These commands require the current host session. Wait for the active confirmation. The clock counts from receipt of the user message.
 
+To withdraw an active limit or dismiss an open question, send `HURRY UP OFF`, `PERSIST OFF`, `no limit` or `cancel hurry up` as the entire message in the main conversation. Only a user message can withdraw a limit. An always-on default stays in force. After eight unclear answers, Hurry Up applies the configured always-on limit from the original start time. Without an always-on default, Hurry Up closes the unanswered request.
+
 ### Persistent-mode styled runs
 
 `PERSIST 30m`, `PERSIST $3` and `PERSIST 30m $3` ask the agent to check the least-proven parts of the request and improve them while the budget lasts. A cap alone allows an early finish.
@@ -92,7 +94,7 @@ Set personal defaults in `~/.hurry-up/config.json`. A project's `.hurry-up.json`
 }
 ```
 
-`disabledPaths` is a personal setting in `~/.hurry-up/config.json` only. Project files (`.hurry-up.json`) reject it. List absolute paths or paths starting with `~` for your home directory. Each entry covers the directory and its subdirectories. Listing a repository also covers its linked Git worktrees. In those locations, automatic phrase detection, `defaultCap.alwaysOn`, and explicit slash, dollar or skill invocations cannot start a limit. Existing requests and their helpers keep their limits.
+`disabledPaths` is a personal setting in `~/.hurry-up/config.json` or the `config.json` in `HURRY_UP_CONFIG_HOME` when set. Project files (`.hurry-up.json`) reject it. List absolute paths or paths starting with `~` for your home directory. Each entry covers the directory and its subdirectories. Listing a repository also covers its linked Git worktrees. In those locations, automatic phrase detection, `defaultCap.alwaysOn`, and explicit slash, dollar or skill invocations cannot start a limit. Existing requests and their helpers keep their limits.
 
 Elsewhere, calling the skill or typing `HURRY UP` without a limit gives the agent 20 minutes or $5 of estimated API cost with these settings, whichever runs out first. A limit in your prompt takes precedence over the entire default cap.
 
@@ -239,7 +241,7 @@ Install with `hurry-up install --host antigravity --scope global --yes`, or `--s
 Local hooks cover local conversations. The `--remote-agent` option runs conversations on the remote agent, where Hurry Up must be installed separately. Antigravity 1.5.30 supports the hooks Hurry Up uses in T3 Code’s Agent Client Protocol (ACP) sessions. Hook coverage for `/btw` is unverified.
 
 - **Time limits only.** Antigravity gives hooks no per-request token usage, so an estimated-cost limit can't be enforced. The AI is told so with each model request, and its tools are refused. A model request already sent cannot be stopped.
-- **Hurry Up identifies each turn from the conversation transcript.** Inside T3 Code, your message in T3’s records supplies the limit. The announcement and every due reminder reach the AI with each model request while the limit runs.
+- **Hurry Up identifies each turn from the conversation transcript.** Inside T3 Code, your message in T3’s records supplies the limit. The first model request receives the full announcement. Later calls receive a compact clock and any reminders that are due.
 - **Nudge and stop-and-report** — Antigravity exposes no acknowledged cancellation handle for a request in flight and its helpers, so kill mode isn't offered. From 1.4.11 its PreInvocation hook can stop a turn before inference.
 - **Helpers share the limit.** Helpers started with `invoke_subagent` get their own reminders, from their second model request on. After the limit, new helpers and scheduled work are refused.
 - The Antigravity IDE and Antigravity 2.0 read the same `hooks.json` files. Hurry Up ignores conversations in both unsupported apps.
@@ -253,20 +255,20 @@ If that never comes (a headless run, `agy -p`, can end with no output after Anti
 
 A background wake, restart, resumed session or provider switch keeps the original request's limit. Your own reply can answer a pending question. A message after a request on an unsupported CLI starts a new request.
 
-Helpers launched through `delegate_task` share one clock and budget across verified profiles on the same T3 server and checkout. Codex, Claude Code and Antigravity can share time limits. Any limit that includes spend requires Codex or Claude Code. Use `providerInstanceId` to select a specific profile when more than one is enabled for a driver.
+Helpers launched through `delegate_task` share one clock and budget across verified profiles on the same T3 server, including eligible Git worktrees. Codex, Claude Code and Antigravity can share time limits. Any limit that includes spend requires Codex or Claude Code. Use `providerInstanceId` to select a specific profile when more than one is enabled for a driver.
 
-Install Hurry Up in each profile under the same Hurry Up state home. Before sending work to another profile, Hurry Up checks the installed code, hook registrations and provider capabilities. Codex also requires every current Hurry Up hook to be enabled and approved. Use T3's tools to send more work to helpers of the same request. Linked machines, separate worktrees, unsupported providers, new threads and nested T3 delegation are refused.
+Install Hurry Up in each profile under the same Hurry Up state home. Before sending work to another profile, Hurry Up checks the installed code, hook registrations and provider capabilities. Codex also requires every current Hurry Up hook to be enabled and approved. Use T3's tools to send more work to helpers of the same request. A local `delegate_task` with `isolation: "worktree"` can share the limit within the same Git repository. The target profile needs verified global hooks that the checkout allows. Give concurrent helpers distinct tasks so Hurry Up can match each launch to the recorded checkout and parent attempt. Linked machines, unsupported providers, new threads and nested T3 delegation are refused.
 
 <details>
 <summary>Which actions are restricted under a limit?</summary>
 
 - **Work outside the request** — Starting or messaging other threads, answering their questions, forking or merging threads, changing providers and asking T3 to regenerate titles. Reading thread settings remains available.
-- **Future work** — Scheduled tasks, pull request watches, review guides, moving or editing queued messages and promoting messages to steering input.
-- **Resuming threads** — Unarchiving, unsettling, unsnoozing, pinning or snoozing another thread. Stopping another thread's workflow can also wake it. These checks protect requests paused by usage limits.
+- **Future work** — Creating, editing or running scheduled tasks, pull request watches, review guides, moving or editing queued messages and promoting messages to steering input.
+- **Resuming threads** — Unarchiving, unsettling, unsnoozing, pinning or setting a timed snooze on another thread. Stopping another thread's workflow can also wake it. These checks protect requests paused by usage limits.
 - **Remote operations** — Delegation, messages, question answers, configuration changes and actions that may resume work on a linked machine. Unlinking a machine can wake callers. Force-deleting a project also affects its threads.
 - **Shell commands** — Starting or messaging T3 from any CLI under a limit is restricted. Examples include `t3 thread start`, `t3 thread send`, `t3 triage`, `t3 connect`, starting the desktop app, server and service commands, updates, credential issuance, pairing and `t3 doctor` without a dry run. Antigravity users should call T3 tools directly because `acp-mcp-call` is blocked.
 
-Cancelling a task, unpinning a thread or marking it unread is allowed. Interrupting a thread or cancelling a queued message requires local evidence that no other message is waiting and the thread is this one, its own helper or an independent thread. Archiving and settling follow the same ownership rule, but T3 cancels queued messages.
+You can pause an existing scheduled task without other edits, snooze a local thread indefinitely, cancel a task, unpin a thread or mark it unread. Interrupting a thread or cancelling a queued message requires local evidence that no other message is waiting and the thread is this one, its own helper or an independent thread. Archiving and settling follow the same ownership rule, but T3 cancels queued messages.
 
 Hurry Up trims identifiers and checks calls forwarded through T3's `tool_call` proxy too.
 

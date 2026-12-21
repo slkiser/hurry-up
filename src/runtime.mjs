@@ -22,6 +22,13 @@ function reading(prompt, options, settings) {
   const cap = options.defaultCap == null ? null : validateUserConfig({ defaultCap: options.defaultCap }).defaultCap;
   return readLimits(prompt, { defaultCap: cap, mode: settings.mode });
 }
+export function checkContinuation(receipt) {
+  check(
+    !receipt.recovered && !receipt.recoveredTerminal && receipt.closed?.reason !== 'recovered',
+    'recovered',
+    'This request was recovered. Send a new request to continue.'
+  );
+}
 // Closed requests retain their ledger but enforce nothing.
 export const limited = receipt => Boolean(receipt?.state) && !receipt.closed;
 export const canWithdraw = (receipt, reply) =>
@@ -186,6 +193,8 @@ export class Runtime {
         // An inactive turn can explain a refused session command without a limit, ledger or announcement.
         ...(commandIssue ? { commandIssue } : {}),
         ...(hostNote ? { hostNote } : {}),
+        ...(options.configNote && (state || baseline || commandIssue) ? { configNote: options.configNote } : {}),
+        ...(options.disabledReason ? { disabledReason: options.disabledReason, activationRequested: options.activationRequested } : {}),
         ...(removing ? { removing: true } : {})
       };
       return { value, result: value };
@@ -193,22 +202,39 @@ export class Runtime {
   }
   // Prices are looked up outside the transaction. A concurrently observed usage without a price
   // stays unknown until priced, never silently free. The choice and all accounting commit together.
-  arm(binding, args, { prices = new Map(), model, current, expectation, beforeCommit } = {}) {
+  arm(binding, args, { prices = new Map(), pricingFailure, model, current, expectation, beforeCommit } = {}) {
     const { root, agent } = binding;
-    return this.store.transaction(root, prior => {
-      const old = validReceipt(prior, root);
+    const authorize = old => {
+      checkContinuation(old);
       check(
         !binding.parent && agent === root.agent && current() && !old.closed && (old.baseline ?? old.state)?.people[agent]?.active,
         'arm-root',
         'Only the current verified root request may arm a limit. Helpers inherit the root limit.'
       );
-      const intent = armIntent(args, { mode: old.config.mode });
+      return armIntent(args, { mode: old.config.mode });
+    };
+    const duplicate = (old, intent) => {
+      // Order in the shortcut is immaterial. An all-of rule must never match first-of.
+      const effective = i => hash([i.limits, i.persistent === true, i.mode, i.rule?.any ? { any: [...i.rule.any].sort() } : i.rule]);
+      check(
+        !old.awaiting &&
+          !old.hostIssue &&
+          old.reading.status === 'active' &&
+          !old.state.intent.questions.length &&
+          effective(old.state.intent) === effective(intent),
+        'arm-locked',
+        'The limit is locked for this request. You cannot change it.'
+      );
+      beforeCommit?.();
+      return { receipt: old, duplicate: true };
+    };
+    const existing = this.receipt(root);
+    if (existing.state) return duplicate(existing, authorize(existing));
+    return this.store.transaction(root, prior => {
+      const old = validReceipt(prior, root);
+      const intent = authorize(old);
+      if (old.state) return { value: old, result: duplicate(old, intent) };
       const key = hash([intent.limits, intent.persistent === true, intent.mode]);
-      if (old.state) {
-        check(old.armed === key, 'arm-locked', 'The limit is locked for this request. You cannot change it.');
-        beforeCommit?.();
-        return { value: old, result: { receipt: old, duplicate: true } };
-      }
       check(!existsSync(join(this.store.directory, REMOVING)), 'removing', 'Hurry Up is being removed. No new limit can be armed.');
       const baseline = validate(old.baseline),
         spend = intent.limits.cost !== undefined;
@@ -228,6 +254,7 @@ export class Runtime {
         }
       const state = start({ root, intent, options: old.config, clock: old.received, capabilities: baseline.capabilities, price });
       for (const field of ['people', 'ledger', 'expected', 'inflight', 'activities', 'events']) state[field] = baseline[field];
+      if (spend && !price && pricingFailure) state.pricingFailure = pricingFailure;
       if (spend && expectation && !state.expected.includes(expectation)) state.expected.push(expectation);
       if (spend && old.uncoveredHelpers)
         state.issues.push(
@@ -325,10 +352,12 @@ export class Runtime {
         'clarification',
         'Only a new native user reply to an outstanding Hurry Up question can revise this request.'
       );
-      const next = withdrawn ? null : clarify(old.request, old.reading, reply, { mode: old.config.mode });
-      // The CLARIFICATION_CAP-th reply that still leaves the question open closes the request: it has no limit, and what was
-      // waiting to be enforced is dropped.
-      if (withdrawn || (next.reading.status === 'ask' && old.clarifications.length + 1 >= CLARIFICATION_CAP)) {
+      let next = withdrawn ? null : clarify(old.request, old.reading, reply, { mode: old.config.mode });
+      const capped = !withdrawn && next.reading.status === 'ask' && old.clarifications.length + 1 >= CLARIFICATION_CAP;
+      if (capped && old.defaultCap?.alwaysOn) {
+        next = { request: old.request, reading: readLimits('', { defaultCap: old.defaultCap, mode: old.config.mode }) };
+        check(next.reading.status === 'active', 'clarification', 'Cannot enforce the configured limit. Send a new request.');
+      } else if (withdrawn || capped) {
         const reason = withdrawn ? 'user-withdrawn' : 'clarification-cap';
         const state = reduce(old.state, {
           id: `finish:${reason}:${hash(nativeTurn)}`,
@@ -364,6 +393,7 @@ export class Runtime {
       who.stop = null;
       who.epoch = (who.epoch ?? 0) + 1;
       tick(state, this.now());
+      state.triggered = reached(state.intent.rule, values(state));
       const value = {
         ...old,
         originalHash: old.originalHash ?? old.promptHash,
@@ -395,6 +425,7 @@ export class Runtime {
             stops: [],
             inactive: true
           };
+        if (event.type === 'resume' || event.type === 'attach') checkContinuation(old);
         if (!old.state) {
           if (old.commandIssue && event.type === 'finish' && event.agent === root.agent) old.commandIssue.finished = true;
           if (old.baseline) {

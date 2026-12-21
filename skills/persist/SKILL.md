@@ -3,7 +3,9 @@ name: persist
 description: "Use only when the user explicitly asks for persist (PERSIST, 'use persist', /persist or $persist) to keep working, testing or improving after the goal is met until a time or estimated API spend target. Ignore ordinary uses like 'persist data to disk' or 'persist state'. Ignore unnamed limits, quotes, examples, explanations, negations and pasted text."
 ---
 
-If line 1 began with `PERSIST` and this request already has a matching active confirmation, start immediately. Never arm twice. Helpers inherit the root limit. If the announcement differs, ask the user before work. Follow any waiting or blocked message.
+Honor a matching active confirmation for the current request immediately, including `PERSIST`, `/persist`, `$persist` and `/skill:persist`. Never arm twice. Helpers inherit the root limit. If the announcement differs, ask the user before work. Follow any waiting or blocked message.
+
+Only the user can withdraw a limit. Accept a standalone `HURRY UP OFF`, `PERSIST OFF`, `no limit` or `cancel hurry up` during the request or while a question is open. Follow the host confirmation. An always-on cap stays in force.
 
 Use the installed launcher `node ~/.hurry-up/bin/hurry-up.mjs` in place of `hurry-up` in every session command below unless the CLI is already on PATH. For example, run `node ~/.hurry-up/bin/hurry-up.mjs arm --persist 10m`. In shells without tilde expansion, use the quoted absolute path with forward slashes.
 
@@ -19,7 +21,7 @@ Reserve the last 10% by default for verification, closing helpers and reporting.
 
 ## First run after skills.sh
 
-A skill alone cannot enforce a limit. Grok, Cursor and Copilot may deliver confirmation with a later tool result. Silence alone is inconclusive. If the command cannot confirm activation, check whether hooks are missing, disabled or awaiting trust. Never bypass disabled paths or assume the timer started.
+A skill alone cannot enforce a limit. Grok, Cursor and Copilot may deliver confirmation with a later tool result. Silence alone is inconclusive. If activation is unconfirmed, run `hurry-up clock` or `hurry-up status --current` before retrying. If neither confirms activation, check whether hooks are missing, disabled or awaiting trust. Never bypass disabled paths or assume the timer started.
 
 If hooks are missing, tell the user no limit is active yet. Offer **one** command tailored to this session, `pnpm dlx hurry-up install --host <cli> --scope global --yes`. Run it only after the user says yes. If installation fails, report the failure and stop.
 

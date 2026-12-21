@@ -2086,3 +2086,24 @@ test("T3 Code: a Codex step its experimental model switching moves to another mo
     );
   }
 });
+
+test('T3 exact schedule pause and indefinite snooze close work without admitting edits or wakes', async t => {
+  const dir = temp(t),
+    db = t3(dir),
+    c = controller(dir, db);
+  turn(db, { text: 'HURRY UP $5' });
+  await prompt(c, 'session-a', 'p1', 'HURRY UP $5');
+  const work = (name, args) => t3Work(c, c.lookup('session-a'), 'mcp__t3-code__' + name, args);
+  const pause = { scheduledTaskId: 'existing', enabled: false },
+    snooze = { threadId: 'other', action: 'snooze' };
+  assert.deepEqual(work('schedule_task', pause), { work: 'close' });
+  for (const args of [{ enabled: false }, { ...pause, enabled: true }, { ...pause, prompt: 'work' }, { ...pause, scheduledTaskId: ' ' }])
+    assert.equal(work('schedule_task', args).unjoinable, true);
+  for (const args of [snooze, { ...snooze, snoozedUntil: null }]) assert.deepEqual(work('t3_thread_organize', args), { work: 'close' });
+  for (const args of [
+    { ...snooze, snoozedUntil: 'soon' },
+    { ...snooze, action: 'unsnooze' },
+    { ...snooze, environmentId: 'remote' }
+  ])
+    assert.equal(work('t3_thread_organize', args).unjoinable, true);
+});

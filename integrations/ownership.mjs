@@ -10,17 +10,40 @@ export function ownerTurns(directory, { owner, root }) {
   return safePath(join(dirname(directory), owner, 'runtime', 'turns'), true);
 }
 
-const PENDING_MS = 60 * 60 * 1000;
+export const PENDING_MS = 60 * 60 * 1000;
 export const pendingKey = cwd => ({ t3Pending: String(cwd) });
+export const worktreeKey = common => ({ t3Worktree: hash(common) });
 export const pendingLive = (list, now) => (Array.isArray(list) ? list : []).filter(p => now - p.at < PENDING_MS);
 export const targets = (note, id) => note.targetInstallationIds?.includes(id) ?? note.targetInstallationId === id;
 
+// Keep only pointers on the receiving installation. If the server cannot be identified
+// we re-read the actual outstanding notes, including starts targeting this installation.
+const indexKey = key => ({ t3Starts: hash(key) });
+export function indexStart(directory, server, key, now, stateDir) {
+  check(/^[0-9a-f]{64}$/.test(server), 'claims', 'Invalid Hurry Up routing store.');
+  new Store(join(directory, 'runtime', 'bindings')).transaction(indexKey(key), list => ({
+    value: [...pendingLive(list, now).filter(r => r.server !== server), { server, stateDir, at: now }]
+  }));
+}
+export function indexedStarts(c, key, now) {
+  return pendingLive(c.bindings.read(indexKey(key)), now).flatMap(({ server, stateDir }) => {
+    check(/^[0-9a-f]{64}$/.test(server), 'claims', 'Invalid Hurry Up routing store.');
+    check(typeof stateDir === 'string' && hash(stateDir) === server, 'claims', 'Invalid Hurry Up server pointer.');
+    const store = new Store(join(dirname(dirname(c.install.directory)), 't3', server));
+    return pendingLive(store.read(key), now)
+      .filter(p => targets(p, c.install.installationId))
+      .map(p => ({ ...p, server, stateDir }));
+  });
+}
+
 // Check the routing snapshot before the receipt: joining activates the helper before consuming
 // its note. A claim covers all outstanding starts for this root, including repeated identical tasks.
-function waiting(directory, key, { server, cwd }, now) {
+function waiting(directory, key, { server, cwd, common }, now) {
   check(/^[0-9a-f]{64}$/.test(server), 'claims', 'Invalid Hurry Up routing store.');
   const store = new Store(join(dirname(dirname(directory)), 't3', server));
-  return pendingLive(store.read(pendingKey(cwd)), now).some(p => targets(p, basename(directory)) && hash(p.parent.root) === key);
+  return pendingLive(store.read(common ? worktreeKey(common) : pendingKey(cwd)), now).some(
+    p => targets(p, basename(directory)) && hash(p.parent.root) === key
+  );
 }
 
 // Only the target turns lock protects this file. Owner records are atomic snapshots: never acquire
@@ -56,7 +79,8 @@ export function foreignClaims(directory, { prune = false, add, now = Date.now() 
   if (add) {
     const key = hash(add.root);
     const routes = claims[key]?.routes ?? [];
-    if (add.route && !routes.some(r => r.server === add.route.server && r.cwd === add.route.cwd)) routes.push(add.route);
+    if (add.route && !routes.some(r => r.server === add.route.server && r.cwd === add.route.cwd && r.common === add.route.common))
+      routes.push(add.route);
     claims[key] = { owner: add.owner, root: add.root, at: add.at, routes };
   }
   if (add || (prune && changed)) write(file, canonical(claims), raw);

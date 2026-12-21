@@ -94,8 +94,10 @@ function directScript(row) {
   const script = /^\S+\s+-[a-zA-Z]*c\s+(.+)$/s.exec(row.args)?.[1];
   return script ? hash(script.trim()) : null;
 }
-const unauthorized = 'Run this standalone command through a verified Hurry Up host hook in the current session. No limit changed.';
+const unauthorized = 'Run this standalone command through a verified Hurry Up host hook in the current session.';
+const unconfirmed = ' Activation is unconfirmed. Run hurry-up clock or hurry-up status --current before retrying.';
 export function takeCommand(argv, grant) {
+  const follow = argv[0] === 'arm' ? unconfirmed : '';
   const store = answers(),
     id = key(process.cwd(), argv);
   let script;
@@ -109,12 +111,12 @@ export function takeCommand(argv, grant) {
               ? old.grant === hash(grant)
               : old.script && (!level || old.script === script) && (!old.thread || old.thread === process.env.CODEX_THREAD_ID)),
           'command-authorization',
-          unauthorized
+          unauthorized + follow
         );
         check(
           current(old) && typeof old.text === 'string',
           'command-expired',
-          'This Hurry Up authorization expired. Run the command again through the host.'
+          'This Hurry Up authorization expired. Run the command again through the host.' + follow
         );
         delete pending[id];
         return { value: Object.keys(pending).length ? pending : null, result: old.text };
@@ -126,5 +128,5 @@ export function takeCommand(argv, grant) {
     }
     pid = row?.ppid;
   }
-  check(false, 'command-authorization', unauthorized);
+  check(false, 'command-authorization', unauthorized + follow);
 }

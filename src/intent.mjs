@@ -60,14 +60,16 @@ export const modeName = mode => MODE_NAMES[modeOf(mode)] ?? mode;
 const limitName = k => (k === 'timeMs' ? 'time' : k),
   limitNames = limits => Object.keys(limits).map(limitName);
 // Exact limit wording for announcements: never rounded, so a tiny dollar limit is shown as written.
-const dollars = n => {
+export const dollars = n => {
   const b = BigInt(n);
   return `$${b / 1000000000n}.${(b % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '').padEnd(2, '0')}`;
 };
 export const describeLimit = (dimension, value) =>
   dimension === 'time'
     ? value % 1000
-      ? `${value}ms`
+      ? value < 1000
+        ? `${value}ms`
+        : `${value / 1000}s`
       : duration(value)
     : dimension === 'cost'
       ? `${dollars(value)} estimated API cost`

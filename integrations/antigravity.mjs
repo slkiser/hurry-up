@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingDriver } from './common.mjs';
+import { CLOCK_NAME, STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingDriver } from './common.mjs';
 import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Delegating, T3_KEPT } from './t3.mjs';
 import { check, hash } from '../src/value.mjs';
 
@@ -104,10 +104,11 @@ function participant(c, input, rows = null) {
   return parent && c.tracking(parent) ? c.attach(parent, conversation, 'attached') : null;
 }
 
+const terminate = reason => ({ terminationBehavior: 'terminate', injectSteps: [{ ephemeralMessage: 'HURRYUP: ' + reason }] });
 export async function handle(c, input) {
   const name = input.hook_event_name,
-    conversation = input.conversationId,
-    cwd = input.workspacePaths?.[0] ?? input.cwd;
+    conversation = input.conversationId;
+  let cwd = input.workspacePaths?.[0] ?? input.cwd;
   if (otherApp(input ?? {})) return {};
   check(typeof name === 'string' && typeof conversation === 'string' && conversation, 'hook', 'Invalid Antigravity hook input.');
   if (name === 'PreInvocation') {
@@ -118,9 +119,9 @@ export async function handle(c, input) {
       if (binding.t3 && input.invocationNum === 0) {
         const request = latestRequest(transcriptRows(input.transcriptPath));
         if (request && request.turn !== binding.turn) {
-          const event = { session_id: conversation, cwd, prompt: request.prompt };
+          const event = { session_id: conversation, cwd, workspacePaths: input.workspacePaths, prompt: request.prompt };
           const follow = await t3Turn(c, event, conversation);
-          if (follow?.kind !== 'helper') return { terminationBehavior: 'terminate' };
+          if (follow?.kind !== 'helper') return terminate(follow?.block ?? 'Cannot verify the parent. Restart this helper.');
           binding = c.attach(follow.parent, conversation, request.turn, { t3: follow.t3 });
         }
       }
@@ -134,13 +135,14 @@ export async function handle(c, input) {
       const unseen = request && request.turn !== binding?.turn,
         queued = Boolean(unseen && binding && request.answered),
         received = unseen && c.runtime.now(),
-        event = { session_id: conversation, cwd };
+        event = { session_id: conversation, cwd, workspacePaths: input.workspacePaths };
       if (unseen) event.prompt = request.prompt;
       const t3 = unseen ? await t3Turn(c, event, conversation, { wake: queued }) : null;
-      if (t3?.block) return { terminationBehavior: 'terminate' };
+      if (t3?.block) return terminate(t3.block);
+      cwd = event.cwd;
       if (binding && !unseen) {
         const wake = binding.t3?.request && (await t3Turn(c, event, conversation, { wake: true }));
-        if (wake?.block) return { terminationBehavior: 'terminate' };
+        if (wake?.block) return terminate(wake.block);
         const run = wake?.kind === 'continue' && wake.from && hash(wake.from) === hash(binding) ? wake.t3 : null;
         binding = c.continueRoot(conversation, binding.turn, binding, run) ?? binding;
       } else if (queued && (t3?.issue || (t3?.kind === 'continue' && (!t3.from || hash(t3.from.root) === hash(binding.root))))) {
@@ -151,7 +153,7 @@ export async function handle(c, input) {
       else {
         const { turn, prompt } = request;
         kept = Boolean(t3?.issue && c.limiting(conversation));
-        const asked = t3?.kind === 'agent' && binding && c.question(binding);
+        const asked = t3?.kind === 'agent' && (t3.from || (binding && c.question(binding)));
         const from = t3?.from,
           reply = t3?.reply ? `t3:${t3.reply}` : undefined;
         if (from && binding && hash(binding.root) !== hash(from.root)) await c.supersede(conversation, turn);
@@ -179,7 +181,7 @@ export async function handle(c, input) {
     if (!binding) return {};
     if (!c.active(binding)) {
       if (binding.parent && binding.t3 && c.runtimeFor(binding).read(binding.root)?.triggered) return { terminationBehavior: 'terminate' };
-      if (input.invocationNum === 0 && !binding.parent && c.runtimeFor(binding).receipt(binding.root).closed) {
+      if (input.invocationNum === 0 && !binding.parent) {
         const message = c.guidance(binding);
         if (message) return { injectSteps: [{ ephemeralMessage: message }] };
       }
@@ -196,7 +198,10 @@ export async function handle(c, input) {
       { id: `invocation:${hash(invocation)}`, work: 'model', billable: true },
       collectingDriver(texts, () => binding)
     );
-    const guidance = c.guidance(binding);
+    const guidance =
+      input.invocationNum === 0 && !result.duplicate
+        ? c.guidance(binding)
+        : c.status(binding, undefined, CLOCK_NAME).replace(/^HURRYUP: active /, 'HURRYUP: Active limit ');
     const text = [kept ? T3_KEPT : null, guidance, ...texts, ...(result.allow ? [] : [c.refusal(binding, result)])]
       .filter(Boolean)
       .join('\n');

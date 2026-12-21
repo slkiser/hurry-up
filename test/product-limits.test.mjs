@@ -61,7 +61,7 @@ test('the limits list shows each running request with a limit, in every CLI, unt
     ]
   );
   assert.match(running[0].label, /^(?:10m|9m) left$/);
-  assert.equal(running[1].label, 'cost unknown · $2.00 limit');
+  assert.equal(running[1].label, 'Model price unavailable. Check pricing or use a time limit. · cost unknown · $2.00 limit');
   // Past the time limit with no step since: reached, as of now.
   const past = clock();
   past.wall += 11 * 60000;
@@ -235,4 +235,11 @@ test('the limit label shows what is left of each limit', () => {
   // A cost limit: what was spent of it, or the limit alone while the cost is unknown.
   assert.equal(limitLabel(receipt({ cost: '2000000000' })), '$0.00 of $2.00');
   assert.equal(limitLabel(receipt({ timeMs: 10 * 60000, cost: '2000000000' }, { price: null })), '7m left · cost unknown · $2.00 limit');
+});
+
+test('limits sanitizes terminal controls in all displayed fields', () => {
+  const running = [{ host: 'cli\x1b[0m', request: '\x1b]52;c;secret\x07hello\r\nworld\x00', label: '\x1b[31mactive\x1b[0m', started: 0 }];
+  const text = limitsText({ running, idle: 0 }, 0).join(' ');
+  assert.doesNotMatch(text, /\p{Cc}|secret/u);
+  assert.match(text, /hello world/);
 });
