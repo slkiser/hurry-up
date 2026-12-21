@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import path, { join, resolve } from 'node:path';
+import path, { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { read, intentOf, withdrawal, armIntent } from '../src/intent.mjs';
 import { Controller, emptyTokens, exclusiveTokens, toolWork } from '../integrations/common.mjs';
 import { HOSTS, contract } from '../integrations/registry.mjs';
@@ -16,6 +17,7 @@ import { limitLabel } from '../integrations/limits.mjs';
 import { respond } from '../integrations/control.mjs';
 import { usd } from '../src/value.mjs';
 
+const cliPath = fileURLToPath(new URL('../bin/hurry-up.mjs', import.meta.url));
 const clock = n => ({ wall: 1000 + n, mono: 1000 + n, boot: 'boot' });
 const catalog = {
   fixture: {
@@ -117,7 +119,7 @@ function fixture(t, host = 'opencode') {
     const key = 'hurry-up ' + args.join(' ');
     const passed = authorized.get(key) ?? args;
     authorized.delete(key);
-    return spawnSync(process.execPath, [resolve('bin/hurry-up.mjs'), ...passed], { encoding: 'utf8' });
+    return spawnSync(process.execPath, [cliPath, ...passed], { encoding: 'utf8' });
   };
   const command = async (binding, command) => {
     const input = { command };
@@ -221,7 +223,7 @@ for (const host of ['claude', 'codex'])
       assert.equal(c.runtime.read(b.root), null);
     }
     // Shell commands accept ASCII literals. Give the same launcher an ASCII alias in a Unicode checkout.
-    let bin = resolve('bin');
+    let bin = path.dirname(cliPath);
     if (/\P{ASCII}/u.test(bin)) {
       let base = dir;
       if (process.platform !== 'win32' && /\P{ASCII}/u.test(dir)) {
@@ -230,8 +232,8 @@ for (const host of ['claude', 'codex'])
       }
       bin = join(base, 'linked bin');
       assert.doesNotMatch(bin, /\P{ASCII}/u);
-      symlinkSync(resolve('bin'), bin, process.platform === 'win32' ? 'junction' : 'dir');
-      assert.equal(realpathSync.native(join(bin, 'hurry-up.mjs')), realpathSync.native(resolve('bin/hurry-up.mjs')));
+      symlinkSync(path.dirname(cliPath), bin, process.platform === 'win32' ? 'junction' : 'dir');
+      assert.equal(realpathSync.native(join(bin, 'hurry-up.mjs')), realpathSync.native(cliPath));
     }
     const launcher = join(bin, 'hurry-up.mjs').replaceAll('\\', '/');
     const execute = (out, ...args) => {
@@ -470,7 +472,7 @@ test('subsecond deadlines and overages retain their units in the report', () => 
 });
 
 test('quoted Windows launcher paths use the canonical junction target, including its casing', t => {
-  const launcher = resolve('bin/hurry-up.mjs');
+  const launcher = cliPath;
   const canonical = String.raw`D:\Work\bin\hurry-up.mjs`;
   const alias = String.raw`d:\Users\RUNNER~1\Trusted Bin\HURRY-UP.MJS`;
   // Model Windows path resolution on every host. Only the real launcher and its junction agree.
@@ -487,14 +489,14 @@ test('quoted Windows launcher paths use the canonical junction target, including
 });
 
 test('installed hooks accept pinned Windows launcher aliases and reject a different file', t => {
-  const launcher = resolve('bin/hurry-up.mjs');
+  const launcher = cliPath;
   const aliases = [String.raw`c:\TRUSTED BIN\HURRY-UP.MJS`, 'C:/TRUSTE~1/hurry-up.mjs'];
   const fake = 'C:/FAKEBI~1/hurry-up.mjs';
   if (process.platform !== 'win32') t.mock.method(path, 'isAbsolute', path.win32.isAbsolute);
   const native = realpathSync.native;
   t.mock.method(realpathSync, 'native', file => {
     if (aliases.includes(file)) return native(launcher);
-    if (file === fake) return native(resolve('package.json'));
+    if (file === fake) return native(fileURLToPath(new URL('../package.json', import.meta.url)));
     return native(file);
   });
   const pinned = [launcherIdentity(launcher)];
@@ -533,7 +535,7 @@ test('a namesake launcher is task work after stop, including through an absolute
     assert.equal(result.hookSpecificOutput.permissionDecision, 'deny');
     assert.deepEqual(toolWork('claude', 'Bash', { command }), { work: 'task' });
   }
-  const trusted = linked('trusted-bin', resolve('bin'));
+  const trusted = linked('trusted-bin', path.dirname(cliPath));
   assert.equal(toolWork('claude', 'Bash', { command: '"' + trusted + '" clock' }).work, 'status');
 });
 
@@ -611,7 +613,7 @@ test('a Codex thread cannot take another thread’s pending clock answer', async
   const owner = c.receive('owner', 'first', 'HURRY UP 10m');
   await c.command(owner, 'exec_command', { cmd: 'hurry-up clock' });
   const read = thread =>
-    spawnSync(process.execPath, [resolve('bin/hurry-up.mjs'), 'clock'], {
+    spawnSync(process.execPath, [cliPath, 'clock'], {
       encoding: 'utf8',
       env: { ...process.env, CODEX_THREAD_ID: thread }
     });
@@ -1013,4 +1015,36 @@ test('a Claude scheduled prompt cannot deliver a control as a later user message
   });
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /user/i);
+});
+
+test('Claude refuses scheduled withdrawals but allows ordinary cron prompts', async t => {
+  const { c } = fixture(t, 'claude');
+  c.receive('root', 'first', 'HURRY UP 5m');
+  const schedule = async prompt =>
+    (
+      await hook(c, {
+        session_id: 'root',
+        prompt_id: 'first',
+        hook_event_name: 'PreToolUse',
+        tool_name: 'CronCreate',
+        tool_use_id: 'cron-' + prompt,
+        tool_input: { prompt }
+      })
+    ).hookSpecificOutput.permissionDecision;
+  for (const prompt of ['HURRY UP OFF', 'PERSIST OFF', 'no limit', 'cancel hurry up']) assert.equal(await schedule(prompt), 'deny', prompt);
+  assert.equal(await schedule('Check the build.'), undefined);
+});
+
+test('Codex confirms a revision only for the input that changes the limit', async t => {
+  const { c } = fixture(t, 'codex');
+  const send = (prompt, fields) =>
+    hook(c, { hook_event_name: 'UserPromptSubmit', session_id: 'root', turn_id: 'first', prompt, ...fields });
+  await send('HURRY UP 5m');
+  const edit = 'PERSIST EXTEND 1m';
+  assert.match((await send(edit)).systemMessage, /EXTEND applied/);
+  for (const fields of [{ source: 'agent' }, { scheduledTaskId: 'job', turn_id: 'second' }]) {
+    const ignored = await send('HURRY UP SET 1h', fields);
+    assert.equal(ignored.systemMessage, undefined);
+    assert.equal(c.runtime.read(c.lookup('root').root).intent.limits.timeMs, 360000);
+  }
 });

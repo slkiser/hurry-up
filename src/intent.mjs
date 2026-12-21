@@ -242,6 +242,17 @@ function active(base, limits, evidence, persistent) {
   };
 }
 
+// A relay needs an explicit shortcut even where ordinary user prompts have
+// a default. Keep any tighter amounts and fill in missing mandatory limits.
+export function relayReading(prompt, { config, defaultCap }) {
+  const r = read(prompt, { mode: config.mode });
+  if (r.status !== 'active' || !defaultCap?.alwaysOn) return r;
+  const limits = { ...r.limits };
+  for (const [key, cap] of Object.entries(limitsFromCap(defaultCap)))
+    if (limits[key] === undefined || BigInt(limits[key]) > BigInt(cap)) limits[key] = cap;
+  return active({ ...r, relayCap: structuredClone(defaultCap) }, limits, r.evidence, r.persistent);
+}
+
 // The visible evidence for EXTEND is the delta, never a fabricated token for
 // the total. Keep the prior limits so the sum can be checked on every read.
 export function revisionReading(prompt, intent) {
@@ -321,6 +332,7 @@ export function intentOf(reading, request) {
     active: true,
     ...(reading.persistent === true ? { persistent: true } : {}),
     ...(reading.defaultCap ? { defaultCap: structuredClone(reading.defaultCap) } : {}),
+    ...(reading.relayCap ? { relayCap: structuredClone(reading.relayCap) } : {}),
     ...(reading.extendedFrom ? { extendedFrom: { ...reading.extendedFrom } } : {}),
     request,
     limits: structuredClone(reading.limits),
@@ -378,18 +390,22 @@ export function validateIntent(i) {
     'The Hurry Up constraints are not grounded in the request.'
   );
   const shown = [SHORTCUT_GRAMMAR, GRAMMAR_VERSION].includes(i.grammar) ? firstLine(i.request) : null;
-  const adjusted = i.extendedFrom && i.grammar === GRAMMAR_VERSION;
+  const adjusted = (i.extendedFrom || i.relayCap) && i.grammar === GRAMMAR_VERSION;
   if (adjusted) {
-    const expected = revisionReading(i.request, { ...i, limits: i.extendedFrom });
+    const expected = i.relayCap
+      ? relayReading(i.request, { config: { mode: i.mode }, defaultCap: i.relayCap })
+      : revisionReading(i.request, { ...i, limits: i.extendedFrom });
     check(
       !configured &&
-        expected?.extendedFrom &&
+        (i.relayCap ? !i.extendedFrom && expected?.relayCap : expected?.extendedFrom) &&
         Object.keys(expected.limits).length === names.length &&
         Object.entries(expected.limits).every(([k, value]) => value === i.limits[k]) &&
         expected.evidence.length === i.evidence.length &&
         expected.evidence.every(span => i.evidence.some(e => Object.entries(span).every(([k, v]) => e?.[k] === v))),
       'intent-evidence',
-      'The extended limits do not match the previous limits and the requested increase.'
+      i.relayCap
+        ? 'The relay limits do not match the shortcut and the configured ceiling.'
+        : 'The extended limits do not match the previous limits and the requested increase.'
     );
   }
   for (const name of configured || adjusted ? [] : names)

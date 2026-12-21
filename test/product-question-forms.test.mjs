@@ -445,3 +445,16 @@ test('withdrawal via question form or direct human steer closes once and preserv
     assert.ok(!Object.values(f.receipt().effects).some(e => ['pending', 'unconfirmed'].includes(e.status)));
   }
 });
+
+test('A human OFF steer releases the clarification block in the same native turn', async t => {
+  const f = setup(t, 'codex');
+  const submit = fields => f.send({ hook_event_name: 'UserPromptSubmit', prompt: 'HURRY UP OFF', ...fields });
+  await submit({ prompt: 'HURRY UP 1m 2m' });
+  for (let i = 1; i <= 8; i++) await f.answer('form-' + i, 'Not sure');
+  assert.equal(f.receipt().closed.reason, 'clarification-cap');
+  await submit({ source: 'agent' });
+  assert.equal(f.receipt().closed.reason, 'clarification-cap');
+  await submit();
+  assert.equal(f.receipt().closed.reason, 'user-withdrawn');
+  assert.equal(await f.work('normal'), undefined);
+});

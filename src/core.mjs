@@ -42,6 +42,8 @@ const SETTLING = 'A covered request is still settling. Wait for usage before sta
 // A host that reports no per-request usage (Grok Build) cannot enforce an estimated-cost limit at all; a time limit still works.
 export const COST_UNSUPPORTED =
   'This CLI reports no per-request usage, so an estimated-cost limit cannot be enforced here. Tell the user; a time limit works.';
+export const PRIOR_SPEND_UNVERIFIED =
+  'Hurry Up cannot verify prior spend from another installation. Use a time limit or start a new request.';
 const FREE_TARGET = 'Estimated API spend cannot advance on this free model. Use a time target instead.';
 function checkTarget(s, price) {
   if (
@@ -285,7 +287,14 @@ export function reviseLimits(s, intent, clock) {
   s.intent = validateIntent(intent);
   if (intent.limits.cost === undefined) {
     s.issues = s.issues.filter(
-      issue => ![PRICE_UNAVAILABLE, COST_UNSUPPORTED, COST_UNSUPPORTED + ' Use a time target instead.', FREE_TARGET].includes(issue)
+      issue =>
+        ![
+          PRICE_UNAVAILABLE,
+          COST_UNSUPPORTED,
+          COST_UNSUPPORTED + ' Use a time target instead.',
+          PRIOR_SPEND_UNVERIFIED,
+          FREE_TARGET
+        ].includes(issue)
     );
   } else {
     if (!s.price && !s.issues.includes(PRICE_UNAVAILABLE)) s.issues.push(PRICE_UNAVAILABLE);

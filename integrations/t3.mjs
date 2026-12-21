@@ -13,7 +13,7 @@ import { canonicalPath, gitCommonDirectory } from '../src/config.mjs';
 import { reached, tick, values, UNSUPPORTED_SETUP } from '../src/core.mjs';
 import { timeLeft } from '../src/store.mjs';
 import { canWithdraw, canRevise, limited, recoveryIssue } from '../src/runtime.mjs';
-import { revisionCommand } from '../src/intent.mjs';
+import { revisionCommand, withdrawal } from '../src/intent.mjs';
 
 // T3 Code (its desktop app, or `t3 serve`) runs Claude Code, Codex and Antigravity for its threads. Before a CLI receives a turn, T3 has
 // saved the message that started it, the run, and which native session runs the thread in its own database
@@ -1429,7 +1429,7 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
               request: records.request(db, thread.thread, now.run.ordinal),
               kind: predecessor(now.message, now.run.payload) !== undefined ? 'continue' : source(now.message),
               previous: records.previous(db, thread.thread, now),
-              typed: current?.t3?.run === now.run.id && limited(receipt) ? records.typed(db, now.run.id) : []
+              typed: current?.t3?.run === now.run.id && receipt?.awaiting ? records.typed(db, now.run.id) : []
             }
           : null;
       });
@@ -1467,21 +1467,18 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   }
   const agentInput = source(found.latest?.message) === 'agent';
   const last = found.latest?.message;
-  const directEdit =
-    source(last) === 'user' && directMessage(last) && replyOf(last).reply && revisionCommand(last.text) && sameText(input.prompt, last);
+  const isControl = text => revisionCommand(text) || withdrawal(text);
+  const direct =
+    source(last) === 'user' && directMessage(last) && replyOf(last).reply && isControl(last.text) && sameText(input.prompt, last);
+  const control = r => direct && ((revisionCommand(last.text) && canRevise(r)) || canWithdraw(r, last.text));
   const relay = () => relayInput(c, records, found, input.prompt);
   if (current?.t3?.run === run.id && !receipt?.hostIssue) {
-    const typed =
-      directEdit && canRevise(receipt)
-        ? last
-        : !agentInput &&
-          found.typed.find(
-            p =>
-              typeof p.text === 'string' &&
-              hash(p.text) !== current.captureHash &&
-              (receipt.awaiting || canWithdraw(receipt, p.text)) &&
-              sameText(input.prompt, p)
-          );
+    const typed = control(receipt)
+      ? last
+      : !agentInput &&
+        found.typed.find(
+          p => typeof p.text === 'string' && hash(p.text) !== current.captureHash && !withdrawal(p.text) && sameText(input.prompt, p)
+        );
     const live = { ...current.t3, instance: thread.instance };
     return typed
       ? { kind: 'user', text: typed.text, t3: live, ...replyOf(typed) }
@@ -1494,12 +1491,13 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   const holder = c.t3Run(thread.thread, run.id);
   if (holder && !holder.parent && holder.t3?.request && !c.runtimeFor(holder).receipt(holder.root).hostIssue) {
     const held = { ...t3, request: holder.t3.request };
-    if (directEdit && canRevise(c.runtimeFor(holder).receipt(holder.root)))
+    if (control(c.runtimeFor(holder).receipt(holder.root)))
       return { kind: 'user', text: last.text, t3: held, ...replyOf(last), from: holder };
     const answer =
       !agentInput &&
       source(message) === 'user' &&
-      (c.question(holder) || canWithdraw(c.runtimeFor(holder).receipt(holder.root), message.text)) &&
+      c.question(holder) &&
+      !withdrawal(message.text) &&
       typeof message.text === 'string' &&
       hash(message.text) !== holder.captureHash &&
       sameText(input.prompt, message);
@@ -1528,8 +1526,11 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   // is null when Hurry Up holds none (a run on a CLI it does not check), never an earlier request the session ran.
   if (kind === 'user') {
     const held = found.previous ? c.t3Root(thread.thread, found.previous) : null;
-    if (revisionCommand(message.text) && (!directEdit || last.id !== message.id))
-      return { kind: 'continue', t3, from: held && !held.parent ? held : undefined };
+    if (isControl(message.text) && (!direct || last.id !== message.id)) {
+      const prior = held && !held.parent && c.runtimeFor(held).receipt(held.root);
+      const keep = prior && (prior.awaiting || canRevise(prior) || prior.closed?.reason === 'clarification-cap');
+      return { kind: 'continue', t3, from: keep ? held : null };
+    }
     return { kind, text: message.text, t3, ...replyOf(message), from: held && !held.parent ? held : null };
   }
   if (kind === 'agent') {
@@ -1689,8 +1690,12 @@ function elsewhere(c, name, args) {
 export function t3Sending(c, binding, tool, raw, callId) {
   const call = t3Unwrap(tool, raw);
   if (!['t3_thread_launch', 't3_thread_send'].includes(call?.called)) return;
+  const args = t3Args(call.raw),
+    text = args?.message ?? args?.prompt,
+    request = shortcut(text);
+  if (!request && !revisionCommand(text) && !withdrawal(text) && !limitedBy(c, binding)) return;
   const t3 = binding.t3;
-  const helperIssue = 'A helper cannot launch or message an independent T3 thread.';
+  const helperIssue = 'A helper cannot forward a limit to an independent T3 thread.';
   if (binding.parent || t3?.helperOf) return helperIssue;
   if (!t3?.thread) return;
   try {
@@ -1700,9 +1705,7 @@ export function t3Sending(c, binding, tool, raw, callId) {
     // parent binding. It is still a helper, even without a shared ledger.
     if (records.read(db => records.delegated(db, t3.thread) || records.workspace(db, t3.thread)?.delegatedFrom)) return helperIssue;
     if (!relayId(t3.run) || t3.request !== t3.run || binding.keptTurn === binding.turn) return;
-    const args = t3Args(call.raw);
     if (!args || args.delegatedFrom != null || elsewhere(c, call.called, args)) return;
-    const request = shortcut(args.message ?? args.prompt);
     const targetThreadId = call.called === 't3_thread_send' ? args.threadId : null;
     if (!request || (targetThreadId !== null && !relayId(targetThreadId)) || targetThreadId === t3.thread) return;
     const receipt = c.runtimeFor(binding).receipt(binding.root);

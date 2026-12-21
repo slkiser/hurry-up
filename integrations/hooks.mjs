@@ -224,7 +224,7 @@ async function commandHook(c, input) {
     const notified =
       !input.agent_id &&
       ((host === 'claude' && input.prompt.startsWith('<task-notification>')) ||
-        (revisionCommand(input.prompt) &&
+        ((revisionCommand(input.prompt) || withdrawal(input.prompt)) &&
           (input.scheduledTaskId ||
             input.scheduled_task_id ||
             input.notification ||
@@ -262,8 +262,13 @@ async function commandHook(c, input) {
     // A continuation, replay or steer keeps the limit. A typed answer can activate it in the same turn.
     const existing = host === 'codex' && !binding && !input.agent_id ? c.lookup(participant, turn) : null;
     const confirm = host === 'codex' && !input.agent_id && !binding && (!existing || c.question(existing));
+    let revision;
+    const onRevision = record => {
+      revision = record;
+    };
     binding ??= t3
       ? c.receive(participant, turn, t3.text ?? ((t3.issue ?? issue) ? input.prompt : ''), {
+          onRevision,
           received,
           cwd: input.cwd,
           userInput: t3.kind === 'user' || Boolean(t3.issue && !notified),
@@ -275,6 +280,7 @@ async function commandHook(c, input) {
           ...(t3.from !== undefined ? { from: t3.from } : {})
         })
       : c.receive(participant, turn, input.prompt, {
+          onRevision,
           received,
           cwd: input.cwd,
           userInput: !notified && !input.agent_id,
@@ -296,7 +302,7 @@ async function commandHook(c, input) {
       else {
         const receipt = c.runtimeFor(binding).receipt(binding.root);
         if (receipt.closed?.reason === 'clarification-cap') systemMessage = guidance;
-        else if (revisionCommand(t3 ? t3.text : input.prompt) && receipt.revisions?.length) systemMessage = revisionText(receipt);
+        else if (revision && receipt.revisions?.at(-1)?.turn === revision.turn) systemMessage = revisionText(receipt);
         else if (confirm) systemMessage = codexConfirmation(receipt);
       }
     }
@@ -421,7 +427,12 @@ async function commandHook(c, input) {
     return { hookSpecificOutput: { hookEventName: name, permissionDecision: 'deny', permissionDecisionReason: `HURRYUP: ${PREFILLED}` } };
   // Claude can deliver cron prompts through UserPromptSubmit without an
   // origin field. Refuse an agent-authored control before it is scheduled.
-  if (name === 'PreToolUse' && host === 'claude' && tool === 'CronCreate' && revisionCommand(input.tool_input?.prompt))
+  if (
+    name === 'PreToolUse' &&
+    host === 'claude' &&
+    tool === 'CronCreate' &&
+    (withdrawal(input.tool_input?.prompt) || revisionCommand(input.tool_input?.prompt))
+  )
     return {
       hookSpecificOutput: {
         hookEventName: name,

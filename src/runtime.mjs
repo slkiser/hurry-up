@@ -10,12 +10,26 @@ import {
   GRAMMARS,
   revisionCommand,
   revisionReading,
+  relayReading,
   limitsFromCap
 } from './intent.mjs';
 import { announce, closedText } from './semantic.mjs';
 import { validateUserConfig } from './config.mjs';
 import { observe } from './pricing.mjs';
-import { start, reduce, reached, validate, report, config, reminder, values, tick, participantDepth, reviseLimits } from './core.mjs';
+import {
+  start,
+  reduce,
+  reached,
+  validate,
+  report,
+  config,
+  reminder,
+  values,
+  tick,
+  participantDepth,
+  reviseLimits,
+  PRIOR_SPEND_UNVERIFIED
+} from './core.mjs';
 import { Store, clock } from './store.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,10 +68,10 @@ function cappedRefusal(receipt, event) {
 // Closed requests retain their ledger without an active limit.
 export const limited = receipt => Boolean(receipt?.state) && !receipt.closed;
 export const canWithdraw = (receipt, reply) =>
-  limited(receipt) &&
+  (receipt?.closed?.reason === 'clarification-cap' ||
+    (limited(receipt) && (receipt.awaiting || receipt.state.people[receipt.root.agent].active))) &&
   !receipt.hostIssue &&
   !receipt.defaultCap?.alwaysOn &&
-  (receipt.awaiting || receipt.state.people[receipt.root.agent].active) &&
   withdrawal(reply);
 export const canRevise = receipt =>
   limited(receipt) &&
@@ -233,7 +247,9 @@ export class Runtime {
         binding: randomBytes(24).toString('hex'),
         explicit: options.explicit === true,
         enabled: options.enabled !== false,
-        ...(options.defaultCap && options.enabled !== false ? { defaultCap: structuredClone(options.defaultCap) } : {}),
+        ...(options.defaultCap && (options.enabled !== false || (baseline && options.relayOnly && options.defaultCap.alwaysOn))
+          ? { defaultCap: structuredClone(options.defaultCap) }
+          : {}),
         config: settings,
         reading: r,
         digest: hash(r),
@@ -256,7 +272,7 @@ export class Runtime {
   }
   // Prices are looked up outside the transaction. A concurrently observed usage without a price
   // stays unknown until priced, never silently free. The choice and all accounting commit together.
-  arm(binding, args, { prices = new Map(), pricingFailure, model, current, expectation, beforeCommit, relay } = {}) {
+  arm(binding, args, { prices = new Map(), pricingFailure, model, current, expectation, beforeCommit, relay, relayUsage } = {}) {
     const { root, agent } = binding;
     const authorize = old => {
       checkContinuation(old);
@@ -271,7 +287,7 @@ export class Runtime {
         'Only the current verified root request may arm a limit. Helpers inherit the root limit.'
       );
       if (!relay) return armIntent(args, { mode: old.config.mode });
-      const reading = readLimits(relay, { mode: old.config.mode });
+      const reading = relayReading(relay, old);
       check(reading.status === 'active', 'relay', 'A relay requires an explicit limit.');
       return intentOf(reading, relay);
     };
@@ -303,12 +319,11 @@ export class Runtime {
       const key = hash([intent.limits, intent.persistent === true, intent.mode]);
       check(!existsSync(join(this.store.directory, REMOVING)), 'removing', 'Hurry Up is being removed. No new limit can be armed.');
       const baseline = validate(old.baseline),
-        spend = intent.limits.cost !== undefined;
-      check(
-        !spend || !old.foreignTurns,
-        'spend',
-        'Hurry Up cannot verify prior spend from another installation. Use a time limit or start a new request.'
-      );
+        spend = intent.limits.cost !== undefined,
+        unverified = spend && (old.foreignTurns || binding.serving);
+      // A rejected CLI command leaves the original request alone. A verified
+      // relay must commit its refusal before the host can admit another tool.
+      check(!unverified || relay, 'spend', PRIOR_SPEND_UNVERIFIED);
       const lookup = o => prices.get(hash([o?.provider, o?.model]));
       let price = lookup(model);
       if (spend)
@@ -318,7 +333,9 @@ export class Runtime {
           observe(baseline.ledger, { ...o, provider: p.provider, model: p.model, price: p });
           if (o.participant === agent && !o.side) price ??= p;
         }
-      const state = start({ root, intent, options: old.config, clock: old.received, capabilities: baseline.capabilities, price });
+      const capabilities = relay && spend && relayUsage === false ? { ...baseline.capabilities, usage: false } : baseline.capabilities;
+      const state = start({ root, intent, options: old.config, clock: old.received, capabilities, price });
+      if (unverified && state.capabilities.usage) state.issues.push(PRIOR_SPEND_UNVERIFIED);
       for (const field of ['people', 'ledger', 'expected', 'inflight', 'activities', 'events']) state[field] = baseline[field];
       if (spend && !price && pricingFailure) state.pricingFailure = pricingFailure;
       if (spend && expectation && !state.expected.includes(expectation)) state.expected.push(expectation);
@@ -328,7 +345,7 @@ export class Runtime {
         );
       tick(state, this.now());
       state.triggered = reached(intent.rule, values(state));
-      const r = readLimits(intent.request, { mode: old.config.mode });
+      const r = relay ? relayReading(relay, old) : readLimits(intent.request, { mode: old.config.mode });
       const value = {
         ...old,
         state,

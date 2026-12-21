@@ -147,7 +147,10 @@ export async function handle(c, input) {
         if (wake?.block) return terminate(wake.block);
         const run = wake?.kind === 'continue' && wake.from && hash(wake.from) === hash(binding) ? wake.t3 : null;
         binding = c.continueRoot(conversation, binding.turn, binding, run) ?? binding;
-      } else if (queued && (t3?.issue || (t3?.kind === 'continue' && (!t3.from || hash(t3.from.root) === hash(binding.root))))) {
+      } else if (
+        queued &&
+        (t3?.issue || (t3?.kind === 'continue' && (t3.from === undefined || (t3.from && hash(t3.from.root) === hash(binding.root)))))
+      ) {
         // Keep background completions on the bound turn. continueRoot checks that the T3 request is unchanged.
         const run = t3.kind === 'continue' ? t3.t3 : null;
         binding = c.continueRoot(conversation, binding.turn, binding, run) ?? binding;
@@ -183,8 +186,14 @@ export async function handle(c, input) {
     }
     binding ??= participant(c, input);
     if (!binding) return {};
-    if (!c.active(binding)) {
-      const issue = recoveryIssue(c.runtimeFor(binding).receipt(binding.root));
+    const receipt = c.runtimeFor(binding).receipt(binding.root);
+    if (receipt.closed?.reason === 'clarification-cap') {
+      // A terminated invocation has no model to relay the ephemeral guidance to the user.
+      const text = closedText(receipt, c.install.capabilities);
+      return { terminationBehavior: 'terminate', injectSteps: [{ ephemeralMessage: text }, { errorMessage: { userMessage: text } }] };
+    }
+    if (!receipt.state?.people[binding.agent]?.active) {
+      const issue = recoveryIssue(receipt);
       if (issue) return terminate(issue);
       if (binding.parent && binding.t3 && c.runtimeFor(binding).read(binding.root)?.triggered) return { terminationBehavior: 'terminate' };
       if (input.invocationNum === 0 && !binding.parent) {

@@ -2,7 +2,7 @@ import { ownerTurns, installationId } from './ownership.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionCommand, shellTool, toolCommand } from './shell.mjs';
 import { checkShellOwner, prepareCommand } from './session-command.mjs';
-import { armIntent, firstLine, invocation, read as readLimits, revisionCommand } from '../src/intent.mjs';
+import { armIntent, firstLine, invocation, relayReading, revisionCommand } from '../src/intent.mjs';
 import { join, dirname, basename, isAbsolute, resolve } from 'node:path';
 import { appendFileSync, statSync, existsSync, renameSync, unlinkSync, realpathSync, readFileSync } from 'node:fs';
 import { contract, discover } from './registry.mjs';
@@ -760,7 +760,11 @@ export class Controller {
       const binding = attached
         ? this.refreshT3(attached, options.t3)
         : this.continueRoot(session, turn, target, options.t3 ?? null, { capture: hash(prompt) });
-      if (!receipt.duplicate && !receipt.revisions.at(-1).reason) this.activation(binding, receipt);
+      if (!receipt.duplicate) {
+        const revision = receipt.revisions.at(-1);
+        options.onRevision?.(revision);
+        if (!revision.reason) this.activation(binding, receipt);
+      }
       return binding;
     }
     if (attached) {
@@ -837,7 +841,7 @@ export class Controller {
     const projectDir = typeof pinnedProject === 'string' && isAbsolute(pinnedProject) ? pinnedProject : findProjectConfigDir(options.cwd);
     const { config: userConfig, note: configNote } = safeUserConfig(projectDir);
     // Keep accounting for a possible later verified steer without giving the
-    // agent a session command, default cap, or human clarification authority.
+    // agent a session command, automatic activation, or human clarification authority.
     const armableInput = options.userInput !== false || options.relayOnly;
     const disabled = armableInput && isPathDisabled([options.cwd, projectDir], userConfig.disabledPaths);
     const armable = Boolean(armableInput && !disabled);
@@ -1071,13 +1075,13 @@ export class Controller {
     const runtime = this.runtimeFor(binding),
       receipt = runtime.receipt(binding.root);
     if (!receipt.baseline || !this.tracking(binding, receipt)) return;
-    const intent = readLimits(turn.relay, { mode: receipt.config.mode });
-    if (binding.serving)
-      check(intent.limits.cost === undefined || this.install.capabilities.usage, 'spend', 'This provider cannot track spend.');
+    const intent = relayReading(turn.relay, receipt);
+    const priceable = this.install.capabilities.usage && !binding.serving && !receipt.foreignTurns;
     const armed = runtime.arm(binding, [], {
       relay: turn.relay,
+      relayUsage: this.install.capabilities.usage,
       current: () => hash(this.lookup(binding.session)) === hash(binding) && !this.replaced(binding),
-      ...(await this.armPrices(receipt, intent))
+      ...(priceable ? await this.armPrices(receipt, intent) : {})
     });
     if (!armed.duplicate) this.activation(binding, armed.receipt, { path: 'arm' });
   }

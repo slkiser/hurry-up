@@ -25,7 +25,7 @@ const MODE_TEXT = {
 };
 // The announcement of a request closed at the clarification cap (runtime.mjs clarify): no reply answered its question.
 const capped = example =>
-  `HURRYUP: Hurry Up stopped asking after eight unclear replies. Task work is blocked. Send a fresh request with ${example} on line one and the task below. For ordinary work, start a new request without a limit or send HURRY UP OFF.`;
+  `HURRYUP: Hurry Up stopped asking after eight unclear replies. Task work is blocked. Send a fresh request with ${example} on line one and the task below. For ordinary work, start a new request without a limit or send HURRY UP OFF yourself in the main conversation to unblock the current request.`;
 export const CLOSED_TEXT = capped('HURRY UP 30m or PERSIST 30m $2');
 export const closedText = (receipt, capabilities = receipt.state.capabilities) =>
   receipt.state.capabilities.usage && capabilities.usage ? CLOSED_TEXT : capped('HURRY UP 30m');

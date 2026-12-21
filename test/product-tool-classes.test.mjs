@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Controller, operation, HOST_TOOLS } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { createPlugin } from '../integrations/opencode.mjs';
@@ -245,7 +246,9 @@ for (const host of HOSTS)
       const input = { [field]: 'hurry-up ' + args.join(' ') };
       assert.equal(await tryTool('call-' + ++seq, shells[host], input), true);
       const passed = input[field].split(' ').slice(1);
-      const result = spawnSync(process.execPath, [resolve('bin/hurry-up.mjs'), ...passed], { encoding: 'utf8' });
+      const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/hurry-up.mjs', import.meta.url)), ...passed], {
+        encoding: 'utf8'
+      });
       assert.equal(result.status, 0, result.stderr);
       return result.stdout;
     };

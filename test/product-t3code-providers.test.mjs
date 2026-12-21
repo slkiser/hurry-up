@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, truncateSync, existsSync, unlinkSync, mkdirSync, symlinkSync, copyFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { install, uninstall, recover, status, liveStatus } from '../installer/lifecycle.mjs';
 import { contract, t3Profile } from '../integrations/registry.mjs';
 import { Controller, emptyTokens, exclusiveTokens } from '../integrations/common.mjs';
@@ -147,7 +148,10 @@ test('Antigravity delegates to a trusted Codex installation, sharing a single li
   );
   const clock = await child.c.command(helper, 'exec_command', { cmd: 'hurry-up clock' });
   assert.match(clock.text, /2 active/);
-  const answer = spawnSync(process.execPath, [resolve('bin/hurry-up.mjs'), 'clock'], { env: f.deps.env, encoding: 'utf8' });
+  const answer = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/hurry-up.mjs', import.meta.url)), 'clock'], {
+    env: f.deps.env,
+    encoding: 'utf8'
+  });
   assert.equal(answer.status, 0, answer.stderr);
   assert.equal(answer.stdout.trim(), clock.text);
   assert.equal((await tool(delegate, { task })).hookSpecificOutput.permissionDecision, 'deny');
@@ -841,10 +845,18 @@ test('legacy direct Codex hooks verify before migrating in place with unrelated 
   assert.match(find().issue, /approval required/);
 });
 
-test('A verified local relay crosses installed Claude and Codex profiles on one T3 server', async t => {
+test('A verified local relay crosses installed Claude and Codex profiles on one T3 server', t => crossProfileRelay(t, false));
+test('A verified local relay crosses installed profiles via a symlink', t => crossProfileRelay(t, true));
+
+async function crossProfileRelay(t, alias) {
   const f = server(t),
     lead = f.add('claude'),
     target = f.add('codex');
+  if (alias) {
+    const path = join(f.cwd, 'linked-state');
+    symlinkSync(f.db.stateDir, path, process.platform === 'win32' ? 'junction' : 'dir');
+    target.c.t3Found.stateDir = path;
+  }
   const top = { lineage: { parentThreadId: null, relationshipToParent: null } };
   f.db.thread('thread-a', top);
   f.db.thread('thread-b', top);
@@ -875,4 +887,49 @@ test('A verified local relay crosses installed Claude and Codex profiles on one 
   assert.match(result.systemMessage, /5m/);
   assert.equal(target.c.runtime.read(target.c.lookup('session-b').root).intent.limits.timeMs, 300000);
   assert.equal(lead.c.runtime.read(lead.c.lookup('session-a').root), null);
-});
+}
+
+for (const host of ['ag', 'claude', 'codex']) {
+  test(host + ' refuses a verified spend relay after a provider switch and keeps refusing later tools', async t => {
+    const f = server(t),
+      owner = f.add(host === 'codex' ? 'claude' : 'codex'),
+      other = f.add(host);
+    f.db.thread('thread-a', { lineage: { parentThreadId: null, relationshipToParent: null } });
+    const original = f.start(owner, 'Review.');
+    const moved = await f.restart(other, 'away');
+    const prompt = 'HURRY UP $2';
+    f.db.message({
+      thread: 'thread-a',
+      run: 'run-1',
+      id: 'relay',
+      text: prompt,
+      createdBy: 'agent',
+      creationSource: 'mcp',
+      linkedSender: { environmentId: 'remote', threadId: 'lead', title: 'Lead' }
+    });
+    const event = { conversationId: moved.session, workspacePaths: [f.cwd], transcriptPath: join(f.cwd, 'transcript') };
+    const input = { session_id: moved.session, cwd: f.cwd, turn_id: '1', prompt_id: '1' };
+    let message;
+    if (host === 'ag') {
+      write(event.transcriptPath, { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: prompt });
+      const result = await handle(other.c, { ...event, hook_event_name: 'PreInvocation', invocationNum: 0, initialNumSteps: 2 });
+      message = result.injectSteps[0].ephemeralMessage;
+    } else {
+      const result = await hook(other.c, { ...input, hook_event_name: 'UserPromptSubmit', prompt });
+      message = result.hookSpecificOutput.additionalContext;
+    }
+    assert.match(message, /blocked.*(?:cost|spend)/i);
+    const receipt = owner.c.runtime.receipt(original.root);
+    assert.match(receipt.state.issues.join(' '), host === 'ag' ? /per-request usage/i : /prior spend/i);
+    assert.equal(receipt.baseline, undefined);
+    for (let i = 1; i <= 2; i++) {
+      const decision =
+        host === 'ag'
+          ? (await handle(other.c, { ...event, hook_event_name: 'PreToolUse', stepIdx: i, toolCall: { name: 'read_file', args: {} } }))
+              .decision
+          : (await hook(other.c, { ...input, hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, tool_use_id: 'tool-' + i }))
+              .hookSpecificOutput.permissionDecision;
+      assert.equal(decision, 'deny');
+    }
+  });
+}

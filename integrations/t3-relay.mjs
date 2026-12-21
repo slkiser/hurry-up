@@ -1,4 +1,5 @@
 import { hash } from '../src/value.mjs';
+import { canonicalPath } from '../src/config.mjs';
 import { firstLine, read } from '../src/intent.mjs';
 import { MAX_REQUEST } from '../src/runtime.mjs';
 
@@ -7,7 +8,7 @@ import { MAX_REQUEST } from '../src/runtime.mjs';
 // Keep the spent grants for retries of the same tool hook and the same delivery.
 const TTL = 5 * 60 * 1000,
   CAPACITY = 64;
-const key = c => ({ t3Relays: hash(c.t3().stateDir) });
+const key = c => ({ t3Relays: hash(canonicalPath(c.t3().stateDir)) });
 const live = (list, now) => (list ?? []).filter(g => g.issuedAt <= now && now < g.expiresAt);
 // T3 entity ids are opaque (including compound ids with punctuation).
 export const relayId = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\s"\p{Cc}]/u.test(value);

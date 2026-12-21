@@ -81,7 +81,7 @@ In Claude Code, Codex or Antigravity, type a control on the first line of a mess
 
 The original start time, accrued usage and helper assignments carry over. Look for confirmation of the updated totals and remaining allowance. The controls accept the shortcut spellings and an optional final period, including `$hurry-up SET 1h.` and `/persist EXTEND 10m`. Use positive amounts. Antigravity accepts time only. Adding spend requires verifiable usage from the start of the request. An invalid change leaves the current limit in place. You cannot withdraw or raise an always-on ceiling.
 
-When Hurry Up asks for clarification, reply with a complete shortcut such as `HURRY UP 30m`. The clock keeps running. After eight unclear replies, an always-on cap applies from the original start time. Without an always-on cap, the request closes and further task work is blocked. Send a fresh request with a valid first line and the task below, or send the task as a new request without a limit.
+When Hurry Up asks for clarification, reply with a complete shortcut such as `HURRY UP 30m`. The clock keeps running. After eight unclear replies, an always-on cap applies from the original start time. Without an always-on cap, task work is blocked. Send a fresh request with a valid first line and the task below. For ordinary work, start a new request without a limit or send `HURRY UP OFF` yourself in the main conversation to unblock the current request.
 
 ### Persistent-mode styled runs
 

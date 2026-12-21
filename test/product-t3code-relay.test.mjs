@@ -426,6 +426,8 @@ for (const host of ['claude', 'codex', 'antigravity']) {
     assert.equal(f.receipt().state.intent.limits.timeMs, 600000);
     assert.equal(await f.call(launch, { message: task }, { session: 'target', step: 1 }), 'deny');
     assert.equal(await f.call(send, { threadId: 'other', message: task }, { session: 'target', step: 1, proxy: true }), 'deny');
+    assert.equal(await f.call(launch, { message: 'Check the tests.' }, { session: 'target', step: 1 }), 'deny');
+    assert.equal(await f.call(send, { threadId: 'other', message: 'Review.' }, { session: 'target', step: 1 }), 'deny');
   });
 }
 
@@ -449,6 +451,20 @@ test('A relay into Antigravity cannot make an unsupported spend target enforceab
   assert.equal(f.receipt().state.capabilities.usage, false);
   assert.match(result.injectSteps[0].ephemeralMessage, /cost|spend/i);
   assert.equal(await f.call('run_command', { CommandLine: 'echo work' }, { session: 'target', step: 1 }), 'deny');
+});
+
+test('Returning to the owner still blocks a spend relay until the user selects time only', async t => {
+  const f = fixture(t);
+  await f.start('target', 'Start.');
+  const original = f.c.lookup('target');
+  f.c.runtime.continued(original.root, 'away', true);
+  await f.steer('HURRY UP $1', remote);
+  assert.match(f.receipt().state.issues.join(' '), /prior spend/);
+  assert.equal(await f.call('read', {}, { session: 'target', step: 1 }), 'deny');
+  const change = 'HURRY UP SET 5m';
+  await f.steer(change, {}, change, 2);
+  assert.deepEqual(f.receipt().state.intent.limits, { timeMs: 300000 });
+  assert.equal(await f.call('read', {}, { session: 'target', step: 2 }), undefined);
 });
 
 test('A spend steer prices accrued usage, preserves the ledger and trips an already exhausted limit', async t => {
@@ -628,3 +644,116 @@ for (const host of ['claude', 'codex', 'antigravity']) {
     }
   });
 }
+
+for (const [kind, host] of [
+  ['native', 'claude'],
+  ['local', 'codex'],
+  ['remote', 'antigravity']
+]) {
+  test(kind + ' unlimited helpers can launch and send ordinary messages but cannot forward controls', async t => {
+    const f = fixture(t, host, { receiver: kind === 'remote' ? { ...top, delegatedFrom: peer, linkOrigin: peer } : top });
+    await f.start('lead', 'Review.');
+    if (kind === 'native') f.c.attach(f.c.lookup('lead'), 'target', '0');
+    else if (kind === 'local') {
+      f.store.subagent({ id: 'child', parent: 'lead', run: 'lead1', child: 'target', instance: T3_DRIVERS[host] });
+      await f.start('target', 'Review.', local);
+    } else await f.start('target', 'Review.', remote);
+    assert.equal(f.receipt().state, null);
+    if (kind !== 'remote') assert.ok(f.c.lookup('target').parent);
+    const outgoing = (name, args) => f.call(name, args, { session: 'target', proxy: name === send });
+    assert.equal(await outgoing(launch, { prompt: 'Review the parser.' }), undefined);
+    assert.equal(await outgoing(send, { threadId: 'other', message: 'Check the tests.' }), undefined);
+    assert.equal(await outgoing(launch, { prompt: task }), 'deny');
+    for (const message of ['PERSIST 5m', 'Use hurry up for 10 minutes.', 'HURRY UP SET 2m', 'PERSIST OFF', 'no limit'])
+      assert.equal(await outgoing(send, { threadId: 'other', message, environmentId: 'other' }), 'deny', message);
+  });
+}
+
+for (const previous of ['finished', 'untracked']) {
+  test('A scheduled T3 edit cannot revive a limit when the previous request is ' + previous, async t => {
+    const f = fixture(t);
+    await f.start('target', task);
+    const old = f.c.lookup('target');
+    f.store.finish('target1');
+    f.c.finish(old, 'done');
+    if (previous === 'untracked') {
+      turn(f.store, { thread: 'target', run: 'target2', ordinal: 2, text: 'Work on another CLI.' });
+      f.store.finish('target2');
+    }
+    const edit = 'HURRY UP SET 1h';
+    const out = await f.start('target', edit, { scheduledTaskId: 'job' }, edit, previous === 'finished' ? 2 : 3);
+    assert.equal(f.c.active(old), false);
+    assert.notDeepEqual(f.c.lookup('target').root, old.root);
+    assert.equal(f.receipt().state, null);
+    assert.equal(out.systemMessage, undefined);
+  });
+}
+
+test('A verified relay keeps the target always-on ceiling through OFF, SET and EXTEND', async t => {
+  const f = fixture(t);
+  const defaultCap = { timeMs: 60000, alwaysOn: true };
+  writeFileSync(join(f.dir, '.hurry-up.json'), JSON.stringify({ defaultCap }));
+  await f.start('target', 'HURRY UP 30s', remote);
+  assert.deepEqual(f.receipt().defaultCap, defaultCap);
+  for (const [i, control] of ['HURRY UP OFF', 'PERSIST SET 2m', 'HURRY UP EXTEND 1m'].entries()) {
+    await f.steer(control, {}, control, i + 1);
+    assert.equal(f.receipt().closed, undefined);
+    assert.equal(f.receipt().state.intent.limits.timeMs, 30000);
+  }
+  await f.steer('HURRY UP EXTEND 30s', {}, 'HURRY UP EXTEND 30s', 4);
+  assert.equal(f.receipt().state.intent.limits.timeMs, 60000);
+});
+
+test('A loose relay cannot omit or exceed an always-on limit or drop a tighter explicit limit', async t => {
+  const f = fixture(t);
+  const defaultCap = { timeMs: 60000, cost: 2, alwaysOn: true };
+  writeFileSync(join(f.dir, '.hurry-up.json'), JSON.stringify({ defaultCap }));
+  await f.start('target', 'Begin.', remote);
+  assert.equal(f.receipt().state, null);
+  f.advance(5000);
+  await f.steer('HURRY UP 2m', remote);
+  assert.deepEqual(f.receipt().state.intent.limits, { timeMs: 60000, cost: usd(2) });
+  assert.equal(f.receipt().state.elapsed, 5000);
+  await f.start('lead', 'PERSIST 15s $5', remote);
+  assert.deepEqual(f.receipt('lead').state.intent.limits, { timeMs: 15000, cost: usd(2) });
+});
+
+async function capClarifications(f) {
+  await f.start('target', 'HURRY UP 1m 2m');
+  let out;
+  for (let i = 1; i <= 8; i++) {
+    const text = 'Not sure ' + i;
+    out = await f.steer(text, {}, text, i);
+  }
+  assert.equal(f.receipt().closed.reason, 'clarification-cap');
+  return out;
+}
+
+test('Antigravity terminates the first and subsequent model calls at the clarification cap', async t => {
+  const f = fixture(t, 'antigravity');
+  const first = await capClarifications(f);
+  const later = await handle(f.c, { hook_event_name: 'PreInvocation', conversationId: 'target', invocationNum: 1, initialNumSteps: 9 });
+  for (const out of [first, later]) {
+    assert.equal(out.terminationBehavior, 'terminate');
+    const text = out.injectSteps[0].ephemeralMessage;
+    assert.match(text, /^HURRYUP: Hurry Up stopped.*blocked.*HURRY UP 30m.*HURRY UP OFF/);
+    assert.doesNotMatch(text, /\$/);
+    assert.equal(out.injectSteps[1]?.errorMessage?.userMessage, text);
+  }
+});
+
+test('Only a direct human steer can withdraw a clarification block in the same T3 run', async t => {
+  const f = fixture(t, 'codex');
+  await capClarifications(f);
+  const before = f.receipt(),
+    off = 'HURRY UP OFF';
+  await f.steer(off, remote, off, 9);
+  await f.steer(off, { scheduledTaskId: 'job' }, off, 10);
+  assert.equal(f.receipt().closed.reason, 'clarification-cap');
+  assert.equal(await f.call('read', {}, { session: 'target', step: 10 }), 'deny');
+  await f.steer(off, {}, off, 11);
+  assert.equal(f.receipt().closed.reason, 'user-withdrawn');
+  assert.equal(f.receipt().closed.turn, 't3:steer-11');
+  assert.equal(f.receipt().binding, before.binding);
+  assert.equal(await f.call('read', {}, { session: 'target', step: 11 }), undefined);
+});
