@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, truncateSync, existsSync, unlinkSync, mkdirSync, symlinkSync, copyFileSync } from 'node:fs';
+import {
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+  truncateSync,
+  existsSync,
+  unlinkSync,
+  mkdirSync,
+  symlinkSync,
+  copyFileSync
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +19,7 @@ import { contract, t3Profile } from '../integrations/registry.mjs';
 import { Controller, emptyTokens, exclusiveTokens } from '../integrations/common.mjs';
 import { syncTranscript } from '../integrations/transcript.mjs';
 import { hook } from '../integrations/hooks.mjs';
+import { pendingKey } from '../integrations/ownership.mjs';
 import { handle } from '../integrations/antigravity.mjs';
 import { T3_DRIVERS, t3Turn, t3Work, t3Delegating, t3Reconcile } from '../integrations/t3.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
@@ -96,7 +107,7 @@ function server(t) {
   const call = (p, b, name, args) => t3Work(p.c, b, 'mcp__t3-code__' + name, args, { cwd });
   const admit = (p, b, target) => call(p, b, 'delegate_task', { task, target });
   const note = (p, b, child) => t3Delegating(p.c, b, delegate, { task, target: { providerInstanceId: child.instance } }, cwd);
-  const pending = p => p.c.t3Store.read({ t3Pending: cwd }) ?? [];
+  const pending = p => p.c.t3Store.read(pendingKey(cwd)) ?? [];
   return { cwd, db, clock, add, start, record, classify, restart, admit, note, pending, call, deps, instances, settings };
 }
 
@@ -210,6 +221,37 @@ test('A three-hour cap stays with persistent Astra after Antigravity stops and r
   assert.equal(receipt().state.triggered, true);
   await run('Stop', { transcript_path });
   assert.equal(child.c.active(helper), false);
+});
+
+test('T3 unknown server verifies the registered Antigravity home when native realpath expands the state path', async t => {
+  const f = server(t),
+    parent = f.add('claude'),
+    child = f.add('ag'),
+    state = f.db.stateDir,
+    expanded = join(f.cwd, 'expanded-state'),
+    native = realpathSync.native;
+  symlinkSync(state, expanded, process.platform === 'win32' ? 'junction' : 'dir');
+  t.mock.method(realpathSync, 'native', path => (path === state ? expanded : native(path)));
+  const b = f.start(parent);
+  assert.equal(f.note(parent, b, child), null);
+  child.c.t3Found = { unknown: true };
+  const found = await f.classify(child);
+  assert.equal(found.kind, 'helper', found.block);
+  assert.deepEqual(found.parent.root, b.root);
+});
+
+test('T3 unknown server verifies the registered project across checkout aliases', async t => {
+  const f = server(t),
+    parent = f.add('claude'),
+    child = f.add('ag', { scope: 'project' }),
+    b = f.start(parent),
+    alias = join(temp(t), 'linked-project');
+  symlinkSync(f.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(f.note(parent, b, child), null);
+  child.c.t3Found = { unknown: true };
+  const found = await t3Turn(child.c, { session_id: 'session-b', prompt: task, cwd: alias }, 'session-b', { wake: true });
+  assert.equal(found.kind, 'helper', found.block);
+  assert.deepEqual(found.parent.root, b.root);
 });
 
 test('T3 notes are scoped to target installation, reconcile once across profiles, and protect uninstall', async t => {

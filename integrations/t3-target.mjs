@@ -1,6 +1,7 @@
 import { dirname, join, isAbsolute } from 'node:path';
 import { existsSync } from 'node:fs';
 import { hash } from '../src/value.mjs';
+import { canonicalPath } from '../src/config.mjs';
 import { read, sharedFilePath } from '../src/store.mjs';
 import { REMOVING } from '../src/runtime.mjs';
 import { t3Profile } from './registry.mjs';
@@ -111,7 +112,12 @@ export function targetFor(c, binding, target, cwd, drivers, { verify = false, re
     const current = !independent && id === here.instance;
     if (current && driver !== drivers[c.install.host]) return { issue: unsupported };
     const scopes = [{ ...profile, scope: 'global' }];
-    if (!requireGlobal && typeof cwd === 'string' && isAbsolute(cwd)) scopes.push({ host: profile.host, scope: 'project', project: cwd });
+    if (!requireGlobal && typeof cwd === 'string' && isAbsolute(cwd)) {
+      // Receipts bind the exact project spelling from installation, even if the helper reached it through an alias.
+      const registered = verify && c.install.projectDir;
+      const project = registered && canonicalPath(registered) === canonicalPath(cwd) ? registered : cwd;
+      scopes.push({ host: profile.host, scope: 'project', project });
+    }
     const installations = current ? here.installations : [];
     let issue;
     for (const options of scopes) {

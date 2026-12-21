@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hook } from '../integrations/hooks.mjs';
 import { handle } from '../integrations/antigravity.mjs';
@@ -354,7 +354,7 @@ for (const [route, sender] of [
       assert.equal(f.receipt().state, null, text);
       assert.equal(f.receipt().awaiting, false);
     }
-    assert.equal(f.c.t3Store.read({ t3Relays: hash(f.store.stateDir) }), null);
+    assert.equal(f.c.t3Store.read({ t3Relays: hash(realpathSync.native(f.store.stateDir)) }), null);
   });
   for (const [label, initial] of [
     ['active limit', 'HURRY UP 10m'],
@@ -499,7 +499,7 @@ test('A grant is server-scoped, holds no prompt, and accepts one delivery identi
   const f = fixture(t);
   await f.start('lead', 'Begin.');
   await f.call(launch, { message: task });
-  const grants = f.c.t3Store.read({ t3Relays: hash(f.store.stateDir) });
+  const grants = f.c.t3Store.read({ t3Relays: hash(realpathSync.native(f.store.stateDir)) });
   assert.equal(grants.length, 1);
   const [grant] = grants;
   assert.equal(grant.senderThreadId, 'lead');
@@ -513,8 +513,11 @@ test('A grant is server-scoped, holds no prompt, and accepts one delivery identi
   const server = f.c.t3Found;
   f.c.t3Found = { ...server, stateDir: join(f.dir, 'elsewhere') };
   assert.equal(consume('target', 'delivery'), false);
-  f.c.t3Found = server;
+  const alias = join(f.dir, 'linked-state');
+  symlinkSync(server.stateDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  f.c.t3Found = { ...server, stateDir: alias };
   assert.equal(consume('target', 'delivery'), true);
+  f.c.t3Found = server;
   assert.equal(consume('target', 'delivery'), true);
   assert.equal(consume('target', 'different'), false);
   assert.equal(consume('different', 'delivery'), false);
@@ -522,7 +525,7 @@ test('A grant is server-scoped, holds no prompt, and accepts one delivery identi
 
 test('Relay storage stops accepting new grants at capacity and prunes expired entries', t => {
   const f = fixture(t);
-  const key = { t3Relays: hash(f.store.stateDir) };
+  const key = { t3Relays: hash(realpathSync.native(f.store.stateDir)) };
   const add = i =>
     authorizeRelay(f.c, String(i), shortcut(task), { senderThreadId: 'lead', senderRunId: 'lead1', targetThreadId: String(i), after: 0 });
   for (let i = 0; i < 65; i++) add(i);

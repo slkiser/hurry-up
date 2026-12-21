@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
+import { canonicalPath } from '../src/config.mjs';
 import { check, hash, canonical } from '../src/value.mjs';
 import { locked, safePath, read, write, Store } from '../src/store.mjs';
 import { REMOVING } from '../src/runtime.mjs';
@@ -11,7 +12,7 @@ export function ownerTurns(directory, { owner, root }) {
 }
 
 export const PENDING_MS = 60 * 60 * 1000;
-export const pendingKey = cwd => ({ t3Pending: String(cwd) });
+export const pendingKey = cwd => ({ t3Pending: canonicalPath(cwd) });
 export const worktreeKey = common => ({ t3Worktree: hash(common) });
 export const pendingLive = (list, now) => (Array.isArray(list) ? list : []).filter(p => now - p.at < PENDING_MS);
 export const targets = (note, id) => note.targetInstallationIds?.includes(id) ?? note.targetInstallationId === id;
@@ -28,7 +29,8 @@ export function indexStart(directory, server, key, now, stateDir) {
 export function indexedStarts(c, key, now) {
   return pendingLive(c.bindings.read(indexKey(key)), now).flatMap(({ server, stateDir }) => {
     check(/^[0-9a-f]{64}$/.test(server), 'claims', 'Invalid Hurry Up routing store.');
-    check(typeof stateDir === 'string' && hash(stateDir) === server, 'claims', 'Invalid Hurry Up server pointer.');
+    // Antigravity profile homes use the registered spelling. Verify it still resolves to the indexed server.
+    check(typeof stateDir === 'string' && hash(canonicalPath(stateDir)) === server, 'claims', 'Invalid Hurry Up server pointer.');
     const store = new Store(join(dirname(dirname(c.install.directory)), 't3', server));
     return pendingLive(store.read(key), now)
       .filter(p => targets(p, c.install.installationId))

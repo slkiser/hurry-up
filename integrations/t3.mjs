@@ -1080,9 +1080,12 @@ export function t3Delegating(c, binding, tool, args, cwd) {
     try {
       for (const installation of target.installations) {
         const server = basename(store.directory);
-        if (store !== c.bindings) indexStart(installation.directory, server, key, now, canonicalPath(c.t3().stateDir));
+        if (store !== c.bindings) indexStart(installation.directory, server, key, now, c.t3().stateDir);
         if (installation.installationId !== binding.root.installation)
-          protectTarget(installation.directory, binding, now, { server, cwd, ...(target.launch ? { common: target.launch.common } : {}) });
+          protectTarget(installation.directory, binding, now, {
+            server,
+            ...(target.launch ? { common: target.launch.common } : { cwd: key.t3Pending })
+          });
       }
       return null;
     } catch {
@@ -1127,7 +1130,13 @@ function pendingHelper(c, input, message) {
     kind: 'helper',
     parent: match.parent,
     ...(match.stateDir ? { verificationState: match.stateDir } : {}),
-    t3: { thread: null, instance: match.instance, helperOf: match.parent.t3?.thread ?? null, task: hash(match.text), cwd: input.cwd }
+    t3: {
+      thread: null,
+      instance: match.instance,
+      helperOf: match.parent.t3?.thread ?? null,
+      task: hash(match.text),
+      cwd: canonicalPath(input.cwd)
+    }
   };
 }
 // Removes, for helper `binding` running T3 thread `thread`, one note of its request and provider instance that `is` its task;

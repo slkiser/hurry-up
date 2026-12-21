@@ -4,6 +4,7 @@ import { rmSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
+import { pendingKey } from '../integrations/ownership.mjs';
 import { contract } from '../integrations/registry.mjs';
 import { t3Work, t3ShellWork } from '../integrations/t3.mjs';
 import { syncTranscript } from '../integrations/transcript.mjs';
@@ -135,7 +136,7 @@ test('T3 Code: tool_call proxy unwraps inner T3 tools for policy and helper note
     arguments: { task: 'Proxied helper task', target: { providerInstanceId: 'claudeAgent' } }
   });
   assert.equal(same.permissionDecision, undefined, same.permissionDecisionReason);
-  const pending = c.bindings.read({ t3Pending: '/t3-project' });
+  const pending = c.bindings.read(pendingKey('/t3-project'));
   assert.equal(Array.isArray(pending) && pending.some(p => p.text === 'Proxied helper task'), true);
 
   // Without an active limit, tool_call is not blocked.
