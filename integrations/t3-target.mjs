@@ -1,9 +1,10 @@
-import { dirname, join, isAbsolute } from 'node:path';
-import { existsSync } from 'node:fs';
+import { dirname, join, isAbsolute, relative, sep } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
 import { hash } from '../src/value.mjs';
 import { canonicalPath } from '../src/config.mjs';
-import { read, sharedFilePath } from '../src/store.mjs';
+import { read, safePath, sharedFilePath } from '../src/store.mjs';
 import { REMOVING } from '../src/runtime.mjs';
+import { installationId } from './ownership.mjs';
 import { t3Profile } from './registry.mjs';
 import { identity, checkPayload } from './registration.mjs';
 import { codexTrust, registeredHooks, recordedNode, validGeneration } from './codex-trust.mjs';
@@ -11,6 +12,49 @@ import { codexTrust, registeredHooks, recordedNode, validGeneration } from './co
 export const UNVERIFIED = 'Install or repair Hurry Up on the target profile and approve its hooks before delegating.';
 export const SPEND = 'This provider cannot track spend. Use a verified Codex or Claude Code profile for this request.';
 const unsupported = 'Choose a local Codex, Claude Code or Antigravity profile with Hurry Up installed.';
+
+// Installation ids bind the literal checkout or Antigravity state path. Only substitute that root:
+// keep the profile-specific suffix and let inspectTarget verify the entire original registration.
+function targetKey(c, options, state, checkout) {
+  const key = identity(options, process.env),
+    project = options.scope === 'project',
+    base = dirname(c.install.directory);
+  if (!project && options.host !== 'antigravity') return key;
+  const registered = id => existsSync(join(base, id, 'receipt.json')) || existsSync(join(base, id, 'journal.json'));
+  if (registered(key.id)) return key;
+
+  const physical = project ? checkout : canonicalPath(state);
+  const suffix = project ? '' : relative(state, key.root);
+  const fromRoot = root => identity(project ? { ...options, project: root } : { ...options, hostHome: join(root, suffix) }, process.env);
+  const resolved = fromRoot(physical);
+  if (resolved.id !== key.id && registered(resolved.id)) return resolved;
+  if (!existsSync(resolved.root)) return key;
+
+  // The installer may have used a third spelling. A receipt is only a hint for reconstructing its id.
+  let match;
+  for (const id of readdirSync(safePath(base))) {
+    if (!installationId(id)) continue;
+    let receipt;
+    try {
+      receipt = JSON.parse(read(join(base, id, 'receipt.json')));
+    } catch {
+      continue;
+    }
+    if (receipt?.host !== key.host || receipt.scope !== key.scope) continue;
+    let root = project ? receipt.project : receipt.root;
+    if (typeof root !== 'string' || !isAbsolute(root)) continue;
+    if (!project) {
+      if (!root.endsWith(sep + suffix)) continue;
+      root = root.slice(0, -suffix.length);
+    }
+    if (canonicalPath(root) !== physical) continue;
+    const candidate = fromRoot(root);
+    if (candidate.id !== id) continue;
+    if (match) throw new Error('Ambiguous Hurry Up installation.');
+    match = candidate;
+  }
+  return match ?? key;
+}
 
 function inspectTarget(c, profile, key, cwd) {
   const { host, root, id, scope, project } = key;
@@ -95,7 +139,7 @@ export function targetFor(c, binding, target, cwd, drivers, { verify = false, re
     return { issue: 'Provide the absolute checkout path to verify worktree hooks.' };
   try {
     const state = c.t3()?.stateDir;
-    const settings = state && read(join(state, 'settings.json'));
+    const settings = state && read(join(canonicalPath(state), 'settings.json'));
     if (!independent && !settings && instance === null && kind === drivers[c.install.host]) return here;
     const instances = JSON.parse(settings ?? 'null')?.providerInstances;
     if (local && !instances?.[here.instance]) return here;
@@ -112,19 +156,15 @@ export function targetFor(c, binding, target, cwd, drivers, { verify = false, re
     const current = !independent && id === here.instance;
     if (current && driver !== drivers[c.install.host]) return { issue: unsupported };
     const scopes = [{ ...profile, scope: 'global' }];
-    if (!requireGlobal && typeof cwd === 'string' && isAbsolute(cwd)) {
-      // Receipts bind the exact project spelling from installation, even if the helper reached it through an alias.
-      const registered = verify && c.install.projectDir;
-      const project = registered && canonicalPath(registered) === canonicalPath(cwd) ? registered : cwd;
-      scopes.push({ host: profile.host, scope: 'project', project });
-    }
+    const checkout = typeof cwd === 'string' && isAbsolute(cwd) ? canonicalPath(cwd) : undefined;
+    if (!requireGlobal && checkout) scopes.push({ host: profile.host, scope: 'project', project: cwd });
     const installations = current ? here.installations : [];
     let issue;
     for (const options of scopes) {
       try {
-        const key = identity(options, process.env);
+        const key = targetKey(c, options, state, checkout);
         if (current && key.id === c.install.installationId) continue;
-        const check = inspectTarget(c, profile, key, cwd);
+        const check = inspectTarget(c, profile, key, checkout);
         if (check.installation) installations.push(check.installation);
         else if (!issue || !check.missing) issue = check.issue;
       } catch {

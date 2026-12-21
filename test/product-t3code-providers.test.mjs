@@ -12,17 +12,19 @@ import {
   copyFileSync
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { install, uninstall, recover, status, liveStatus } from '../installer/lifecycle.mjs';
 import { contract, t3Profile } from '../integrations/registry.mjs';
 import { Controller, emptyTokens, exclusiveTokens } from '../integrations/common.mjs';
 import { syncTranscript } from '../integrations/transcript.mjs';
 import { hook } from '../integrations/hooks.mjs';
-import { pendingKey } from '../integrations/ownership.mjs';
+import { indexedStarts, pendingKey } from '../integrations/ownership.mjs';
 import { handle } from '../integrations/antigravity.mjs';
 import { T3_DRIVERS, t3Turn, t3Work, t3Delegating, t3Reconcile } from '../integrations/t3.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
+import { Store } from '../src/store.mjs';
+import { hash, usd } from '../src/value.mjs';
 import { REMOVING } from '../src/runtime.mjs';
 import { trustCodexHooks as trust } from './fixtures/codex-approval.mjs';
 import { isolateConfig, testClock } from './product-harness.mjs';
@@ -55,13 +57,13 @@ function server(t) {
   const settings = join(db.stateDir, 'settings.json');
   write(settings, { providerInstances: instances });
   writeFileSync(join(db.stateDir, 'environment-id'), 'local');
-  function add(instance, { approve = true, scope = 'global', mode = 'finish' } = {}) {
-    const profile = t3Profile(db.stateDir, instance, instances[instance], env),
+  function add(instance, { approve = true, scope = 'global', mode = 'finish', project = cwd, stateDir = db.stateDir } = {}) {
+    const profile = t3Profile(stateDir, instance, instances[instance], env),
       host = profile.host;
     const options = {
       host,
       scope,
-      ...(scope === 'global' ? { hostHome: profile.hostHome } : { project: cwd }),
+      ...(scope === 'global' ? { hostHome: profile.hostHome } : { project }),
       activation: 'both',
       mode,
       runtimeConfig: {}
@@ -223,15 +225,24 @@ test('A three-hour cap stays with persistent Astra after Antigravity stops and r
   assert.equal(child.c.active(helper), false);
 });
 
+// Model an expanded state root without making the physical settings directory a Windows junction.
+function expandedState(t, f) {
+  const state = f.db.stateDir,
+    expanded = join(f.cwd, 'expanded-state'),
+    native = realpathSync.native,
+    legacy = realpathSync(state);
+  mkdirSync(expanded);
+  copyFileSync(f.settings, join(expanded, 'settings.json'));
+  if (existsSync(join(state, 'providers'))) symlinkSync(join(state, 'providers'), join(expanded, 'providers'), 'junction');
+  t.mock.method(realpathSync, 'native', path => (path === state || path === legacy ? native(expanded) : native(path)));
+  return native(expanded);
+}
+
 test('T3 unknown server verifies the registered Antigravity home when native realpath expands the state path', async t => {
   const f = server(t),
     parent = f.add('claude'),
-    child = f.add('ag'),
-    state = f.db.stateDir,
-    expanded = join(f.cwd, 'expanded-state'),
-    native = realpathSync.native;
-  symlinkSync(state, expanded, process.platform === 'win32' ? 'junction' : 'dir');
-  t.mock.method(realpathSync, 'native', path => (path === state ? expanded : native(path)));
+    child = f.add('ag');
+  expandedState(t, f);
   const b = f.start(parent);
   assert.equal(f.note(parent, b, child), null);
   child.c.t3Found = { unknown: true };
@@ -253,6 +264,99 @@ test('T3 unknown server verifies the registered project across checkout aliases'
   assert.equal(found.kind, 'helper', found.block);
   assert.deepEqual(found.parent.root, b.root);
 });
+
+test('T3 rejects a relative server pointer even if its resolved hash matches', t => {
+  const f = server(t),
+    p = f.add('claude'),
+    key = pendingKey(f.cwd);
+  p.c.bindings.transaction({ t3Starts: hash(key) }, () => ({
+    value: [{ server: hash(realpathSync.native('.')), stateDir: '.', at: f.clock.now().wall }]
+  }));
+  assert.throws(() => indexedStarts(p.c, key, f.clock.now().wall), /Invalid Hurry Up server pointer/);
+});
+
+test('T3 keeps legacy routes and the original limit when native realpath expands the server name', async t => {
+  const f = server(t),
+    parent = f.add('claude'),
+    child = f.add('codex'),
+    legacy = new Store(join(f.cwd, 't3', hash(realpathSync(f.db.stateDir))));
+  parent.c.t3Found = null;
+  const b = f.start(parent, 'HURRY UP $5 stop\nShip it.');
+  const request = { t3: 'thread-a', request: 'run-1' },
+    run = { t3: 'thread-a', run: 'run-1' };
+  for (const key of [request, run, { ...run, instance: parent.instance }]) legacy.transaction(key, () => ({ value: b }));
+  const canonical = new Store(join(f.cwd, 't3', hash(expandedState(t, f))));
+  const other = { t3: 'another', request: 'held' };
+  legacy.transaction(other, () => ({ value: b }));
+  canonical.transaction(other, () => ({ value: { ...b, session: 'newer' } }));
+  assert.deepEqual(child.c.t3Root('thread-a', 'run-1'), b);
+  assert.deepEqual(canonical.read(request), b);
+  assert.equal(child.c.t3Root('another', 'held').session, 'newer');
+  assert.deepEqual(child.c.t3Run('thread-a', 'run-1'), b);
+  assert.deepEqual(child.c.route({ ...run, instance: parent.instance }), b);
+  assert.deepEqual(child.c.t3Claim('thread-a', 'run-1', { ...b, session: 'other' }), b);
+  const moved = await f.restart(child, 'continued');
+  assert.deepEqual(moved.root, b.root);
+  assert.equal(child.c.runtimeFor(moved).receipt(b.root).state.intent.limits.cost, usd(5));
+  assert.equal(child.c.t3Root('thread-a', 'run-1').session, 'continued');
+  child.c.t3Found.stateDir = join(f.cwd, 'other-server');
+  assert.equal(child.c.t3Root('thread-a', 'run-1'), null);
+});
+
+for (const scope of ['global', 'project'])
+  test('T3 ' + scope + ' parent delegates and follows up through a linked checkout with project hooks', async t => {
+    const f = server(t),
+      parent = f.add('ag', { scope }),
+      child = f.add('claude', { scope: 'project' }),
+      b = f.start(parent),
+      cwd = join(temp(t), 'checkout'),
+      args = { task, target: { providerInstanceId: child.instance } };
+    symlinkSync(f.cwd, cwd, 'junction');
+    assert.deepEqual(t3Work(parent.c, b, delegate, args, { cwd }), { work: 'delegate' });
+    assert.equal(t3Delegating(parent.c, b, delegate, args, cwd), null);
+    f.record(child);
+    const found = await t3Turn(child.c, { session_id: 'session-b', prompt: task, cwd }, 'session-b', { wake: true });
+    assert.equal(found.kind, 'helper', found.block);
+    assert.deepEqual(found.parent.root, b.root);
+    const send = () => t3Work(parent.c, b, 'mcp__t3-code__t3_thread_send', { threadId: 'thread-b', message: 'again' }, { cwd });
+    assert.deepEqual(send(), { work: 'delegate' });
+    write(join(f.cwd, '.claude', 'settings.local.json'), { disableAllHooks: true });
+    assert.equal(send().unjoinable, true);
+  });
+
+test('T3 Antigravity targets match the installed state through a runtime directory alias', async t => {
+  const f = server(t),
+    parent = f.add('claude'),
+    child = f.add('ag'),
+    alias = join(f.cwd, 'state-alias');
+  symlinkSync(f.db.stateDir, alias, 'junction');
+  parent.c.t3Found.stateDir = alias;
+  const b = f.start(parent);
+  assert.equal(f.note(parent, b, child), null);
+  child.c.t3Found = { unknown: true };
+  const found = await f.classify(child);
+  assert.equal(found.kind, 'helper', found.block);
+  assert.deepEqual(found.parent.root, b.root);
+  write(join(child.home, 'hooks.json'), {});
+  assert.ok((await f.classify(child)).block);
+});
+
+for (const scope of ['global', 'project'])
+  test('T3 finds a ' + scope + ' Antigravity receipt installed under a different path spelling', async t => {
+    const f = server(t),
+      parent = f.add('claude'),
+      alias = process.platform === 'win32' ? join(dirname(f.cwd), 'H') : join(temp(t), 'install-link');
+    if (process.platform !== 'win32') symlinkSync(f.cwd, alias, 'dir');
+    const child = f.add('ag', { scope, project: alias, stateDir: join(alias, 't3', 'userdata') });
+    const b = f.start(parent);
+    assert.equal(f.note(parent, b, child), null);
+    child.c.t3Found = { unknown: true };
+    const found = await f.classify(child);
+    assert.equal(found.kind, 'helper', found.block);
+    assert.deepEqual(found.parent.root, b.root);
+    write(join(child.dir, 'receipt.json'), { ...json(join(child.dir, 'receipt.json')), root: f.cwd });
+    assert.ok((await f.classify(child)).block);
+  });
 
 test('T3 notes are scoped to target installation, reconcile once across profiles, and protect uninstall', async t => {
   const f = server(t),
@@ -776,8 +880,14 @@ test('worktree targets require a verified global profile and respect checkout ov
   const f = server(t),
     p = f.add('ag'),
     b = f.start(p);
-  const find = (instance, caller = p, binding = b) =>
-    targetFor(caller.c, binding, { providerInstanceId: instance }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+  const alias = join(temp(t), 'checkout-alias');
+  symlinkSync(f.cwd, alias, 'junction');
+  const find = (instance, caller = p, binding = b) => {
+    const lookup = cwd => targetFor(caller.c, binding, { providerInstanceId: instance }, cwd, T3_DRIVERS, { requireGlobal: true });
+    const direct = lookup(f.cwd);
+    assert.deepEqual(lookup(alias), direct);
+    return direct;
+  };
   f.add('claude', { scope: 'project' });
   assert.match(find('claude').issue, /global/);
   f.add('claude');

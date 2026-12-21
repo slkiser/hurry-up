@@ -1544,9 +1544,14 @@ test('T3 worktree delegation needs global hooks and refuses checkout hook overri
   assert.match(p.admit({ isolation: 'worktree' }).issue, /global/);
   const f = installedParent(t);
   f.git();
+  const cwd = join(f.dir, 'launch-alias');
+  symlinkSync(f.cwd, cwd, 'junction');
+  const launch = () => t3Work(f.c, f.b, 'mcp__t3-code__delegate_task', { task: f.task, isolation: 'worktree' }, { cwd });
+  assert.deepEqual(launch(), { work: 'delegate' });
   mkdirSync(join(f.cwd, '.claude'));
   writeFileSync(join(f.cwd, '.claude', 'settings.json'), '{"disableAllHooks":true}');
   assert.match(f.admit({ isolation: 'worktree' }).issue, /global/);
+  assert.match(launch().issue, /global/);
 });
 test('T3 worktree startup stops on conflicting lineage, multiple notes or expired allowance', async t => {
   const f = installedParent(t);

@@ -860,7 +860,7 @@ function isolatedTarget(c, binding, target, cwd) {
     return attempt ? { common, attempt, run: current.run.id, cwd: canonicalPath(cwd) } : null;
   });
   if (!launch) return { issue: T3_ISSUES.lineage };
-  return { ...globalTarget(c, binding, target, cwd), launch };
+  return { ...globalTarget(c, binding, target, launch.cwd), launch };
 }
 const worktreeClaim = (thread, node) => ({ t3Checkout: hash([thread, node]) });
 // Recheck hooks in the checkout that will actually receive a follow-up.
