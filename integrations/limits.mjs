@@ -1,30 +1,37 @@
 #!/usr/bin/env node
+import { stripVTControlCharacters } from 'node:util';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { home, read, clock } from '../src/store.mjs';
-import { hash, money } from '../src/value.mjs';
-import { tick, values, reached } from '../src/core.mjs';
+import { hash } from '../src/value.mjs';
+import { dollars } from '../src/intent.mjs';
+import { tick, values, reached, stateStatus, exactDuration, spendText } from '../src/core.mjs';
 import { inspectRecords } from '../installer/lifecycle.mjs';
 import { hostProcessRunning } from './processes.mjs';
 const left = ms => {
-  const s = Math.ceil(Math.max(0, ms) / 1000),
-    m = Math.ceil(s / 60);
-  return s < 60 ? `${s}s left` : m < 60 ? `${m}m left` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m left`;
+  const m = Math.floor(ms / 60000);
+  return ms < 60000
+    ? `${exactDuration(Math.max(0, ms))} left`
+    : m < 60
+      ? `${m}m left`
+      : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m left`;
 };
 /** The label for a request: its limits and what is left of them, or null when it sets none. */
 export function limitLabel(receipt) {
   if (receipt?.awaiting) return 'waiting for your answer';
   const s = receipt?.state;
   if (!s || receipt.closed || !Object.keys(s.intent.limits).length) return null;
-  if (s.triggered) return 'limit reached';
-  const v = values(s);
+  const v = values(s),
+    view = s.version === 1 ? stateStatus(s, v) : null;
+  if (view?.status === 'triggered' || (!view && s.triggered)) return 'limit reached';
   return (
     [
+      view?.reason,
       v.time && left(v.time.limit - v.time.used),
       v.cost &&
         (v.cost.unknown
-          ? `cost unknown · ${money(v.cost.limit)} limit`
-          : `${v.cost.approximate ? '~' : ''}${money(v.cost.used, { up: v.cost.approximate })} of ${money(v.cost.limit)}`),
+          ? `cost unknown · ${dollars(v.cost.limit)} limit`
+          : `${v.cost.approximate ? '~' : ''}${spendText(v.cost.used, v.cost.approximate)} of ${dollars(v.cost.limit)}`),
       v.quota && (v.quota.unknown ? 'quota unknown' : `${v.quota.used} of ${v.quota.limit} ${s.quota.unit}`)
     ]
       .filter(Boolean)
@@ -140,12 +147,17 @@ const ago = ms => {
 };
 /** The list as text lines no wider than width cells: for each request its CLI and what is left, then the start of what was
  * asked and when (only what was asked below 30 cells). */
+const clean = text =>
+  stripVTControlCharacters(text)
+    .replace(/\s+/gu, ' ')
+    .replace(/[\p{Cc}\p{Bidi_Control}]/gu, '')
+    .trim();
 export function limitsText({ running, idle }, now = Date.now(), width = 64) {
   const lines = running.length ? [] : [fit('No active requests with a limit.', width)];
   for (const r of running) {
     if (lines.length) lines.push('');
-    lines.push(fit(`${r.host} · ${r.label}`, width));
-    const asked = r.request.replace(/\s+/g, ' ').trim();
+    lines.push(fit(clean(`${r.host} · ${r.label}`), width));
+    const asked = clean(r.request);
     if (width < 30) {
       lines.push(fit(`  ${asked}`, width));
       continue;

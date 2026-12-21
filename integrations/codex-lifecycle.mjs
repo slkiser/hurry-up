@@ -2,7 +2,7 @@ import { decodeRollout, rolloutMeta } from './codex-rollout.mjs';
 import { lstatSync } from 'node:fs';
 import { check, hash, id } from '../src/value.mjs';
 import { timeLeft } from '../src/store.mjs';
-import { readRolloutMeta, readTranscript, noteCodexStart, readCodexHelper, codexRootOwner, codexElsewhere } from './transcript.mjs';
+import { codexHeader, readTranscript, noteCodexStart, readCodexHelper, codexRootOwner, codexElsewhere } from './transcript.mjs';
 import { limited } from '../src/runtime.mjs';
 import { readsTerminal, toolCommand } from './shell.mjs';
 import { UNSUPPORTED_SETUP, participantDepth } from '../src/core.mjs';
@@ -80,13 +80,28 @@ export function closeCodexTerminal(c, input) {
 export const codexTerminalOpen = (c, session) => Object.keys(c.bindings.read(terminalsKey(session)) ?? {}).length > 0;
 /** Forget this session's terminal records when the session ends. */
 export const clearCodexTerminals = (c, session) => c.bindings.transaction(terminalsKey(session), () => ({ value: {}, result: null }));
-// A rollout's session_meta never changes: read once per hook process.
-const metas = new Map();
-function metadata(input) {
-  const path = input.hook_event_name === 'SubagentStop' ? input.agent_transcript_path : input.transcript_path;
+// Cache per hook envelope only. Never cache a missing or partially written header.
+const metas = new WeakMap();
+const metadataPath = input => (input.hook_event_name === 'SubagentStop' ? input.agent_transcript_path : input.transcript_path);
+export async function waitForCodexHeader(input) {
+  const path = metadataPath(input);
+  if (!path || (input.agent_id && !['UserPromptSubmit', 'SubagentStart'].includes(input.hook_event_name))) return;
+  const until = performance.now() + Math.min(input.hook_event_name === 'SessionEnd' ? 80 : 300, timeLeft(800) - 500);
+  for (;;) {
+    const meta = codexHeader(path);
+    if (meta) {
+      metas.set(input, meta);
+      return;
+    }
+    if (performance.now() + 20 > until) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+export function metadata(input) {
+  const path = metadataPath(input);
   if (!path) return null;
-  if (!metas.has(path)) metas.set(path, readRolloutMeta(path));
-  const meta = metas.get(path);
+  const meta = metas.get(input) ?? codexHeader(path);
+  check(meta, 'transcript-pending', 'Codex has not finished writing session metadata. Retry after the rollout is available.');
   // The version is checked where every host's is (Controller.noteHost): an untested version is named in a limited request.
   check(meta && (meta.session_id ?? meta.id) === input.session_id, 'parentage', 'Codex transcript session does not match the native hook.');
   id(meta.id);
@@ -873,9 +888,21 @@ async function reconcileFamily(c, binding, { closing } = {}) {
       return 0;
     }
   };
-  if (closing) due.sort((a, b) => depth(b.helper) - depth(a.helper));
+  if (closing) {
+    for (const entry of due) entry.depth = depth(entry.helper);
+    due.sort((a, b) => b.depth - a.depth);
+  }
   const read = new Map();
   for (const { helper, entry } of due) {
+    if (closing && timeLeft(600) < 600) {
+      // Leave an explicit accounting gap instead of spending the remaining budget on another rollout.
+      await readCodexHelper(c, helper, null);
+      if (c.active(helper)) {
+        c.settleInflightNow(helper, closing);
+        c.finish(helper, hash([closing, helper.agent]));
+      }
+      continue;
+    }
     const done = await reconcile(c, helper, entry, { closing });
     if (done) read.set(helper.agent, done);
   }

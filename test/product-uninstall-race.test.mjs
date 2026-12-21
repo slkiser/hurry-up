@@ -131,3 +131,14 @@ test('an unarmed receipt cannot create a budget once uninstall starts removing h
   assert.equal(result.registered, false);
   assert.equal(c.runtime.read(binding.root), null);
 });
+
+test('a dry-run reports the same active request blocker as replacement and preserves settings', t => {
+  const f = setup(t);
+  const c = f.controller();
+  c.receive('active', 'turn', PROMPT);
+  const before = readFileSync(f.settings, 'utf8');
+  for (const dryRun of [true, false]) {
+    assert.throws(() => install({ ...f.options, activation: 'automatic', dryRun }, f.deps), { code: 'active' });
+    assert.equal(readFileSync(f.settings, 'utf8'), before);
+  }
+});

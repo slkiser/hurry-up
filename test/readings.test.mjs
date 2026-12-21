@@ -6,10 +6,10 @@ import { usd } from '../src/value.mjs';
 
 const legacy = JSON.parse(readFileSync(new URL('./fixtures/readings.json', import.meta.url), 'utf8'));
 test('pinned English readings remain recognized, with a separate grammar for structured shortcuts', () => {
-  assert.equal(GRAMMAR_VERSION, 'hurry-up-reading/8');
+  assert.equal(GRAMMAR_VERSION, 'hurry-up-reading/9');
   assert.ok(GRAMMARS.includes(legacy.grammar));
   assert.ok(legacy.readings.length >= 150);
-  for (let i = 1; i <= 8; i++) assert.ok(GRAMMARS.includes('hurry-up-reading/' + i));
+  for (let i = 1; i <= 9; i++) assert.ok(GRAMMARS.includes('hurry-up-reading/' + i));
 });
 // Reuse every English fixture as pasted text, including large prompts, quotes, currencies, negations,
 // delegation instructions and former bench prompts. Neither the reading nor evidence can depend on it.
@@ -104,4 +104,53 @@ test('installed skill bodies are opaque, including in explicit prompts', () => {
     assert.equal(read(text, { explicit: true }).status, 'inactive');
     assert.deepEqual(read('/hurry-up 1m\n' + text), read('/hurry-up 1m'));
   }
+});
+
+test('whole first-line requests keep their exact time and spend spans, including words and terminal punctuation', () => {
+  for (const [line, limits, persistent] of [
+    ['Use hurry up for 4 hours', { timeMs: 14400000 }, false],
+    ['Please use HURRY-UP 5 hours', { timeMs: 18000000 }, false],
+    ['Use persist for 30 minutes', { timeMs: 1800000 }, true],
+    ['Please use persist for $2', { cost: usd(2) }, true],
+    ['Use hurry-up for 2h and $5', { timeMs: 7200000, cost: usd(5) }, false],
+    ['Use persist for $2 and 1.5 hours!', { timeMs: 5400000, cost: usd(2) }, true],
+    ['HURRY UP 4h.', { timeMs: 14400000 }, false],
+    ['Use hurry up for 4 hours.', { timeMs: 14400000 }, false],
+    ['PERSIST 30m!', { timeMs: 1800000 }, true],
+    ['$persist $0.01.', { cost: usd('0.01') }, true]
+  ]) {
+    const prompt = ' \t' + line + ' \r\nHURRY UP 1m?';
+    const r = read(prompt);
+    assert.equal(r.status, 'active', line);
+    assert.equal(r.persistent, persistent);
+    assert.deepEqual(intentOf(r, prompt).limits, limits);
+    assert.equal(r.evidence.length, Object.keys(limits).length);
+    for (const e of r.evidence) assert.equal(prompt.slice(e.start, e.end), e.text);
+    assert.equal(read(prompt, { grammar: 'hurry-up-reading/8' }).status, line === '$persist $0.01.' ? 'ask' : 'inactive');
+  }
+});
+test('phrase grammar rejects quotes, instructions, questions, negation, missing values and trailing task prose', () => {
+  for (const line of [
+    'Use hurry up for 4 hours to refactor the parser',
+    "Don't use hurry up for 4 hours",
+    'Never use persist for 30 minutes',
+    'Do not use hurry-up for 5m',
+    'Use persist for not 5m',
+    'Use hurry up for 4 hours?',
+    'PERSIST $2?',
+    'HURRY UP 5m?!',
+    'Use 4 hours',
+    'Use hurry up',
+    'Please use persist for',
+    'Example: Use hurry up for 4 hours',
+    '> Use persist for 30m',
+    '"Use hurry up for 4 hours."',
+    '`Use persist for $2`',
+    'Use hurry up for 2h and',
+    'Use persist for 5m and run tests',
+    'HURRY UP EXTEND 4h.',
+    'PERSIST SET 10m',
+    'How to use persist for $2'
+  ])
+    assert.equal(read(line).status, 'inactive', line);
 });

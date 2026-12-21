@@ -1,10 +1,35 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { check, hash, safeError, id } from './value.mjs';
-import { armIntent, read as readLimits, clarify, withdrawal, intentOf, GRAMMAR_VERSION, GRAMMARS } from './intent.mjs';
-import { announce } from './semantic.mjs';
+import {
+  armIntent,
+  read as readLimits,
+  clarify,
+  withdrawal,
+  intentOf,
+  GRAMMAR_VERSION,
+  GRAMMARS,
+  revisionCommand,
+  revisionReading,
+  relayReading,
+  limitsFromCap
+} from './intent.mjs';
+import { announce, closedText } from './semantic.mjs';
 import { validateUserConfig } from './config.mjs';
 import { observe } from './pricing.mjs';
-import { start, reduce, reached, validate, report, config, reminder, values, tick, participantDepth } from './core.mjs';
+import {
+  start,
+  reduce,
+  reached,
+  validate,
+  report,
+  config,
+  reminder,
+  values,
+  tick,
+  participantDepth,
+  reviseLimits,
+  PRIOR_SPEND_UNVERIFIED
+} from './core.mjs';
 import { Store, clock } from './store.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,14 +47,62 @@ function reading(prompt, options, settings) {
   const cap = options.defaultCap == null ? null : validateUserConfig({ defaultCap: options.defaultCap }).defaultCap;
   return readLimits(prompt, { defaultCap: cap, mode: settings.mode });
 }
-// Closed requests retain their ledger but enforce nothing.
+export function recoveryIssue(receipt) {
+  return receipt.recovered || receipt.recoveredTerminal || receipt.closed?.reason === 'recovered'
+    ? 'This request was recovered. Send a new request to continue.'
+    : null;
+}
+export function checkContinuation(receipt) {
+  const issue = recoveryIssue(receipt);
+  if (issue) check(false, 'recovered', issue);
+}
+// Recovery still permits settlement, but a bound turn cannot admit more work.
+const admitsWork = event =>
+  event.type === 'resume' ||
+  event.type === 'attach' ||
+  (event.type === 'boundary' && !['status', 'close', 'report', 'tick'].includes(event.work));
+function cappedRefusal(receipt, event) {
+  if (receipt.closed?.reason !== 'clarification-cap' || !admitsWork(event)) return null;
+  return { allow: false, messages: [{ agent: event.agent, text: closedText(receipt) }], stops: [], error: 'clarification-cap' };
+}
+// Closed requests retain their ledger without an active limit.
 export const limited = receipt => Boolean(receipt?.state) && !receipt.closed;
 export const canWithdraw = (receipt, reply) =>
-  limited(receipt) &&
+  (receipt?.closed?.reason === 'clarification-cap' ||
+    (limited(receipt) && (receipt.awaiting || receipt.state.people[receipt.root.agent].active))) &&
   !receipt.hostIssue &&
   !receipt.defaultCap?.alwaysOn &&
-  (receipt.awaiting || receipt.state.people[receipt.root.agent].active) &&
   withdrawal(reply);
+export const canRevise = receipt =>
+  limited(receipt) &&
+  !receipt.hostIssue &&
+  !receipt.awaiting &&
+  (receipt.state.people[receipt.root.agent].active || receipt.state.triggered);
+
+function revisionIssue(old, next, capabilities, foreign) {
+  const state = old.state;
+  if (old.grammar !== GRAMMAR_VERSION || state.intent.hard || state.intent.limits.quota)
+    return 'Send a fresh request to change this limit.';
+  const timeOnly = !state.capabilities.usage || !capabilities.usage;
+  if (timeOnly && (!next || next.limits.cost !== undefined)) return 'Use a positive time limit here. Try HURRY UP SET 30m.';
+  if (!next) return 'Use SET with positive limits or EXTEND with a positive increase to an existing limit.';
+  const limits = next.limits;
+  if (
+    limits.cost !== undefined &&
+    state.intent.limits.cost === undefined &&
+    (foreign || old.foreignTurns || old.uncoveredHelpers || Object.keys(state.people).length > 1)
+  )
+    return 'Prior usage across helpers or providers cannot be verified. Set a time limit or send a fresh request.';
+  if (old.defaultCap?.alwaysOn) {
+    const cap = limitsFromCap(old.defaultCap);
+    if (
+      (cap.timeMs !== undefined && (!limits.timeMs || limits.timeMs > cap.timeMs)) ||
+      (cap.cost !== undefined && (!limits.cost || BigInt(limits.cost) > BigInt(cap.cost)))
+    )
+      return 'The always-on limits must remain in force.';
+  }
+  return null;
+}
 function hostIntent(root, reading, request) {
   const intent = intentOf(reading, request);
   if (root.host === 'antigravity' && reading.questions.length)
@@ -105,6 +178,7 @@ export class Runtime {
     return this.store.transaction(root, prior => {
       if (prior) {
         const old = validReceipt(prior, root);
+        checkContinuation(old);
         check(
           (old.originalHash ?? old.promptHash) === hash(prompt),
           'root-conflict',
@@ -112,7 +186,7 @@ export class Runtime {
         );
         // A redelivered or resumed prompt must read exactly as it did at receipt under the pinned grammar.
         // A receipt from an earlier grammar keeps the reading fixed at its receipt; only a current-grammar receipt is re-read.
-        if (!old.armed && !old.clarifications.length && old.grammar === GRAMMAR_VERSION)
+        if (!old.armed && !old.clarifications.length && !old.revisions?.some(r => !r.reason) && old.grammar === GRAMMAR_VERSION)
           check(
             hash(reading(prompt, old, old.config)) === old.digest,
             'receipt',
@@ -173,19 +247,24 @@ export class Runtime {
         binding: randomBytes(24).toString('hex'),
         explicit: options.explicit === true,
         enabled: options.enabled !== false,
-        ...(options.defaultCap && options.enabled !== false ? { defaultCap: structuredClone(options.defaultCap) } : {}),
+        ...(options.defaultCap && (options.enabled !== false || (baseline && options.relayOnly && options.defaultCap.alwaysOn))
+          ? { defaultCap: structuredClone(options.defaultCap) }
+          : {}),
         config: settings,
         reading: r,
         digest: hash(r),
         awaiting: !hostIssue && r.status === 'ask',
         state,
         ...(baseline ? { baseline, promptLength: prompt.length } : {}),
+        ...(baseline && options.relayOnly ? { relayOnly: true } : {}),
         effects: {},
         clarifications: [],
         ...(hostIssue ? { hostIssue } : {}),
         // An inactive turn can explain a refused session command without a limit, ledger or announcement.
         ...(commandIssue ? { commandIssue } : {}),
         ...(hostNote ? { hostNote } : {}),
+        ...(options.configNote && (state || baseline || commandIssue) ? { configNote: options.configNote } : {}),
+        ...(options.disabledReason ? { disabledReason: options.disabledReason, activationRequested: options.activationRequested } : {}),
         ...(removing ? { removing: true } : {})
       };
       return { value, result: value };
@@ -193,30 +272,58 @@ export class Runtime {
   }
   // Prices are looked up outside the transaction. A concurrently observed usage without a price
   // stays unknown until priced, never silently free. The choice and all accounting commit together.
-  arm(binding, args, { prices = new Map(), model, current, expectation, beforeCommit } = {}) {
+  arm(binding, args, { prices = new Map(), pricingFailure, model, current, expectation, beforeCommit, relay, relayUsage } = {}) {
     const { root, agent } = binding;
-    return this.store.transaction(root, prior => {
-      const old = validReceipt(prior, root);
+    const authorize = old => {
+      checkContinuation(old);
       check(
-        !binding.parent && agent === root.agent && current() && !old.closed && (old.baseline ?? old.state)?.people[agent]?.active,
+        !binding.parent &&
+          agent === root.agent &&
+          current() &&
+          !old.closed &&
+          (!old.relayOnly || relay) &&
+          (old.baseline ?? old.state)?.people[agent]?.active,
         'arm-root',
         'Only the current verified root request may arm a limit. Helpers inherit the root limit.'
       );
-      const intent = armIntent(args, { mode: old.config.mode });
-      const key = hash([intent.limits, intent.persistent === true, intent.mode]);
-      if (old.state) {
-        check(old.armed === key, 'arm-locked', 'The limit is locked for this request. You cannot change it.');
-        beforeCommit?.();
+      if (!relay) return armIntent(args, { mode: old.config.mode });
+      const reading = relayReading(relay, old);
+      check(reading.status === 'active', 'relay', 'A relay requires an explicit limit.');
+      return intentOf(reading, relay);
+    };
+    const duplicate = (old, intent) => {
+      // Order in the shortcut is immaterial. An all-of rule must never match first-of.
+      const effective = i => hash([i.limits, i.persistent === true, i.mode, i.rule?.any ? { any: [...i.rule.any].sort() } : i.rule]);
+      check(
+        !old.awaiting &&
+          !old.hostIssue &&
+          old.reading.status === 'active' &&
+          !old.state.intent.questions.length &&
+          effective(old.state.intent) === effective(intent),
+        'arm-locked',
+        'The limit is locked for this request. You cannot change it.'
+      );
+      beforeCommit?.();
+      return { receipt: old, duplicate: true };
+    };
+    const existing = this.receipt(root);
+    if (existing.state && !relay) return duplicate(existing, authorize(existing));
+    return this.store.transaction(root, prior => {
+      const old = validReceipt(prior, root);
+      // The receipt may have changed since the delivery was verified. An agent
+      // can only make the first activation, never answer, revise or reopen it.
+      if (relay && (!old.baseline || old.state || old.closed || old.awaiting || old.hostIssue || old.commandIssue))
         return { value: old, result: { receipt: old, duplicate: true } };
-      }
+      const intent = authorize(old);
+      if (old.state) return { value: old, result: duplicate(old, intent) };
+      const key = hash([intent.limits, intent.persistent === true, intent.mode]);
       check(!existsSync(join(this.store.directory, REMOVING)), 'removing', 'Hurry Up is being removed. No new limit can be armed.');
       const baseline = validate(old.baseline),
-        spend = intent.limits.cost !== undefined;
-      check(
-        !spend || !old.foreignTurns,
-        'spend',
-        'Hurry Up cannot verify prior spend from another installation. Use a time limit or start a new request.'
-      );
+        spend = intent.limits.cost !== undefined,
+        unverified = spend && (old.foreignTurns || binding.serving);
+      // A rejected CLI command leaves the original request alone. A verified
+      // relay must commit its refusal before the host can admit another tool.
+      check(!unverified || relay, 'spend', PRIOR_SPEND_UNVERIFIED);
       const lookup = o => prices.get(hash([o?.provider, o?.model]));
       let price = lookup(model);
       if (spend)
@@ -226,8 +333,11 @@ export class Runtime {
           observe(baseline.ledger, { ...o, provider: p.provider, model: p.model, price: p });
           if (o.participant === agent && !o.side) price ??= p;
         }
-      const state = start({ root, intent, options: old.config, clock: old.received, capabilities: baseline.capabilities, price });
+      const capabilities = relay && spend && relayUsage === false ? { ...baseline.capabilities, usage: false } : baseline.capabilities;
+      const state = start({ root, intent, options: old.config, clock: old.received, capabilities, price });
+      if (unverified && state.capabilities.usage) state.issues.push(PRIOR_SPEND_UNVERIFIED);
       for (const field of ['people', 'ledger', 'expected', 'inflight', 'activities', 'events']) state[field] = baseline[field];
+      if (spend && !price && pricingFailure) state.pricingFailure = pricingFailure;
       if (spend && expectation && !state.expected.includes(expectation)) state.expected.push(expectation);
       if (spend && old.uncoveredHelpers)
         state.issues.push(
@@ -235,7 +345,7 @@ export class Runtime {
         );
       tick(state, this.now());
       state.triggered = reached(intent.rule, values(state));
-      const r = readLimits(intent.request, { mode: old.config.mode });
+      const r = relay ? relayReading(relay, old) : readLimits(intent.request, { mode: old.config.mode });
       const value = {
         ...old,
         state,
@@ -266,7 +376,7 @@ export class Runtime {
     return this.store.transaction(root, prior => {
       const old = validReceipt(prior, root),
         turns = Array.isArray(old.turns) ? old.turns : [];
-      if (foreign && old.baseline) old.foreignTurns = true;
+      if (foreign && (old.baseline || old.state?.intent.limits.cost === undefined)) old.foreignTurns = true;
       if (turns.includes(turn)) return { value: old, result: true };
       if (turns.length >= CONTINUED_CAP) return { value: old, result: false };
       old.turns = [...turns, turn];
@@ -295,6 +405,53 @@ export class Runtime {
   guidance(root, options = {}) {
     return announce(this.receipt(root), { now: this.now(), ...options });
   }
+  // Called only for a verified human root input. Deduplicate and compute the
+  // new total under the same lock as usage, including concurrent helper usage.
+  revise(binding, turn, prompt, capabilities) {
+    const { root, agent } = binding;
+    id(turn);
+    check(
+      !binding.parent && agent === root.agent && typeof prompt === 'string' && prompt.length <= MAX_REQUEST,
+      'revision',
+      'Only the user in the root conversation can change the limit.'
+    );
+    return this.store.transaction(root, prior => {
+      const old = validReceipt(prior, root);
+      checkContinuation(old);
+      const revisions = old.revisions ?? [],
+        seen = revisions.find(r => r.turn === turn);
+      if (seen) {
+        check(seen.promptHash === hash(prompt), 'root-conflict', 'The host reused a reply identity for a different reply.');
+        return { value: old, result: { ...old, duplicate: true } };
+      }
+      const edit = revisionCommand(prompt);
+      check(edit && canRevise(old) && revisions.length < CONTINUED_CAP, 'revision', 'Cannot change this limit. Send a new request.');
+      const state = validate(old.state),
+        received = this.now(),
+        previous = state.intent.limits;
+      const reading = revisionReading(prompt, state.intent);
+      const reason = revisionIssue(old, reading, capabilities, binding.serving);
+      const record = { turn, promptHash: hash(prompt), received, action: edit.action, previous };
+      if (reason) {
+        record.reason = reason;
+        tick(state, received);
+        state.triggered ||= reached(state.intent.rule, values(state));
+      } else {
+        const intent = intentOf(reading, prompt);
+        reviseLimits(state, intent, received);
+        for (const effect of Object.values(old.effects))
+          if (['pending', 'unconfirmed'].includes(effect.status)) effect.status = 'superseded';
+        old.originalHash ??= old.promptHash;
+        old.request = prompt;
+        old.promptHash = record.promptHash;
+        old.reading = reading;
+        old.digest = hash(reading);
+        record.limits = intent.limits;
+      }
+      old.revisions = [...revisions, record];
+      return { value: old, result: old };
+    });
+  }
   // Only the user's reply (identified by nativeTurn) answers an outstanding question. The clock, ledger and participants carry
   // over; a widened limit can come only from the user's own words.
   clarify(root, nativeTurn, reply) {
@@ -303,7 +460,10 @@ export class Runtime {
     return this.store.transaction(root, prior => {
       const old = validReceipt(prior, root);
       // The same reply delivered again (a replayed hook) has already answered: nothing changes.
-      const seen = old.clarifications.find(c => c.turn === nativeTurn) ?? (old.closed?.turn === nativeTurn ? old.closed : null);
+      const seen =
+        old.clarifications.find(c => c.turn === nativeTurn) ??
+        old.revisions?.find(r => r.turn === nativeTurn) ??
+        (old.closed?.turn === nativeTurn ? old.closed : null);
       if (seen) {
         check(
           !seen.promptHash || seen.promptHash === hash(reply),
@@ -325,10 +485,12 @@ export class Runtime {
         'clarification',
         'Only a new native user reply to an outstanding Hurry Up question can revise this request.'
       );
-      const next = withdrawn ? null : clarify(old.request, old.reading, reply, { mode: old.config.mode });
-      // The CLARIFICATION_CAP-th reply that still leaves the question open closes the request: it has no limit, and what was
-      // waiting to be enforced is dropped.
-      if (withdrawn || (next.reading.status === 'ask' && old.clarifications.length + 1 >= CLARIFICATION_CAP)) {
+      let next = withdrawn ? null : clarify(old.request, old.reading, reply, { mode: old.config.mode });
+      const capped = !withdrawn && next.reading.status === 'ask' && old.clarifications.length + 1 >= CLARIFICATION_CAP;
+      if (capped && old.defaultCap?.alwaysOn) {
+        next = { request: old.request, reading: readLimits('', { defaultCap: old.defaultCap, mode: old.config.mode }) };
+        check(next.reading.status === 'active', 'clarification', 'Cannot enforce the configured limit. Send a new request.');
+      } else if (withdrawn || capped) {
         const reason = withdrawn ? 'user-withdrawn' : 'clarification-cap';
         const state = reduce(old.state, {
           id: `finish:${reason}:${hash(nativeTurn)}`,
@@ -364,6 +526,7 @@ export class Runtime {
       who.stop = null;
       who.epoch = (who.epoch ?? 0) + 1;
       tick(state, this.now());
+      state.triggered = reached(state.intent.rule, values(state));
       const value = {
         ...old,
         originalHash: old.originalHash ?? old.promptHash,
@@ -395,6 +558,7 @@ export class Runtime {
             stops: [],
             inactive: true
           };
+        if (admitsWork(event)) checkContinuation(old);
         if (!old.state) {
           if (old.commandIssue && event.type === 'finish' && event.agent === root.agent) old.commandIssue.finished = true;
           if (old.baseline) {
@@ -408,9 +572,10 @@ export class Runtime {
           }
           return { value: old, result: inactive };
         }
-        // A closed request has no limit: its record still follows helpers finishing and usage settling
-        // (so that nothing is left running), and nothing is enforced.
+        // The cap ends task work, but outstanding usage and helpers may still settle.
         if (old.closed) {
+          const blocked = cappedRefusal(old, event);
+          if (blocked) return { value: old, result: blocked };
           if (event.type === 'resume') return { value: old, result: inactive };
           try {
             old.state = reduce(old.state, { ...event, clock: this.now() }).state;
@@ -420,6 +585,8 @@ export class Runtime {
           return { value: old, result: inactive };
         }
         // Stamp receipt time under the lock, not a possibly stale callback's clock.
+        const revision = old.revisions?.findLast(r => !r.reason);
+        if (revision && event.type === 'boundary') event = { ...event, id: 'revised:' + hash([revision.turn, event.id]) };
         const result = reduce(old.state, { ...event, clock: this.now() });
         old.state = result.state;
         // A fresh native opportunity can recover uncertain delivery without
@@ -503,18 +670,20 @@ export class Runtime {
   }
 }
 
+async function deliverError(result, event, driver) {
+  for (const message of result.messages)
+    try {
+      await driver.steer(message.agent, message.text, hash([event.id, message.agent]), event.id);
+    } catch {
+      result.deliveryUnconfirmed = true;
+    }
+  return result;
+}
+
 /** External calls occur after committing effects and releasing the filesystem lock. */
 export async function dispatch(runtime, root, event, driver) {
   const result = runtime.event(root, event);
-  if (result.error) {
-    for (const message of result.messages)
-      try {
-        await driver.steer(message.agent, message.text, hash([event.id, message.agent]), event.id);
-      } catch {
-        result.deliveryUnconfirmed = true;
-      }
-    return result;
-  }
+  if (result.error) return deliverError(result, event, driver);
   const people = runtime.read(root)?.people ?? {};
   const depth = agent => participantDepth(people, agent);
   const effects = runtime
@@ -576,9 +745,18 @@ export async function dispatch(runtime, root, event, driver) {
       }
     }
   }
-  // A request closed at the clarification cap during these deliveries enforces nothing.
-  if (runtime.receipt(root).closed)
+  // Recovery can also happen while the driver delivers effects outside the lock.
+  const receipt = runtime.receipt(root);
+  if (receipt.closed) {
+    const blocked = cappedRefusal(receipt, event);
+    if (blocked) return deliverError(blocked, event, driver);
+    const issue = recoveryIssue(receipt);
+    if (issue && admitsWork(event)) {
+      const messages = [{ agent: event.agent, text: `HURRYUP: ${issue}` }];
+      return deliverError({ allow: false, messages, stops: [], error: 'recovered' }, event, driver);
+    }
     return { allow: true, ...(event.type === 'stop-attempt' ? { allowStop: true } : {}), messages: [], stops: [], inactive: true };
+  }
   const currentPeople = runtime.read(root)?.people ?? {};
   if (
     runtime

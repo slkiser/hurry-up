@@ -2,13 +2,23 @@ import { ownerTurns, installationId } from './ownership.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionCommand, shellTool, toolCommand } from './shell.mjs';
 import { checkShellOwner, prepareCommand } from './session-command.mjs';
-import { armIntent, firstLine } from '../src/intent.mjs';
+import { armIntent, firstLine, invocation, relayReading, revisionCommand } from '../src/intent.mjs';
 import { join, dirname, basename, isAbsolute, resolve } from 'node:path';
 import { appendFileSync, statSync, existsSync, renameSync, unlinkSync, realpathSync, readFileSync } from 'node:fs';
 import { contract, discover } from './registry.mjs';
-import { Runtime, dispatch, limited, canWithdraw } from '../src/runtime.mjs';
+import { Runtime, dispatch, limited, canWithdraw, canRevise, checkContinuation } from '../src/runtime.mjs';
 import { USER_DEFAULTS, isPathDisabled, loadProjectConfig, loadUserConfig, toCoreOptions } from '../src/config.mjs';
-import { tick, formatClock, report, reminder, values, delegationRefusal, fitSentences, participantDepth } from '../src/core.mjs';
+import {
+  pricingRemedy,
+  tick,
+  formatClock,
+  report,
+  reminder,
+  values,
+  delegationRefusal,
+  fitSentences,
+  participantDepth
+} from '../src/core.mjs';
 import { Store, read, write, privateDirectory, verifyPrivateDirectories, locked, safePath, clock, timeLeft } from '../src/store.mjs';
 import { check, hash, id, safeError } from '../src/value.mjs';
 import { catalog, snapshot, sizeTokens, estimate, TOKEN_FIELDS } from '../src/pricing.mjs';
@@ -21,6 +31,7 @@ import {
   STATUS_NAME,
   CONTROL_DESCRIPTION,
   STATUS_DESCRIPTION,
+  closedText,
   INACTIVE_TOOL_TEXT,
   CONTROL_DEPRECATED
 } from '../src/semantic.mjs';
@@ -234,7 +245,9 @@ export function safeUserConfig(projectDir) {
   try {
     user = loadUserConfig();
   } catch {
-    notes.push('ignored invalid user config (~/.hurry-up/config.json)');
+    notes.push(
+      'ignored invalid user config (' + (process.env.HURRY_UP_CONFIG_HOME ? 'HURRY_UP_CONFIG_HOME' : '~/.hurry-up') + '/config.json)'
+    );
   }
   if (!projectDir) return { config: user, note: notes.join('; ') || null };
   try {
@@ -549,7 +562,7 @@ export class Controller {
     const binding = this.lookup(session);
     if (!binding || binding.parent) return false;
     const receipt = this.runtimeFor(binding).receipt(binding.root);
-    return limited(receipt) && !receipt.hostIssue;
+    return (limited(receipt) && !receipt.hostIssue) || receipt.closed?.reason === 'clarification-cap';
   }
   key(session, turn) {
     return { session: nativeId(session), ...(turn !== undefined ? { turn: nativeId(turn) } : {}) };
@@ -712,7 +725,7 @@ export class Controller {
       status: receipt.reading.status,
       questionClasses: receipt.reading.questions.map(q => q.class),
       clarifications: receipt.clarifications.length,
-      committedAt: receipt.clarifications.at(-1)?.received.wall ?? receipt.received.wall,
+      committedAt: receipt.revisions?.at(-1)?.received.wall ?? receipt.clarifications.at(-1)?.received.wall ?? receipt.received.wall,
       duplicate,
       activationPath: path ?? (receipt.explicit ? 'explicit' : 'automatic'),
       active: Boolean(receipt.state),
@@ -723,16 +736,40 @@ export class Controller {
   // options.revive: false where the integration decides a helper's revival itself (a Codex helper's turn, codex-lifecycle.mjs).
   receive(session, turn, prompt, options = {}) {
     // A T3 binding accepts revisions only from a verified user message, even if a later lookup lost the server.
-    const human = binding => !options.issue && options.userInput !== false && (!binding.t3 || Boolean(options.t3));
+    const human = binding => !options.issue && !options.relayOnly && options.userInput !== false && (!binding.t3 || Boolean(options.t3));
     let attached = this.lookup(session, turn);
+    if (attached) checkContinuation(this.runtimeFor(attached).receipt(attached.root));
     if (attached?.parent) {
       this.continuation(attached, 'child-input', String(turn));
       if (options.revive !== false) this.revive(attached, ['child-input', String(turn)]);
       return attached;
     }
+    const previous = options.from !== undefined ? options.from : this.lookup(session);
+    const target = attached ?? previous;
+    // Only native root prompts can carry SET/EXTEND. Tool answers, including
+    // prefilled question forms, never enter this path. T3 verifies the message
+    // separately and supplies an identity stable across runs and CLI sessions.
+    if (target && !target.parent && this.revisionTarget(target, prompt)) {
+      if (!human(target) || (target.t3 && (!options.reply || target.t3.thread !== options.t3.thread)))
+        return attached ?? this.continueRoot(session, turn, target);
+      if (attached && (!options.steer || hash(this.lookup(session)) !== hash(attached) || this.replaced(attached))) return attached;
+      const identity = options.reply ?? (attached ? `steer:${hash([String(turn), hash(prompt)])}` : String(turn));
+      if (attached && !options.reply && attached.captureHash === hash(prompt)) return attached;
+      const runtime = this.runtimeFor(target);
+      const receipt = runtime.revise(this.serving(target), nativeId(identity), prompt, this.install.capabilities);
+      const binding = attached
+        ? this.refreshT3(attached, options.t3)
+        : this.continueRoot(session, turn, target, options.t3 ?? null, { capture: hash(prompt) });
+      if (!receipt.duplicate) {
+        const revision = receipt.revisions.at(-1);
+        options.onRevision?.(revision);
+        if (!revision.reason) this.activation(binding, receipt);
+      }
+      return binding;
+    }
     if (attached) {
       // options.steer: the host delivers what the user types while a request runs under that request's turn identity (Claude
-      // Code, Codex). It is more input to that request, never a new one, and is not read for limits.
+      // Code, Codex). It is more input to that request, never a new one.
       const steer = attached.captureHash && attached.captureHash !== hash(prompt);
       check(!steer || options.steer, 'root-conflict', 'The host reused a user-turn identity for different input.');
       if (human(attached) && options.t3?.run && hash(this.lookup(session)) === hash(attached))
@@ -746,7 +783,6 @@ export class Controller {
     }
     // options.from: the request a reply in another native session is for (T3 Code may run the thread in a new one, t3.mjs);
     // null when the thread's request before this message is none Hurry Up holds (a run on a CLI it does not check).
-    const previous = options.from !== undefined ? options.from : this.lookup(session);
     // The next root user turn answers the outstanding question: read(reply) first, then the original with the reply. A reply the
     // request already took (options.reply), delivered again in another turn, stays with it, even once the request is closed.
     if (
@@ -804,18 +840,35 @@ export class Controller {
     const pinnedProject = this.install.projectDir ?? this.install.project;
     const projectDir = typeof pinnedProject === 'string' && isAbsolute(pinnedProject) ? pinnedProject : findProjectConfigDir(options.cwd);
     const { config: userConfig, note: configNote } = safeUserConfig(projectDir);
-    const armable = options.userInput !== false && !isPathDisabled([options.cwd, projectDir], userConfig.disabledPaths);
-    const enabled = armable && (this.install.activation !== 'explicit' || explicit || userConfig.defaultCap?.alwaysOn === true);
+    // Keep accounting for a possible later verified steer without giving the
+    // agent a session command, automatic activation, or human clarification authority.
+    const armableInput = options.userInput !== false || options.relayOnly;
+    const disabled = armableInput && isPathDisabled([options.cwd, projectDir], userConfig.disabledPaths);
+    const armable = Boolean(armableInput && !disabled);
+    const enabled =
+      armable && !options.relayOnly && (this.install.activation !== 'explicit' || explicit || userConfig.defaultCap?.alwaysOn === true);
     const receipt = this.runtime.prepare(root, prompt, {
       explicit,
       armable,
+      relayOnly: options.relayOnly,
       enabled,
       config: { ...this.install.config, ...toCoreOptions(userConfig) },
       defaultCap: userConfig.defaultCap,
       received: options.received,
       capabilities: this.install.capabilities,
       hostIssue: options.issue ?? this.t3Issue(),
-      hostNote: [this.hostNote, this.t3Note, configNote].filter(Boolean).join(' or ') || null
+      configNote,
+      // Older status consumers also read a lone project warning through hostNote.
+      hostNote:
+        [this.hostNote, this.t3Note].filter(Boolean).join(' or ') ||
+        (configNote?.startsWith('ignored invalid project') ? configNote : null),
+      ...(disabled
+        ? {
+            disabledReason:
+              'Hurry Up is disabled here by disabledPaths in your personal settings. Use a verified session outside the excluded paths.',
+            activationRequested: explicit || invocation(prompt)
+          }
+        : {})
     });
     // A refusal never claims a T3 run. Its verified delivery can still start the real request, even in another session.
     const t3 = options.issue || receipt.hostIssue || receipt.commandIssue ? null : options.t3;
@@ -836,6 +889,13 @@ export class Controller {
     });
     this.activation(binding, receipt, { path: enabled ? (explicit ? 'explicit' : 'automatic') : 'disabled' });
     return binding;
+  }
+  revisionTarget(binding, prompt) {
+    return (
+      ['claude', 'codex', 'antigravity'].includes(this.install.host) &&
+      Boolean(revisionCommand(prompt)) &&
+      canRevise(this.runtimeFor(binding).receipt(binding.root))
+    );
   }
   // options.t3: a T3 Code delegated task (its own CLI process, t3.mjs). A native child is written in the native session its
   // parent runs: the parent's own when it has one (a root, or a T3 Code delegated task), else the one its parent is written in.
@@ -894,6 +954,7 @@ export class Controller {
   // The announcement: guidance delivered with the user's request. MCP hosts need the binding to call hurryup_status.
   guidance(binding) {
     return this.runtimeFor(binding).guidance(binding.root, {
+      capabilities: this.install.capabilities,
       cliOnly: this.install.mcp === false && !this.policy.inProcess,
       statusBinding: this.policy.statusBinding === true,
       child: Boolean(binding.parent)
@@ -924,7 +985,7 @@ export class Controller {
   sequence(key) {
     return this.bindings.transaction({ sequence: key }, old => ({ value: (old ?? 0) + 1, result: (old ?? 0) + 1 }));
   }
-  async price(provider, model) {
+  async price(provider, model, failure) {
     if (!provider || !model || !this.install.capabilities.usage) return null;
     // Provider aliases are never guessed. An optional installation mapping must
     // name the exact native route/model pair and exact models.dev pair. --price-as names the one models.dev provider whose
@@ -933,33 +994,52 @@ export class Controller {
     const mapped = this.install.pricingMap?.[`${provider}/${model}`];
     const actualProvider = mapped?.provider ?? provider,
       actualModel = mapped?.model ?? model;
+    let reason = 'catalog';
     try {
       const path = join(this.install.directory, 'pricing.json'),
         raw = read(path);
       let cached = raw ? JSON.parse(raw) : null;
       if (!cached || Date.now() - cached.at > 86400000 || cached.at > Date.now()) {
         // Inside a hook, only the time left before its deadline (no price is the same as a failed download).
-        const timeoutMs = timeLeft(8000);
+        const timeoutMs = timeLeft(8400) - 400;
         check(timeoutMs > 0, 'deadline', 'No time left to download prices.');
         const data = await catalog({ ...(this.fetcher ? { fetcher: this.fetcher } : {}), timeoutMs });
         cached = { at: Date.now(), data };
         write(path, JSON.stringify(cached));
       }
       const at = new Date(cached.at).toISOString();
+      reason = mapped || Object.hasOwn(cached.data?.[actualProvider]?.models ?? {}, actualModel) ? 'invalid' : 'missing';
       if (mapped || !this.install.priceAs) return snapshot(cached.data, actualProvider, actualModel, at, { mapped: Boolean(mapped) });
       const listed = Object.hasOwn(cached.data?.[provider]?.models ?? {}, model);
       return snapshot(cached.data, listed ? provider : this.install.priceAs, model, at);
-    } catch {
+    } catch (error) {
+      failure?.(error.code === 'pricing-zero' ? 'zero' : reason);
       return null;
     }
+  }
+  async selectedPrice(binding, provider, model) {
+    return this.price(provider, model, reason => {
+      if (binding.parent) return;
+      const state = this.runtimeFor(binding).read(binding.root);
+      if (state && !state.price && state.pricingFailure !== reason)
+        this.event(binding, {
+          type: 'pricing-failure',
+          id: 'price-failure:' + hash([binding.agent, reason, Object.keys(state.events).length]),
+          reason
+        });
+    });
   }
   // A product-tool call with no effect: hurryup_control always (deprecated; Hurry Up reads limits itself), and the status tool
   // on a root without a budget. Adapters answer it with this text and record no stored result, observation or effect.
   inactiveTool(binding, tool = CONTROL_NAME) {
-    return tool === CONTROL_NAME ? CONTROL_DEPRECATED : limited(this.runtimeFor(binding).receipt(binding.root)) ? null : INACTIVE_TOOL_TEXT;
+    if (tool === CONTROL_NAME) return CONTROL_DEPRECATED;
+    const receipt = this.runtimeFor(binding).receipt(binding.root);
+    if (receipt.closed?.reason === 'clarification-cap') return closedText(receipt, this.install.capabilities);
+    return limited(receipt) ? null : INACTIVE_TOOL_TEXT;
   }
   status(binding, result, tool = STATUS_NAME) {
     const receipt = this.runtimeFor(binding).receipt(binding.root);
+    if (receipt.closed?.reason === 'clarification-cap') return closedText(receipt, this.install.capabilities);
     if (!limited(receipt)) return INACTIVE_TOOL_TEXT;
     // This is a detached read. Both displays use the same instant, without advancing the receipt.
     const state = receipt.state;
@@ -971,6 +1051,39 @@ export class Controller {
       }
     const summary = formatClock(state);
     return tool === CLOCK_NAME ? summary : `${summary}\n${report(state, result)}`;
+  }
+  async armPrices(receipt, intent, model) {
+    const prices = new Map();
+    let pricingFailure;
+    if (receipt.baseline && intent.limits.cost !== undefined) {
+      for (const item of [model, ...Object.values(receipt.baseline.ledger).map(e => e.observation)]) {
+        if (!item?.provider || !item.model) continue;
+        const key = hash([item.provider, item.model]);
+        if (!prices.has(key))
+          prices.set(
+            key,
+            await this.price(item.provider, item.model, reason => {
+              pricingFailure ??= reason;
+            })
+          );
+      }
+    }
+    return { prices, pricingFailure };
+  }
+  async armRelay(binding, turn) {
+    if (!turn?.relay || binding.parent || binding.t3?.run !== turn.t3.run) return;
+    const runtime = this.runtimeFor(binding),
+      receipt = runtime.receipt(binding.root);
+    if (!receipt.baseline || !this.tracking(binding, receipt)) return;
+    const intent = relayReading(turn.relay, receipt);
+    const priceable = this.install.capabilities.usage && !binding.serving && !receipt.foreignTurns;
+    const armed = runtime.arm(binding, [], {
+      relay: turn.relay,
+      relayUsage: this.install.capabilities.usage,
+      current: () => hash(this.lookup(binding.session)) === hash(binding) && !this.replaced(binding),
+      ...(priceable ? await this.armPrices(receipt, intent) : {})
+    });
+    if (!armed.duplicate) this.activation(binding, armed.receipt, { path: 'arm' });
   }
   // A hook owns the transition. The CLI can only collect the answer for that host's shell.
   async command(
@@ -984,9 +1097,11 @@ export class Controller {
     if (preview) return argv ? { preview: true } : null;
     const receipt = argv && this.runtimeFor(binding).receipt(binding.root);
     const current = () => hash(this.lookup(binding.session)) === hash(binding) && !this.replaced(binding);
+    if (argv?.[0] === 'arm' && receipt.disabledReason && current()) check(false, 'command-host', receipt.disabledReason);
     const issue = receipt && commandIssue(binding, receipt);
     if (issue && (!turn || turn === binding.turn) && current()) {
-      const note = receipt.hostNote ? `Hurry Up has not been tested with ${receipt.hostNote}. ` : '';
+      const note =
+        receipt.hostNote && receipt.hostNote !== receipt.configNote ? `Hurry Up has not been tested with ${receipt.hostNote}. ` : '';
       check(false, 'command-host', `${note}This request could not be verified. ${issue}`);
     }
     if (!tracked) return null;
@@ -1003,13 +1118,23 @@ export class Controller {
       'Only the current verified request can run this command.'
     );
     const directory = resolve(cwd ?? process.cwd(), input?.workdir ?? input?.cwd ?? input?.Cwd ?? '');
-    const reserve = () =>
-      prepareCommand(pid, directory, argv, this.install.runtimeDirectory, binding, receipt, {
+    const reserve = () => {
+      const publish = prepareCommand(pid, directory, argv, this.install.runtimeDirectory, binding, receipt, {
         input: writable ? input : null,
         routes: binding.t3 ? this.t3Store.directory : undefined,
         script: toolCommand(tool, input),
         thread: this.found && this.install.host === 'codex' ? binding.session : undefined
       });
+      return text => {
+        publish(text);
+        if (!this.policy.inProcess) return;
+        // These hosts return the amended command in their post hook. Keep only
+        // digests of grants issued by this controller, scoped to this participant.
+        const issued = (this.issuedCommands ??= new Set());
+        if (issued.size >= 256) issued.delete(issued.values().next().value);
+        issued.add(hash([binding, toolCommand(tool, input)]));
+      };
+    };
     let text, publish;
     if (argv[0] === 'arm') {
       check(
@@ -1021,17 +1146,9 @@ export class Controller {
       const intent = armIntent(args, { mode: receipt.config.mode });
       if (binding.serving)
         check(intent.limits.cost === undefined || this.install.capabilities.usage, 'spend', 'This provider cannot track spend.');
-      const prices = new Map();
-      if (receipt.baseline && intent.limits.cost !== undefined) {
-        for (const item of [model, ...Object.values(receipt.baseline.ledger).map(e => e.observation)]) {
-          if (!item?.provider || !item.model) continue;
-          const key = hash([item.provider, item.model]);
-          if (!prices.has(key)) prices.set(key, await this.price(item.provider, item.model));
-        }
-      }
       const armed = this.runtimeFor(binding).arm(binding, args, {
         current,
-        prices,
+        ...(await this.armPrices(receipt, intent, model)),
         model,
         expectation: expectation && this.activityFor(binding, expectation),
         beforeCommit: () => {
@@ -1054,6 +1171,11 @@ export class Controller {
           }
         }
         this.activation(binding, this.runtimeFor(binding).receipt(binding.root), { path: 'arm' });
+      }
+      if (armed.duplicate) {
+        text = [this.guidance(binding), this.status(binding, undefined, CLOCK_NAME)].filter(Boolean).join('\n');
+        publish(text);
+        return { text };
       }
       const result = await this.boundary(
         binding,
@@ -1087,7 +1209,7 @@ export class Controller {
     );
     const text = this.status(binding, undefined, tool);
     new Store(join(this.install.runtimeDirectory, 'control-results')).transaction({ binding: args.binding, tool }, () => ({
-      value: { inputHash: hash(args), text },
+      value: { inputHash: hash(args), text, at: Date.now() },
       result: null
     }));
     return text;
@@ -1112,7 +1234,7 @@ export class Controller {
     if (typeof model === 'function') model = model();
     const price =
       model?.provider && model?.model && (named === undefined || model.model === named)
-        ? await this.price(model.provider, model.model)
+        ? await this.selectedPrice(binding, model.provider, model.model)
         : null;
     if (!price) {
       if (renamed) this.rememberModel(binding, {});
@@ -1250,6 +1372,13 @@ export class Controller {
   }
   // Use the same handoff as the post-tool boundary. A due threshold reminder must not supersede a loop break.
   async afterTool(binding, event, driver, tool, result, failed, input) {
+    // Other adapters may echo the original command or the exact hook-issued grant.
+    if (
+      event.work === 'status' ||
+      (shellTool(tool) &&
+        (sessionCommand(tool, input, this.install.launcherIdentity) || this.issuedCommands?.has(hash([binding, toolCommand(tool, input)]))))
+    )
+      return this.boundary(binding, { ...event, work: 'status', billable: false }, driver);
     const outcome = this.toolOutcome(binding, { id: event.id, tool, ...outcomeOf(tool, result, failed, input) });
     return this.boundary(binding, outcome?.messages.length ? { ...event, remind: false } : event, driver);
   }
@@ -1319,11 +1448,12 @@ export class Controller {
   }
   async expect(binding, activity, model = this.selectedModel(binding), { side = false } = {}) {
     const receipt = this.runtimeFor(binding).receipt(binding.root);
-    const price = receipt.state?.intent.limits.cost !== undefined ? await this.price(model.provider, model.model) : null;
+    const price = receipt.state?.intent.limits.cost !== undefined ? await this.selectedPrice(binding, model.provider, model.model) : null;
     check(
       receipt.state?.intent.limits.cost === undefined || price,
       'model-price',
-      'The selected provider/model cannot be priced. Stop before additional model work.'
+      'The selected provider/model cannot be priced. Stop before additional model work. ' +
+        pricingRemedy(this.runtimeFor(binding).read(binding.root)?.pricingFailure)
     );
     const result = this.event(binding, {
       id: `expect:${activity}`,
@@ -1438,7 +1568,7 @@ export class Controller {
     const price =
       (!modelVerified && basis !== 'approximate') || receipt.state?.intent.limits.cost === undefined
         ? null
-        : (retained ?? (await this.price(provider, model)));
+        : (retained ?? (await this.selectedPrice(binding, provider, model)));
     const normalized = { ...tokens };
     // Missing native buckets remain missing and therefore unknown.
     const observation = {
@@ -1515,6 +1645,7 @@ export class Controller {
   // limit's refusals and reminders.
   resumeRoot(binding, identity) {
     if (!binding || binding.parent) return false;
+    checkContinuation(this.runtimeFor(binding).receipt(binding.root));
     const s = this.runtimeFor(binding).accounting(binding.root),
       who = s?.people?.[binding.agent];
     if (!who || who.active) return who?.active === true;
@@ -1546,6 +1677,7 @@ export class Controller {
   continueRoot(session, turn, current = this.lookup(session), t3 = null, { kept = false, capture } = {}) {
     if (!current || current.parent) return null;
     const receipt = this.runtimeFor(current).receipt(current.root);
+    checkContinuation(receipt);
     if (receipt.hostIssue || (t3 && receipt.commandIssue)) return null;
     if (
       current.turn === String(turn) &&
@@ -1594,6 +1726,7 @@ export class Controller {
       previous.turn === String(turn) ||
       !this.openTurn(previous) ||
       this.question(previous) ||
+      this.revisionTarget(previous, prompt) ||
       canWithdraw(this.runtimeFor(previous).receipt(previous.root), prompt) ||
       (reply !== undefined && this.answered(previous, reply))
     )
@@ -1711,7 +1844,7 @@ export class Controller {
   answered(binding, identity) {
     const r = this.runtimeFor(binding).receipt(binding.root),
       id = String(identity);
-    return r.clarifications.some(c => c.turn === id) || r.closed?.turn === id;
+    return r.clarifications.some(c => c.turn === id) || r.revisions?.some(r => r.turn === id) || r.closed?.turn === id;
   }
   // The user's answer in a question form the agent opened (formAnswers), or typed into the running turn, answers Hurry Up's
   // outstanding question, as the next typed message would (receive), within the same turn. identity: the reply's own; the same

@@ -1562,7 +1562,7 @@ test('T3 provider aliases select the exact running row even after pending and ca
   store.providerThread({ ...provider, id: 'different-session', native: 'elsewhere' });
   store.restart({ run: 'run-1', providerThread: 'different-session', message: 'm-run-1' });
   assert.deepEqual(await read(), { issue: T3_ISSUES.records });
-  assert.deepEqual(t3Work(c, binding, 'mcp__t3-code__delegate_task', {}), { work: 'delegate', unjoinable: true });
+  assert.deepEqual(t3Work(c, binding, 'mcp__t3-code__delegate_task', {}), { work: 'delegate', unjoinable: true, issue: T3_ISSUES.stale });
 });
 
 test('T3 provider switches refuse delegation from a stale instance before recording a note', async t => {
@@ -1657,7 +1657,7 @@ test('T3 provider aliases cannot hide a conflicting thread beyond the first two 
 });
 
 test('Inactive host issue in Antigravity only refuses session commands until the fully idle Stop', async t => {
-  const { c, parent, start, send, call } = acp(t, 'Use hurry up for 4 hours.');
+  const { c, parent, start, send, call } = acp(t, 'Use hurry up for 4 hours to refactor the parser.');
   c.t3Found = { unknown: true };
   assert.deepEqual(await start(), {});
   const binding = c.lookup(parent);
@@ -1669,7 +1669,7 @@ test('Inactive host issue in Antigravity only refuses session commands until the
   for (const args of ['arm --cap 4h', 'status --current', 'clock'])
     assert.deepEqual(await shell(`hurry-up ${args}`), {
       decision: 'deny',
-      reason: `HURRYUP: This request could not be verified. ${T3_ISSUES.records}`
+      reason: `HURRYUP: This request could not be verified. ${T3_ISSUES.server}`
     });
   assert.equal(limited(c, parent), null);
   assert.equal(c.t3Run('thread-a', 'run-1'), null);
@@ -1980,7 +1980,10 @@ test('Antigravity ACP enforces T3 delegation, reconciles helper notes and stops 
     if (delayed) {
       const server = c.t3Found;
       c.t3Found = { unknown: true };
-      assert.deepEqual(await start('unrelated', 0, 'unsure'), { terminationBehavior: 'terminate' });
+      assert.deepEqual(await start('unrelated', 0, 'unsure'), {
+        terminationBehavior: 'terminate',
+        injectSteps: [{ ephemeralMessage: 'HURRYUP: ' + T3_ISSUES.unsure }]
+      });
       await start(task, 0, child);
       assert.equal(notes().length, 1);
       c.t3Found = server;
@@ -2143,4 +2146,149 @@ test('T3 verified human withdrawal closes an active run in the current turn, ano
     assert.equal(c.runtime.receipt(root).closed.turn, 't3:withdraw');
     assert.equal(c.active(c.lookup(session)), false);
   }
+});
+
+for (const [label, by, from, metadata, fields] of [
+  ['usage recovery', 'agent', 'server', { usageLimitContinuationOfRunId: 'result' }, { id: 'limit-resume:recovery' }],
+  ['manual recovery', 'user', 'web', { manualContinuationOfRunId: 'result' }, { notification: { source: { kind: 'system' } } }],
+  ['restart', 'agent', 'server', { restartContinuationOfRunId: 'result' }, { notification: { source: { kind: 'system' } } }]
+])
+  test('T3 routes ' + label + ' through a delayed result to the original request and delegates there', async t => {
+    const dir = temp(t),
+      db = t3(dir),
+      c = controller(dir, db);
+    turn(db, { text: 'HURRY UP 10m' });
+    await prompt(c, 'session-a', 'p1', 'HURRY UP 10m');
+    const root = c.lookup('session-a').root;
+    db.finish('run-1');
+    turn(db, { run: 'other', ordinal: 2, text: 'HURRY UP 1m' });
+    await prompt(c, 'session-a', 'p2', 'HURRY UP 1m');
+    db.finish('other');
+    turn(db, {
+      run: 'result',
+      ordinal: 3,
+      createdBy: 'agent',
+      creationSource: 'server',
+      delegatedCompletion: { parentRunId: 'run-1' },
+      text: 'result'
+    });
+    db.finish('result');
+    turn(db, { run: 'third', ordinal: 4, text: 'new request' });
+    db.finish('third');
+    db.providerThread({ id: 'fresh', thread: 'thread-a', native: 'fresh' });
+    db.run({ id: 'resume', thread: 'thread-a', providerThread: 'fresh', ordinal: 5, message: fields.id ?? 'resume-message', metadata });
+    db.message({
+      run: 'resume',
+      thread: 'thread-a',
+      id: 'resume-message',
+      text: 'Continue',
+      createdBy: by,
+      creationSource: from,
+      ...fields
+    });
+    await prompt(c, 'fresh', 'p3', 'Continue');
+    const b = c.lookup('fresh');
+    assert.deepEqual(b.root, root);
+    assert.deepEqual(t3Work(c, b, 'mcp__t3-code__delegate_task', {}), { work: 'delegate' });
+    db.subagent({ id: 'task', parent: 'thread-a', child: 'worker', run: 'resume' });
+    turn(db, {
+      run: 'work',
+      thread: 'worker',
+      native: 'worker',
+      text: 'Review',
+      createdBy: 'agent',
+      creationSource: 'mcp',
+      senderThreadId: 'thread-a'
+    });
+    await prompt(c, 'worker', 'q', 'Review');
+    assert.deepEqual(c.lookup('worker').root, root);
+  });
+test('T3 rejects missing, foreign and forward or cyclic predecessor links', async t => {
+  const dir = temp(t),
+    db = t3(dir),
+    c = controller(dir, db);
+  turn(db, { thread: 'other', run: 'foreign', native: 'other', text: 'HURRY UP 1m' });
+  turn(db, { text: 'HURRY UP 10m' });
+  db.finish('run-1');
+  for (const [i, link] of ['missing', 'foreign', 'third', 'fourth'].entries()) {
+    const run = ['second', 'third', 'fourth', 'fifth'][i];
+    turn(db, {
+      run,
+      ordinal: i + 2,
+      text: 'resume',
+      createdBy: 'agent',
+      creationSource: 'server',
+      id: 'limit-resume:' + run,
+      metadata: { usageLimitContinuationOfRunId: link }
+    });
+    assert.ok((await t3Turn(c, { session_id: 'session-a', prompt: 'resume' }, 'session-a', { wake: true })).block);
+    db.finish(run);
+  }
+  turn(db, { run: 'fresh-human', ordinal: 6, text: 'HURRY UP 1m' });
+  const next = await t3Turn(c, { session_id: 'session-a', prompt: 'HURRY UP 1m' }, 'session-a', { wake: true });
+  assert.equal(next.kind, 'user');
+  assert.equal(next.from, null);
+});
+test('T3 an agent arriving in another session preserves a clarification and cannot answer it', async t => {
+  const dir = temp(t),
+    db = t3(dir),
+    c = controller(dir, db);
+  turn(db, { text: 'HURRY UP 1m 2m' });
+  await prompt(c, 'session-a', 'p1', 'HURRY UP 1m 2m');
+  const root = c.lookup('session-a').root;
+  db.finish('run-1');
+  db.providerThread({ id: 'fresh', thread: 'thread-a', native: 'fresh', instance: 'new' });
+  db.run({ id: 'agent', thread: 'thread-a', providerThread: 'fresh', ordinal: 2, message: 'a' });
+  db.message({ id: 'a', thread: 'thread-a', run: 'agent', text: 'HURRY UP 5m', createdBy: 'agent', creationSource: 'mcp' });
+  await prompt(c, 'fresh', 'p2', 'HURRY UP 5m');
+  assert.deepEqual(c.lookup('fresh').root, root);
+  assert.equal(c.runtime.receipt(root).awaiting, true);
+  assert.equal(c.runtime.receipt(root).clarifications.length, 0);
+});
+
+test('Codex carries the verified T3 session alias from startup into delegation', async t => {
+  const dir = temp(t),
+    db = t3(dir),
+    c = controller(dir, db, 'codex');
+  const path = join(dir, 'alias.jsonl'),
+    text = 'HURRY UP 10m';
+  writeFileSync(path, JSON.stringify({ type: 'session_meta', payload: { session_id: 'session-a', id: 'participant' } }) + '\n');
+  turn(db, { text, driver: 'codex' });
+  await hook(c, { hook_event_name: 'UserPromptSubmit', turn_id: 'p', session_id: 'session-a', transcript_path: path, prompt: text });
+  const b = c.lookup('participant');
+  assert.equal(b.agent, 'participant');
+  assert.equal(b.t3.native, 'session-a');
+  assert.deepEqual(t3Work(c, b, 'mcp__t3-code__delegate_task', { task: 'Review' }), { work: 'delegate' });
+});
+
+test('a complete named request in an unverified Antigravity turn is blocked before work', async t => {
+  const { c, start, call } = acp(t, 'Use hurry up for 4 hours.');
+  c.t3Found = { unknown: true };
+  const out = await start();
+  assert.match(out.injectSteps[0].ephemeralMessage, /Blocked until resolved/);
+  assert.equal((await call('view_file', {})).decision, 'deny');
+  assert.equal(c.t3Run('thread-a', 'run-1'), null);
+});
+
+test('a T3 extension keeps one message identity across a native session restart', async t => {
+  const dir = temp(t),
+    store = t3(dir),
+    c = controller(dir, store);
+  turn(store, { text: 'HURRY UP 5m' });
+  await prompt(c, 'session-a', 'p1', 'HURRY UP 5m');
+  const root = c.lookup('session-a').root,
+    text = '/hurry-up EXTEND 10m.';
+  await prompt(c, 'session-a', 'p1', text);
+  assert.equal(c.runtime.read(root).intent.limits.timeMs, 300000, 'unverified');
+  store.message({ id: 'more', thread: 'thread-a', run: 'run-1', text });
+  await prompt(c, 'session-a', 'p1', text);
+  store.providerThread({ id: 'second', thread: 'thread-a', native: 'new' });
+  store.restart({ run: 'run-1', providerThread: 'second', message: 'more' });
+  await prompt(c, 'new', 'restart', text);
+  assert.deepEqual(c.lookup('new').root, root);
+  const receipt = c.runtime.receipt(root);
+  assert.equal(receipt.state.intent.limits.timeMs, 900000);
+  assert.equal(receipt.revisions.length, 1);
+  assert.equal(receipt.revisions[0].turn, 't3:more');
+  assert.deepEqual(receipt.revisions[0].previous, { timeMs: 300000 });
 });

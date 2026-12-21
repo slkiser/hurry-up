@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { uninstall, status } from '../installer/lifecycle.mjs';
 import { hash } from '../src/value.mjs';
-import { installedFixture as fixture } from './codex-test-helpers.mjs';
+import { codexParticipant } from '../integrations/codex-lifecycle.mjs';
+import { hook } from '../integrations/hooks.mjs';
+import { timeLeft } from '../src/store.mjs';
+import { fixture as direct, installedFixture as fixture } from './codex-test-helpers.mjs';
 
 // Synthetic shapes from tagged Codex 0.147.0 hook_runtime.rs and protocol.rs.
 // These installed-entry tests are deterministic regressions, not native evidence.
@@ -458,4 +461,51 @@ test('Codex: a steer keeps the turn (never refused); a turn Codex starts on its 
   f.send({ session_id: 'family', turn_id: 'next', hook_event_name: 'UserPromptSubmit', prompt: 'Ordinary work' });
   assert.equal(f.c.active(continued), false, 'the next prompt ended the turn that got no Stop');
   assert.equal(status(f.options, f.deps).active, false);
+});
+
+test('Codex reads the first complete session metadata before large or malformed usage, and still blocks unknown cost', async t => {
+  const f = await direct(t, false),
+    path = join(f.dir, 'large.jsonl');
+  const input = { hook_event_name: 'UserPromptSubmit', turn_id: 'large-turn', session_id: 'family', transcript_path: path };
+  writeFileSync(path, JSON.stringify({ type: 'session_meta', payload: { session_id: 'family', id: 'native' } }) + '\ninvalid usage\n');
+  truncateSync(path, 33 * 1024 * 1024);
+  assert.equal(codexParticipant(input), 'native');
+  assert.throws(() => codexParticipant({ ...input, session_id: 'wrong' }), /session does not match/);
+  await hook(f.c, { ...input, prompt: 'HURRY UP $5' });
+  const b = f.c.lookup('native');
+  assert.ok(f.c.runtime.read(b.root).expected.length);
+  assert.equal((await f.c.boundary(b, { id: 'task', work: 'task' }, { steer: async () => true })).allow, false);
+});
+test('Codex waits briefly for a delayed rollout, then uses the verified participant', async t => {
+  const f = await direct(t, false),
+    path = join(f.dir, 'delayed.jsonl');
+  const input = {
+    hook_event_name: 'UserPromptSubmit',
+    turn_id: 'late',
+    session_id: 'family',
+    transcript_path: path,
+    prompt: 'HURRY UP 2m'
+  };
+  const timer = setTimeout(
+    () => writeFileSync(path, JSON.stringify({ type: 'session_meta', payload: { session_id: 'family', id: 'late-thread' } }) + '\n'),
+    30
+  );
+  t.after(() => clearTimeout(timer));
+  await hook(f.c, input);
+  assert.equal(f.c.require('late-thread').agent, 'late-thread');
+});
+test('Codex SessionEnd shortens its deadline before lookup and restores the caller budget', async t => {
+  const f = await direct(t),
+    c = f.c;
+  const lookup = c.lookup.bind(c),
+    before = timeLeft(7000);
+  let first;
+  t.mock.method(c, 'lookup', (...args) => {
+    first ??= timeLeft(7000);
+    return lookup(...args);
+  });
+  await hook(c, { hook_event_name: 'SessionEnd', session_id: 'family', reason: 'other' });
+  assert.ok(first <= 2400);
+  assert.equal(timeLeft(7000), before);
+  assert.equal(c.active(f.binding), false);
 });

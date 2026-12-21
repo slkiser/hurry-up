@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { install } from '../installer/lifecycle.mjs';
+import { isolateConfig, testClock } from './product-harness.mjs';
+import { t3Turn, t3Work, t3Delegating } from '../integrations/t3.mjs';
+import { worktreeKey } from '../integrations/ownership.mjs';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { contract } from '../integrations/registry.mjs';
@@ -1351,4 +1355,297 @@ test("T3 Code: a helper T3 records with another origin joins its parent's limit"
       .hookSpecificOutput?.permissionDecision,
     undefined
   );
+});
+
+test('T3 fresh human follow-up in a helper with more than 64 records inherits its original parent', async t => {
+  const dir = temp(t),
+    db = t3(dir),
+    c = controller(dir, db);
+  turn(db, { text: 'HURRY UP 7m' });
+  await prompt(c, 'session-a', 'p1', 'HURRY UP 7m');
+  db.subagent({ id: 'original', parent: 'thread-a', run: 'run-1', child: 'child' });
+  turn(db, {
+    thread: 'child',
+    native: 'old',
+    run: 'first',
+    text: 'Work',
+    createdBy: 'agent',
+    creationSource: 'mcp',
+    senderThreadId: 'thread-a'
+  });
+  db.finish('first');
+  for (let i = 2; i <= 67; i++) {
+    db.subagent({ id: 'task' + i, parent: 'thread-a', run: 'run-1', child: 'child', createdBy: 'user' });
+    turn(db, { thread: 'child', run: 'sub' + i, ordinal: i, text: 'reply', delegatedTaskId: 'task' + i });
+    db.finish('sub' + i);
+  }
+  db.providerThread({ id: 'fresh', thread: 'child', native: 'fresh' });
+  db.subagent({ id: 'human', parent: 'thread-a', run: 'run-1', child: 'child', createdBy: 'user' });
+  db.run({ id: 'response', thread: 'child', ordinal: 68, providerThread: 'fresh', message: 'human', delegatedTaskId: 'human' });
+  db.message({ id: 'human', run: 'response', thread: 'child', text: 'HURRY UP 1m' });
+  await prompt(c, 'fresh', 'q1', 'HURRY UP 1m');
+  assert.deepEqual(c.lookup('fresh').root, c.lookup('session-a').root);
+  assert.equal(c.lookup('fresh').parent, 'session-a');
+});
+for (const missing of ['named task', 'delegation row'])
+  test('T3 stops a child with missing ' + missing, async t => {
+    const dir = temp(t),
+      db = t3(dir),
+      c = controller(dir, db);
+    db.thread('thread-a', { lineage: { relationshipToParent: 'subagent', parentThreadId: 'parent' } });
+    turn(db, { text: 'HURRY UP 1m', delegatedTaskId: missing === 'named task' ? 'absent' : null });
+    assert.equal((await prompt(c, 'session-a', 'p', 'HURRY UP 1m')).decision, 'block');
+    assert.equal(c.lookup('session-a'), null);
+  });
+
+function installedParent(t, scope = 'global', text = 'HURRY UP 10m') {
+  const dir = temp(t),
+    db = t3(dir),
+    clock = testClock(),
+    cwd = join(dir, 'project'),
+    home = join(dir, 'claude');
+  isolateConfig(t, dir, true);
+  mkdirSync(cwd);
+  mkdirSync(join(cwd, '.git'));
+  writeFileSync(
+    join(db.stateDir, 'settings.json'),
+    JSON.stringify({
+      providerInstances: { claudeAgent: { driver: 'claudeAgent', environment: [{ name: 'CLAUDE_CONFIG_DIR', value: home }] } }
+    })
+  );
+  writeFileSync(join(db.stateDir, 'environment-id'), 'local');
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: home };
+  const registration = install(
+    {
+      host: 'claude',
+      scope,
+      ...(scope === 'global' ? { hostHome: home } : { project: cwd }),
+      activation: 'both',
+      mode: 'finish',
+      runtimeConfig: {}
+    },
+    {
+      env,
+      discovery: host => ({ host, version: contract(host).versions.at(-1), available: true, checked: true, contract: contract(host) })
+    }
+  );
+  const c = new Controller(join(dir, 'installations', registration.installationId, 'installation.json'), { now: clock.now });
+  c.t3Found = { pid: 123, stateDir: db.stateDir, args: 'claude' };
+  c.hostLookup = null;
+  const name = 'mcp__t3-code__delegate_task',
+    task = 'Review it';
+  turn(db, { text });
+  db.thread('thread-a', { worktreePath: null });
+  const b = c.receive('session-a', 'p1', text, {
+    cwd,
+    t3: { thread: 'thread-a', request: 'run-1', run: 'run-1', instance: 'claudeAgent' }
+  });
+  const note = args => t3Delegating(c, b, name, { task, ...args }, cwd);
+  const admit = args => t3Work(c, b, name, { task, ...args }, { cwd });
+  const common = join(cwd, '.git'),
+    worktree = join(dir, 'child');
+  const git = () => {
+    mkdirSync(join(common, 'objects'), { recursive: true });
+    writeFileSync(join(common, 'HEAD'), 'ref: refs/heads/main\n');
+    const gitdir = join(common, 'worktrees', 'child');
+    mkdirSync(gitdir, { recursive: true });
+    mkdirSync(worktree);
+    writeFileSync(join(worktree, '.git'), 'gitdir: ' + gitdir + '\n');
+    writeFileSync(join(gitdir, 'commondir'), '../..\n');
+  };
+  const record = () => {
+    db.thread('child', {
+      worktreePath: worktree,
+      lineage: { parentThreadId: 'thread-a', relationshipToParent: 'subagent' },
+      forkedFrom: { type: 'node', nodeId: 'launch' }
+    });
+    db.db.exec(
+      "INSERT INTO orchestration_v2_projection_nodes (node_id,thread_id,run_id,parent_node_id,root_node_id,kind,status,payload_json) VALUES ('launch','thread-a','run-1','root-run-1','root-run-1','subagent','running','{}')"
+    );
+    db.subagent({ id: 'launch', parent: 'thread-a', run: 'run-1', child: 'child' });
+    turn(db, {
+      thread: 'child',
+      native: 'child',
+      run: 'child-run',
+      text: task,
+      createdBy: 'agent',
+      creationSource: 'mcp',
+      senderThreadId: 'thread-a'
+    });
+  };
+  const match = (cwd, extra = {}) => t3Turn(c, { session_id: 'child', cwd, prompt: task, ...extra }, 'child', { wake: true });
+  return { c, b, dir, home, cwd, common, worktree, clock, db, task, admit, note, git, record, match };
+}
+test('a worktree helper needs a launch note only when the parent has a limit', async t => {
+  const f = installedParent(t, 'global', 'Review the parser.');
+  f.git();
+  assert.equal(f.note({ isolation: 'worktree' }), null);
+  assert.equal(f.c.t3Store.read(worktreeKey(f.common)), null);
+  f.record();
+  const match = await f.match(f.worktree);
+  assert.equal(match.kind, 'helper', match.block);
+  assert.equal(match.t3.checkout, undefined);
+  const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 'child', prompt_id: 'q1', cwd: f.worktree, prompt: f.task };
+  assert.deepEqual(await hook(f.c, prompt), {});
+  assert.deepEqual(f.c.lookup('child').root, f.b.root);
+
+  const limited = installedParent(t);
+  limited.git();
+  limited.record();
+  assert.ok((await limited.match(limited.worktree)).block);
+});
+test('a recovered worktree parent cannot admit a helper as unlimited', async t => {
+  const f = installedParent(t);
+  f.git();
+  assert.equal(f.note({ isolation: 'worktree' }), null);
+  f.record();
+  f.c.runtime.store.transaction(f.b.root, r => ({ value: { ...r, closed: true, recoveredTerminal: true } }));
+  assert.match((await f.match(f.worktree)).block, /This request was recovered/);
+});
+test('T3 global local worktree admission binds only the recorded checkout and consumes one launch', async t => {
+  const f = installedParent(t),
+    isolated = { isolation: 'worktree' };
+  assert.equal(f.admit(isolated).unjoinable, true);
+  f.git();
+  assert.equal(f.admit({ ...isolated, target: { environmentId: 'away' } }).unjoinable, true);
+  assert.deepEqual(f.admit(isolated), { work: 'delegate' });
+  assert.equal(f.note(isolated), null);
+  assert.match(f.note(isolated), /More than one/);
+  assert.ok((await f.match(f.worktree)).block);
+  f.record();
+  assert.ok((await f.match(f.cwd)).block);
+  const match = await f.match(f.cwd, { workspacePaths: [f.cwd, f.worktree] });
+  assert.equal(match.kind, 'helper', match.block);
+  assert.equal(match.t3.checkout.cwd, f.worktree);
+  const result = await hook(f.c, {
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'child',
+    prompt_id: 'q1',
+    cwd: f.worktree,
+    prompt: f.task
+  });
+  assert.match(result.hookSpecificOutput.additionalContext, /helper sharing/);
+  assert.deepEqual(f.c.lookup('child').root, f.b.root);
+  assert.deepEqual(f.c.t3Store.read(worktreeKey(f.common)), []);
+  assert.equal((await f.match(f.worktree)).kind, 'helper');
+  const send = () => t3Work(f.c, f.b, 'mcp__t3-code__t3_thread_send', { threadId: 'child', message: 'check again' }, { cwd: f.cwd });
+  assert.deepEqual(send(), { work: 'delegate' });
+  mkdirSync(join(f.worktree, '.claude'));
+  writeFileSync(join(f.worktree, '.claude', 'settings.local.json'), '{"disableAllHooks":true}');
+  assert.match(send().issue, /global/);
+  assert.match((await f.match(f.worktree)).block, /global/);
+});
+test('T3 worktree delegation needs global hooks and refuses checkout hook overrides', t => {
+  const p = installedParent(t, 'project');
+  p.git();
+  assert.match(p.admit({ isolation: 'worktree' }).issue, /global/);
+  const f = installedParent(t);
+  f.git();
+  mkdirSync(join(f.cwd, '.claude'));
+  writeFileSync(join(f.cwd, '.claude', 'settings.json'), '{"disableAllHooks":true}');
+  assert.match(f.admit({ isolation: 'worktree' }).issue, /global/);
+});
+test('T3 worktree startup stops on conflicting lineage, multiple notes or expired allowance', async t => {
+  const f = installedParent(t);
+  f.git();
+  assert.equal(f.note({ isolation: 'worktree' }), null);
+  f.record();
+  const key = worktreeKey(f.common),
+    store = f.c.t3Store;
+  store.transaction(key, notes => ({ value: [...notes, { ...notes[0], id: 'another' }] }));
+  assert.match((await f.match(f.worktree)).block, /More than one/);
+  store.transaction(key, notes => ({ value: notes.slice(0, 1) }));
+  const fork = node =>
+    f.db.db
+      .prepare(
+        "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.forkedFrom.nodeId',?) WHERE thread_id='child'"
+      )
+      .run(node);
+  fork('other');
+  assert.ok((await f.match(f.worktree)).block);
+  fork('launch');
+  f.clock.advance(610000);
+  assert.ok((await f.match(f.worktree)).block);
+});
+test('T3 unknown server uses a local pointer and requires the full task and correct sender', async t => {
+  const f = installedParent(t);
+  assert.equal(f.note({}), null);
+  const server = f.c.t3Found;
+  f.c.t3Found = { unknown: true };
+  const wrap = (sender, body = f.task) => ({
+    prompt: '[T3 Code: the agent in T3 thread "' + sender + '" sent this message, not the user.]\n\n' + body
+  });
+  assert.ok((await f.match(f.cwd, wrap('wrong'))).block);
+  assert.ok((await f.match(f.cwd, wrap('thread-a', 'prefix\n\nUser message:\n' + f.task))).block);
+  assert.equal((await f.match(f.cwd, wrap('thread-a'))).kind, 'helper');
+  f.c.t3Found = server;
+  turn(f.db, {
+    thread: 'child',
+    native: 'child',
+    run: 'child-run',
+    text: f.task,
+    createdBy: 'agent',
+    creationSource: 'mcp',
+    senderThreadId: 'wrong'
+  });
+  assert.ok((await f.match(f.cwd)).block);
+});
+
+test('T3 unknown server re-verifies the target of a pending cross-profile start', async t => {
+  const f = installedParent(t),
+    home = join(f.dir, 'other');
+  const other = install(
+    { host: 'claude', hostHome: home, scope: 'global', activation: 'both', mode: 'finish', runtimeConfig: {} },
+    {
+      env: { ...process.env, CLAUDE_CONFIG_DIR: home },
+      discovery: host => ({ host, version: contract(host).versions.at(-1), available: true, checked: true, contract: contract(host) })
+    }
+  );
+  const target = new Controller(join(f.dir, 'installations', other.installationId, 'installation.json'), { now: f.clock.now });
+  target.t3Found = { unknown: true };
+  const settings = join(f.db.stateDir, 'settings.json');
+  const provider = value => ({ driver: 'claudeAgent', environment: [{ name: 'CLAUDE_CONFIG_DIR', value }] });
+  writeFileSync(settings, JSON.stringify({ providerInstances: { claudeAgent: provider(f.home), other: provider(home) } }));
+  assert.equal(f.note({ target: { providerInstanceId: 'other' } }), null);
+  const match = () => t3Turn(target, { session_id: 'child', cwd: f.cwd, prompt: f.task }, 'child', { wake: true });
+  const found = await match();
+  assert.equal(found.kind, 'helper', found.block);
+  assert.deepEqual(found.parent.root, f.b.root);
+  writeFileSync(settings, '{}');
+  assert.equal((await match()).block, 'Check provider profiles in T3 Code settings before delegating.');
+});
+
+test('T3 missing worktree path and competing sibling cannot claim one launch', async t => {
+  const f = installedParent(t);
+  f.git();
+  assert.equal(f.note({ isolation: 'worktree' }), null);
+  f.record();
+  const path = f.db.db.prepare(
+    "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.worktreePath',?) WHERE thread_id='child'"
+  );
+  path.run(null);
+  assert.ok((await f.match(f.worktree)).block);
+  path.run(f.worktree);
+  const child = await f.match(f.worktree);
+  assert.equal(child.kind, 'helper', child.block);
+  f.db.thread('sibling', {
+    worktreePath: f.worktree,
+    lineage: { parentThreadId: 'thread-a', relationshipToParent: 'subagent' },
+    forkedFrom: { type: 'node', nodeId: 'second' }
+  });
+  f.db.db.exec(
+    "INSERT INTO orchestration_v2_projection_nodes (node_id,thread_id,run_id,parent_node_id,root_node_id,kind,status,payload_json) VALUES ('second','thread-a','run-1','root-run-1','root-run-1','subagent','running','{}')"
+  );
+  f.db.subagent({ id: 'second', parent: 'thread-a', run: 'run-1', child: 'sibling' });
+  turn(f.db, {
+    thread: 'sibling',
+    native: 'sibling',
+    run: 'second-run',
+    text: f.task,
+    createdBy: 'agent',
+    creationSource: 'mcp',
+    senderThreadId: 'thread-a'
+  });
+  const duplicate = await t3Turn(f.c, { session_id: 'sibling', cwd: f.worktree, prompt: f.task }, 'sibling', { wake: true });
+  assert.ok(duplicate.block);
 });

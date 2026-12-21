@@ -1,5 +1,5 @@
 import { check, id, whole, plain, nano, hash, money, duration, safeError, sameBoot } from './value.mjs';
-import { validateIntent, MODES, modeOf, modeName } from './intent.mjs';
+import { dollars, validateIntent, MODES, modeOf, modeName } from './intent.mjs';
 import { observe, total, quotaStart, quotaUpdate, validatePrice } from './pricing.mjs';
 import { USER_DEFAULTS, validateLoopGuard } from './config.mjs';
 
@@ -27,9 +27,23 @@ export const UNCHECKED_HOST = 'Unchecked CLI version:';
 export const UNSUPPORTED_SETUP = 'Unsupported setup:';
 export const PRICE_UNAVAILABLE =
   'Estimated-cost control is unavailable: usable model pricing or attributable usage is missing. Stop before additional work.';
+const PRICE_REMEDIES = {
+  catalog: 'Pricing download failed. Check access to models.dev or use a time limit.',
+  missing: 'Model price missing. Check --price-as for a gateway or --pricing-map for a model alias, or use a time limit.',
+  invalid: 'Model price unusable. Check --pricing-map or use a time limit.',
+  zero: 'Model listed at $0. Verify the model with --pricing-map or use a time limit.'
+};
+export const pricingRemedy = reason => PRICE_REMEDIES[reason] ?? 'Model price unavailable. Check pricing or use a time limit.';
+const issueText = (s, problem) => (problem === PRICE_UNAVAILABLE ? pricingRemedy(s.pricingFailure) : problem);
+const LOOP_STOP = 'Loop guard: stop repeating the failing step and report the blocker.';
+const LOOP_PIVOT = 'Loop guard: change approach or report the blocker.';
+const UNSETTLED = 'Some covered cost is unknown or unsettled. Do not start more billable work. Wait for usage or choose a time limit.';
+const SETTLING = 'A covered request is still settling. Wait for usage before starting another request.';
 // A host that reports no per-request usage (Grok Build) cannot enforce an estimated-cost limit at all; a time limit still works.
 export const COST_UNSUPPORTED =
   'This CLI reports no per-request usage, so an estimated-cost limit cannot be enforced here. Tell the user; a time limit works.';
+export const PRIOR_SPEND_UNVERIFIED =
+  'Hurry Up cannot verify prior spend from another installation. Use a time limit or start a new request.';
 const FREE_TARGET = 'Estimated API spend cannot advance on this free model. Use a time target instead.';
 function checkTarget(s, price) {
   if (
@@ -266,6 +280,40 @@ export function tick(s, c) {
   whole(s.elapsed, 'elapsed time');
   s.clock = { ...c };
 }
+// A human control changes only the totals. Keep the shared ledger, in-flight
+// work, participant ownership and loop guard, including a non-budget stop.
+export function reviseLimits(s, intent, clock) {
+  tick(s, clock);
+  s.intent = validateIntent(intent);
+  if (intent.limits.cost === undefined) {
+    s.issues = s.issues.filter(
+      issue =>
+        ![
+          PRICE_UNAVAILABLE,
+          COST_UNSUPPORTED,
+          COST_UNSUPPORTED + ' Use a time target instead.',
+          PRIOR_SPEND_UNVERIFIED,
+          FREE_TARGET
+        ].includes(issue)
+    );
+  } else {
+    if (!s.price && !s.issues.includes(PRICE_UNAVAILABLE)) s.issues.push(PRICE_UNAVAILABLE);
+    checkTarget(s, s.price);
+  }
+  s.triggered = Boolean(s.loopStopped) || reached(intent.rule, values(s));
+  const root = s.people[s.root.agent];
+  if (!root.active) {
+    root.active = true;
+    root.epoch = (root.epoch ?? 0) + 1;
+  }
+  for (const person of Object.values(s.people)) {
+    person.stages = {};
+    if (!s.triggered) {
+      person.reports = person.refused = 0;
+      if (person.active) person.stop = null;
+    }
+  }
+}
 export function values(s, cost = total(s.ledger, s.expected)) {
   const v = {},
     l = s.intent.limits;
@@ -290,8 +338,8 @@ export function values(s, cost = total(s.ledger, s.expected)) {
       approximate: cost.approximate === true,
       label:
         !s.price || !s.capabilities.usage
-          ? `estimated API cost unknown against the ${money(l.cost)} limit`
-          : `${cost.approximate ? 'approximately ' : ''}${money(cost.amount, { up: cost.approximate })} of the estimated ${money(l.cost)} cost limit${cost.approximate ? ' (includes approximate estimates, not a bill)' : ''}${!cost.known ? (Object.keys(s.inflight).length ? ' (current request still settling)' : ' (additional cost unknown)') : cost.provisional ? ' (still settling)' : ''}`
+          ? `estimated API cost unknown against the ${dollars(l.cost)} limit`
+          : `${cost.approximate ? 'approximately ' : ''}${spendText(cost.amount, cost.approximate)} of the estimated ${dollars(l.cost)} cost limit${cost.approximate ? ' (includes approximate estimates, not a bill)' : ''}${!cost.known ? (Object.keys(s.inflight).length ? ' (current request still settling)' : ' (additional cost unknown)') : cost.provisional ? ' (still settling)' : ''}`
     };
   }
   if (l.quota) {
@@ -340,23 +388,27 @@ export function reminder(s, who, v, problems = []) {
   let action = asking.length
     ? `Waiting for the user. Do not start task work or delegation. Ask exactly: "${asking[0]}"${other.length ? ` ${other.join(' ')}` : ''}`
     : problems.length
-      ? `${problems.join(' ')} Stop additional work and return the available result.`
-      : s.triggered
-        ? s.intent.mode === 'finish'
-          ? 'Stop expanding scope. Finish your current useful work and return your best available result now.'
-          : s.intent.mode === 'stop-now'
-            ? 'Stop now. Start no task work: close your helpers and reply with a short report of what you did and what remains.'
-            : 'Stop now. Do only the minimum needed to close and return immediately.'
-        : inWrapUpReserve(s, v)
-          ? 'Wrap-up reserve: start no new edits. Run a quick verification check. Prepare a handover covering what finished, what remains and how to resume.'
-          : 'The limit is close. Narrow the work, verify the useful result, and prepare to finish.';
+      ? `${problems.map(p => issueText(s, p)).join(' ')} Stop additional work and return the available result.`
+      : s.loopStopped
+        ? LOOP_STOP
+        : s.triggered
+          ? s.intent.mode === 'finish'
+            ? 'Stop expanding scope. Finish your current useful work and return your best available result now.'
+            : s.intent.mode === 'stop-now'
+              ? 'Stop now. Start no task work: close your helpers and reply with a short report of what you did and what remains.'
+              : 'Stop now. Do only the minimum needed to close and return immediately.'
+          : inWrapUpReserve(s, v)
+            ? 'Wrap-up reserve: start no new edits. Run a quick verification check. Prepare a handover covering what finished, what remains and how to resume.'
+            : 'The limit is close. Narrow the work, verify the useful result, and prepare to finish.';
   if (s.triggered && s.intent.mode === 'immediate')
     action += ' Targeted cancellation is requested; stopping is not confirmed until the harness reports it.';
   const base = action;
   if (who.role === 'orchestrator')
     action += ' Stop new delegation, collect results, and close remaining children. Children receive their own reminders.';
   if (who.role === 'child') action += ' Return your result to the orchestrator.';
-  const render = a => s.config.wording.replaceAll('{limits}', limits || 'No limit is set yet').replaceAll('{action}', a);
+  const wording =
+    s.config.wording === DEFAULTS.wording && (problems.length || s.loopStopped) ? 'HURRYUP: {action} {limits}.' : s.config.wording;
+  const render = a => wording.replaceAll('{limits}', limits || 'No limit is set yet').replaceAll('{action}', a);
   const max = s.capabilities?.reminderChars,
     full = render(action);
   if (!max || full.length <= max) return full;
@@ -410,14 +462,21 @@ const settledUsage = s =>
     s.ledger,
     s.expected.filter(a => !Object.hasOwn(s.inflight, a))
   );
-function dynamicProblems(s, cost = total(s.ledger, s.expected)) {
+// Only an in-flight step can still run tools while its usage settles. Earlier
+// gaps block additional billable work. Policy and status share this distinction.
+function coverage(s, cost = total(s.ledger, s.expected), event = undefined) {
+  let settling = null;
   const problems = [...s.issues];
   if (s.intent.limits.cost !== undefined && (!cost.known || cost.provisional)) {
     const settled = settledUsage(s);
-    if (!settled.known || settled.provisional) problems.push('Some covered cost is unknown or unsettled. Do not start more billable work.');
+    if (!settled.known || settled.provisional) problems.push(UNSETTLED);
+    else {
+      settling = values(s, settled);
+      if (event?.work === 'model' && Object.values(s.inflight).includes(event.agent)) problems.push(SETTLING);
+    }
   }
   if (s.intent.limits.quota && !s.quota?.known) problems.push('The requested quota observation is unavailable or inconsistent.');
-  return problems;
+  return { problems, settling };
 }
 function stopCap(s, v) {
   const { maxStopBounces, scaleStopBounces } = s.config;
@@ -425,7 +484,7 @@ function stopCap(s, v) {
   return Math.min(60, Math.max(DEFAULTS.maxStopBounces, Math.ceil((v.time?.limit ?? 0) / 600000) * 2));
 }
 const emptyAfterStop = who => (who.workedSinceBounce ? 0 : (who.emptyBounces ?? 0) + 1);
-function checkStop(s, who, v, problems = dynamicProblems(s)) {
+function checkStop(s, who, v, problems = coverage(s).problems) {
   if (
     !who.active ||
     s.intent.persistent !== true ||
@@ -444,9 +503,10 @@ function checkStop(s, who, v, problems = dynamicProblems(s)) {
 export function canStop(s, agent = s.root.agent) {
   const cost = total(s.ledger, s.expected),
     who = participant(s, agent);
-  return !checkStop(s, { ...who, emptyBounces: emptyAfterStop(who) }, values(s, cost), dynamicProblems(s, cost));
+  return !checkStop(s, { ...who, emptyBounces: emptyAfterStop(who) }, values(s, cost), coverage(s, cost).problems);
 }
-const exactDuration = ms => (ms > 0 && ms < 1000 ? `${ms}ms` : duration(ms));
+export const exactDuration = ms => (ms > 0 && ms < 1000 ? `${ms}ms` : ms < 60000 && ms % 1000 ? `${ms / 1000}s` : duration(ms));
+export const spendText = (amount, approximate = false) => (nano(amount) < 10000000n ? dollars(amount) : money(amount, { up: approximate }));
 
 function recordOutcome(s, who, event) {
   const { tool, errorSignature, progressed } = event;
@@ -485,7 +545,8 @@ export function reduce(original, event) {
       'model',
       'resume',
       'stop-attempt',
-      'tool-outcome'
+      'tool-outcome',
+      'pricing-failure'
     ].includes(event.type),
     'event',
     'The host sent an unrecognized Hurry Up event.'
@@ -563,6 +624,10 @@ export function reduce(original, event) {
       s.people[event.child] = { role: 'child', parent: event.agent, active: true, stages: {}, stop: null, epoch: 0 };
       if (who.role === 'root') who.role = 'orchestrator';
     } else check(s.people[event.child].parent === event.agent, 'parentage', 'The child already belongs to a different parent.');
+  }
+  if (event.type === 'pricing-failure') {
+    check(Object.hasOwn(PRICE_REMEDIES, event.reason), 'pricing', 'Unknown price failure.');
+    if (!s.price && event.agent === s.root.agent) s.pricingFailure = event.reason;
   }
   if (event.type === 'model') {
     check(event.price && s.capabilities.usage, 'model', 'The newly selected model cannot be priced reliably.');
@@ -661,22 +726,8 @@ export function reduce(original, event) {
   }
   const cost = total(s.ledger, s.expected),
     v = values(s, cost),
-    problems = [...s.issues];
+    { problems, settling } = coverage(s, cost, event);
   s.triggered ||= reached(s.intent.rule, v);
-  // A request still in flight is settling, not unknown. It blocks only its own participant's next model request. Tool work
-  // it produced (OpenCode runs a step's tools before that step reports usage), other participants' work (a child working
-  // while its parent's delegating step settles) and delegation judged on the settled subtotal may proceed.
-  let settling = null;
-  if (s.intent.limits.cost !== undefined && (!cost.known || cost.provisional)) {
-    const settled = settledUsage(s);
-    if (!settled.known || settled.provisional) problems.push('Some covered cost is unknown or unsettled. Do not start more billable work.');
-    else {
-      settling = values(s, settled);
-      if (event.work === 'model' && Object.values(s.inflight).includes(event.agent))
-        problems.push('A covered request is still settling. Wait for usage before starting another request.');
-    }
-  }
-  if (s.intent.limits.quota && !s.quota?.known) problems.push('The requested quota observation is unavailable or inconsistent.');
   if (event.work === 'delegate' && (!s.capabilities.children || s.intent.delegation === 'avoid')) problems.push(NO_DELEGATION);
   let allow = true;
   const messages = [],
@@ -694,7 +745,7 @@ export function reduce(original, event) {
         left.push(
           v.cost.unknown
             ? 'estimated spend settling'
-            : money(String(nano(v.cost.limit) - costReserve(s, v.cost.limit) - nano(v.cost.used))) + ' estimated API spend'
+            : dollars(String(nano(v.cost.limit) - costReserve(s, v.cost.limit) - nano(v.cost.used))) + ' estimated API spend'
         );
       const prefix = `HURRYUP: ${left.join(' or ')} until ${reserve(s) ? 'wrap-up' : 'the limit'} (check ${who.stopBounces}/${stopCap(s, v)}). `;
       const guidance =
@@ -706,7 +757,10 @@ export function reduce(original, event) {
   }
   if (event.type === 'tool-outcome' && who.active && recordOutcome(s, who, event)) {
     const strict = s.intent.mode !== 'finish';
-    if (strict) s.triggered = true;
+    if (strict) {
+      s.triggered = true;
+      s.loopStopped = true;
+    }
     const text = `HURRYUP: Stop repeating the failing step. ${strict ? 'Stop work and report the blocker to the user.' : 'Pivot to another approach or report the blocker to the user.'}`;
     messages.push({ agent: event.agent, type: 'loop-break', text: fitSentences(text, s.capabilities.reminderChars) });
   }
@@ -847,6 +901,27 @@ export function reduce(original, event) {
   };
 }
 const remainingCost = cost => String(cost.exceeded ? 0n : nano(cost.limit) - nano(cost.used));
+// Display only. An open step can still run tools; a gap in settled usage blocks
+// additional billable work. A loop stop is not evidence of an exhausted limit.
+export function stateStatus(s, v = values(s)) {
+  const people = Object.values(s.people).filter(p => p.active);
+  if (s.intent.questions.length) return { status: 'waiting', reason: 'Waiting for your answer. ' + s.intent.questions[0] };
+  if (!people.length) return { status: 'finished' };
+  const { problems, settling } = coverage(s);
+  const problem = problems[0];
+  if (problem) return { status: 'blocked', reason: issueText(s, problem) };
+  if (s.loopStopped) return { status: 'blocked', reason: LOOP_STOP };
+  if (s.triggered || reached(s.intent.rule, v))
+    return {
+      status: 'triggered',
+      reason: s.intent.mode === 'finish' ? 'Limit reached. Finish the current work and report.' : 'Limit reached. Stop now and report.'
+    };
+  if (inWrapUpReserve(s, v)) return { status: 'wrap-up', reason: 'Wrap-up reserve. Verify and report.' };
+  if (s.config.loopGuard?.enabled && people.some(p => p.loopStreak >= s.config.loopGuard.sameErrorLimit))
+    return { status: 'active', reason: LOOP_PIVOT };
+  if (settling) return { status: 'settling', reason: SETTLING };
+  return { status: 'active' };
+}
 // Monetary fields use the ledger's integer nanodollar strings. A missing limit or unknown usage is null.
 export function clockSnapshot(s) {
   validate(s);
@@ -870,14 +945,15 @@ export function clockSnapshot(s) {
     triggered,
     activeParticipants: active.length,
     loopStreak: Math.max(0, ...active.map(p => p.loopStreak ?? 0)),
-    status: !active.length ? 'finished' : s.issues.length ? 'blocked' : triggered ? 'triggered' : inWrapUp ? 'wrap-up' : 'active'
+    status: stateStatus(s, v).status
   };
 }
 export function formatClock(s) {
   const v = values(s),
-    c = clockSnapshot(s);
+    c = clockSnapshot(s),
+    { reason } = stateStatus(s, v);
   const lines = [
-    `HURRYUP: ${c.status} · ${modeName(c.mode)}${c.persistent ? ' · persistent' : ''} · ${c.activeParticipants} active${c.loopStreak ? ' · error streak ' + c.loopStreak : ''}`,
+    `HURRYUP: ${reason ? reason + ' ' : ''}${c.status} · ${modeName(c.mode)}${c.persistent ? ' · persistent' : ''} · ${c.activeParticipants} active${c.loopStreak ? ' · error streak ' + c.loopStreak : ''}`,
     `${exactDuration(c.elapsedMs)} elapsed` +
       (c.timeLimitMs === null
         ? ''
@@ -888,10 +964,10 @@ export function formatClock(s) {
     // is open, without treating missing reports from earlier steps as zero or editing the ledger.
     const pending = c.costUsed === null && s.price && s.capabilities.usage && Object.keys(s.inflight).length && settledUsage(s).known;
     const used = pending ? v.cost.used : c.costUsed;
-    const amount = used === null ? 'unknown' : (v.cost.approximate ? 'approximately ' : '') + money(used, { up: v.cost.approximate });
-    const left = pending ? 'at most ' + money(remainingCost(v.cost)) : c.costLeft === null ? 'unknown' : money(c.costLeft);
+    const amount = used === null ? 'unknown' : (v.cost.approximate ? 'approximately ' : '') + spendText(used, v.cost.approximate);
+    const left = pending ? 'at most ' + dollars(remainingCost(v.cost)) : c.costLeft === null ? 'unknown' : dollars(c.costLeft);
     lines.push(
-      `Estimated cost: ${amount} of ${money(c.costLimit)} · ${left} left · ${money(c.wrapUpReserveCost)} reserve${pending ? ' · current request still settling' : ''}`
+      `Estimated cost: ${amount} of ${dollars(c.costLimit)} · ${left} left · ${dollars(c.wrapUpReserveCost)} reserve${pending ? ' · current request still settling' : ''}`
     );
   }
   return lines.join('\n');
@@ -910,10 +986,10 @@ export function report(s, result = 'best available result') {
   if (l.cost !== undefined) {
     lines.push(
       !s.price || !s.capabilities.usage
-        ? `Estimated API cost: unknown of ${money(l.cost)}`
-        : `Estimated API cost: ${cost.approximate ? 'approximately ' : ''}${money(cost.amount, { up: cost.approximate })} of ${money(l.cost)}${cost.approximate ? ` (approximate estimates ${money(cost.approximateAmount, { up: true })}; not a bill)` : ''}${!cost.known ? ' (additional cost unknown)' : cost.provisional || active ? ' (still settling)' : ''}`
+        ? `Estimated API cost: unknown of ${dollars(l.cost)}`
+        : `Estimated API cost: ${cost.approximate ? 'approximately ' : ''}${spendText(cost.amount, cost.approximate)} of ${dollars(l.cost)}${cost.approximate ? ` (approximate estimates ${money(cost.approximateAmount, { up: true })}; not a bill)` : ''}${!cost.known ? ' (additional cost unknown)' : cost.provisional || active ? ' (still settling)' : ''}`
     );
-    if (nano(cost.amount) > nano(l.cost)) lines.push(`Over budget: ${money(String(nano(cost.amount) - nano(l.cost)))}`);
+    if (nano(cost.amount) > nano(l.cost)) lines.push(`Over budget: ${dollars(String(nano(cost.amount) - nano(l.cost)))}`);
   }
   if (l.quota) {
     const q = s.quota;

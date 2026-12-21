@@ -39,13 +39,15 @@ export function productBuildHash(source) {
   for (const name of ['src', 'integrations', 'installer', 'bin', 'skills', 'bench', 'package.json']) walk(join(source, name), name);
   return hash(entries);
 }
-/** @param {{host: string, scope: string, activation: string, mcp?: boolean, runtimeConfig?: object}} options */
+/** @param {{host: string, scope: string, activation: string, mcp?: boolean, runtimeConfig?: object, priceAs?: string, pricingMap?: object}} options */
 export function productConfigHash(options) {
   return hash({
     host: options.host,
     scope: options.scope,
     activation: options.activation,
     ...(options.mcp ? { mcp: true } : {}),
+    priceAs: options.priceAs,
+    pricingMap: options.pricingMap,
     runtime: config(options.runtimeConfig)
   });
 }

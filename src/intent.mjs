@@ -1,7 +1,8 @@
 import { check, whole, number as amount, nano, plain, duration, usd } from './value.mjs';
 
 // Prior receipts replay their pinned readings, never the new shortcut parser.
-export const GRAMMAR_VERSION = 'hurry-up-reading/8';
+const SHORTCUT_GRAMMAR = 'hurry-up-reading/8';
+export const GRAMMAR_VERSION = 'hurry-up-reading/9';
 export const GRAMMARS = Object.freeze([
   'hurry-up-reading/1',
   'hurry-up-reading/2',
@@ -10,6 +11,7 @@ export const GRAMMARS = Object.freeze([
   'hurry-up-reading/5',
   'hurry-up-reading/6',
   'hurry-up-reading/7',
+  SHORTCUT_GRAMMAR,
   GRAMMAR_VERSION
 ]);
 // Stored identifiers (receipts, installations, contracts, observations) keep the original values; people see the new names.
@@ -60,14 +62,16 @@ export const modeName = mode => MODE_NAMES[modeOf(mode)] ?? mode;
 const limitName = k => (k === 'timeMs' ? 'time' : k),
   limitNames = limits => Object.keys(limits).map(limitName);
 // Exact limit wording for announcements: never rounded, so a tiny dollar limit is shown as written.
-const dollars = n => {
+export const dollars = n => {
   const b = BigInt(n);
   return `$${b / 1000000000n}.${(b % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '').padEnd(2, '0')}`;
 };
 export const describeLimit = (dimension, value) =>
   dimension === 'time'
     ? value % 1000
-      ? `${value}ms`
+      ? value < 1000
+        ? `${value}ms`
+        : `${value / 1000}s`
       : duration(value)
     : dimension === 'cost'
       ? `${dollars(value)} estimated API cost`
@@ -76,12 +80,34 @@ export const describeLimit = (dimension, value) =>
         : `${value.value} ${value.unit}${value.value === 1 ? '' : 's'} of provider quota`;
 
 const shortcut = /^(?:hurry(?:[ \t]+|-)?up|persist|(?:\/(?:skill:)?|\$)(?:hurry-up|persist))(?=[ \t]|$)/i;
+const phrase = /^(?:please[ \t]+)?use[ \t]+(hurry(?:[ \t]+|-)up|persist)(?:[ \t]+for)?(?=[ \t])/i;
 export const firstLine = prompt => /^[^\r\n\u2028\u2029]*/.exec(prompt)[0];
-export const invocation = prompt => shortcut.test(firstLine(prompt).trim());
+export const invocation = prompt => {
+  const line = firstLine(prompt).trim();
+  return shortcut.test(line) || (phrase.test(line) && read(line).status !== 'inactive');
+};
 export const withdrawal = prompt =>
   typeof prompt === 'string' && /^(?:(?:hurry[ -]?up|persist) off|no limit|cancel hurry up)$/i.test(prompt.trim());
 
+// Recognize the verb even on an invalid edit. A malformed edit must stay on
+// the current request, never start an unrestricted one.
+export function revisionCommand(prompt) {
+  if (typeof prompt !== 'string') return null;
+  const line = firstLine(prompt).trim(),
+    name = shortcut.exec(line)?.[0];
+  if (!name) return null;
+  const match = /^[ \t]+(set|extend)\b/i.exec(line.slice(name.length));
+  return match ? { action: match[1].toUpperCase(), prefix: name + match[0] } : null;
+}
+
 const units = { d: 86400000, h: 3600000, m: 60000, s: 1000, ms: 1 };
+const wordTime = /^(\d+(?:\.\d+)?)[ \t]+(milliseconds?|seconds?|minutes?|hours?|days?)$/i;
+function durationToken(text) {
+  const match = wordTime.exec(text);
+  if (!match) return timeMs(text);
+  const unit = match[2].toLowerCase();
+  return timeMs(match[1] + (unit.startsWith('milli') ? 'ms' : unit[0]));
+}
 function timeMs(token) {
   // Exact decimal arithmetic. Reject fractions of a millisecond, repeated units and overflow.
   let total = 0n,
@@ -107,9 +133,16 @@ function spend(token) {
 const modes = { stop: 'stop-now', 'stop-and-report': 'stop-now', nudge: 'finish', kill: 'immediate' };
 const modeToken = token => (Object.hasOwn(modes, token) ? modes[token] : null);
 
-export function read(prompt, { mode = 'stop-now', defaultCap = null } = {}) {
+export function read(prompt, options = {}) {
+  return parse(prompt, options);
+}
+function parse(prompt, { mode = 'stop-now', defaultCap = null, grammar = GRAMMAR_VERSION }, edit = null) {
   mode = modeOf(mode);
-  check(typeof prompt === 'string' && mode, 'intent', 'The request cannot be read.');
+  check(
+    typeof prompt === 'string' && mode && [GRAMMAR_VERSION, SHORTCUT_GRAMMAR].includes(grammar),
+    'intent',
+    'The request cannot be read.'
+  );
   const base = {
     status: 'inactive',
     limits: {},
@@ -122,25 +155,37 @@ export function read(prompt, { mode = 'stop-now', defaultCap = null } = {}) {
     evidence: [],
     candidates: [],
     questions: [],
-    grammar: GRAMMAR_VERSION
+    grammar
   };
   const line = firstLine(prompt),
     trimmed = line.trim(),
-    command = shortcut.exec(trimmed)?.[0];
-  const rest = command ? trimmed.slice(command.length) : '';
-  const tokens = [...rest.matchAll(/[^ \t]+/g)];
+    current = grammar === GRAMMAR_VERSION,
+    named = current && !edit && phrase.exec(trimmed),
+    command = edit?.prefix ?? named?.[0] ?? shortcut.exec(trimmed)?.[0],
+    persistent = (named?.[1] ?? command)?.toLowerCase().endsWith('persist');
+  let rest = command ? trimmed.slice(command.length) : '';
+  if (current) rest = rest.replace(edit ? /\.$/ : /[.!]$/, '');
+  const words = Boolean(named || edit);
+  const tokens = [
+    ...rest.matchAll(words ? /\d+(?:\.\d+)?[ \t]+(?:milliseconds?|seconds?|minutes?|hours?|days?)(?=[ \t]|$)|[^ \t]+/gi : /[^ \t]+/g)
+  ];
   const fallback = () => {
-    if (!defaultCap || (!defaultCap.alwaysOn && !(command && !tokens.length))) return base;
+    if (!defaultCap || (!defaultCap.alwaysOn && !(command && !words && !tokens.length))) return base;
     const limits = limitsFromCap(defaultCap);
     return active(
       { ...base, defaultCap: structuredClone(defaultCap), mode: modeOf(defaultCap.mode) ?? mode },
       limits,
       [],
-      command?.toLowerCase().endsWith('persist') || defaultCap.persistent === true
+      (!named && persistent) || defaultCap.persistent === true
     );
   };
   // An invocation followed by prose is for the skill. Never salvage a number from the task.
-  if (!tokens.length || tokens.some(([t]) => !modeToken(t.toLowerCase()) && !/^(?:\d[\d.dhms]*[dhmsc]|\$[\d.]+)$/i.test(t)))
+  if (words && tokens.length === 3 && /^and$/i.test(tokens[1][0])) tokens.splice(1, 1);
+  if (
+    !tokens.length ||
+    (edit && !/^[ \t]/.test(rest)) ||
+    tokens.some(([t]) => !(words ? wordTime.test(t) : modeToken(t.toLowerCase())) && !/^(?:\d[\d.dhms]*[dhmsc]|\$[\d.]+)$/i.test(t))
+  )
     return fallback();
   const limits = {},
     evidence = [];
@@ -149,7 +194,7 @@ export function read(prompt, { mode = 'stop-now', defaultCap = null } = {}) {
   for (const { 0: text, index } of tokens) {
     const m = modeToken(text.toLowerCase()),
       cost = spend(text),
-      time = timeMs(text);
+      time = words ? durationToken(text) : timeMs(text);
     if (m) {
       if (override) invalid.add('mode');
       override = m;
@@ -182,7 +227,7 @@ export function read(prompt, { mode = 'stop-now', defaultCap = null } = {}) {
     };
   }
   if (!evidence.length) return fallback();
-  return active({ ...base, mode: override ?? mode }, limits, evidence, command.toLowerCase().endsWith('persist'));
+  return active({ ...base, mode: override ?? mode }, limits, evidence, persistent);
 }
 function active(base, limits, evidence, persistent) {
   const names = limitNames(limits);
@@ -195,6 +240,40 @@ function active(base, limits, evidence, persistent) {
     evidence,
     strictness: Object.fromEntries(names.map(n => [n, 'nominal']))
   };
+}
+
+// A relay needs an explicit shortcut even where ordinary user prompts have
+// a default. Keep any tighter amounts and fill in missing mandatory limits.
+export function relayReading(prompt, { config, defaultCap }) {
+  const r = read(prompt, { mode: config.mode });
+  if (r.status !== 'active' || !defaultCap?.alwaysOn) return r;
+  const limits = { ...r.limits };
+  for (const [key, cap] of Object.entries(limitsFromCap(defaultCap)))
+    if (limits[key] === undefined || BigInt(limits[key]) > BigInt(cap)) limits[key] = cap;
+  return active({ ...r, relayCap: structuredClone(defaultCap) }, limits, r.evidence, r.persistent);
+}
+
+// The visible evidence for EXTEND is the delta, never a fabricated token for
+// the total. Keep the prior limits so the sum can be checked on every read.
+export function revisionReading(prompt, intent) {
+  const edit = revisionCommand(prompt);
+  if (!edit) return null;
+  const r = parse(prompt, { mode: intent.mode }, edit);
+  if (r.status !== 'active') return null;
+  r.persistent = intent.persistent === true;
+  if (edit.action === 'SET') return r;
+  const limits = { ...intent.limits };
+  for (const [key, delta] of Object.entries(r.limits)) {
+    if (!Object.hasOwn(limits, key)) return null;
+    if (key === 'timeMs') {
+      limits.timeMs += delta;
+      if (!Number.isSafeInteger(limits.timeMs)) return null;
+    } else {
+      limits.cost = String(nano(limits.cost) + nano(delta));
+      if (limits.cost.length > 27) return null;
+    }
+  }
+  return active({ ...r, extendedFrom: { ...intent.limits } }, limits, r.evidence, r.persistent);
 }
 
 // Parse the CLI separately so a missing value or a repeated flag can never change the meaning of an arm.
@@ -239,7 +318,7 @@ export function armIntent(args, { mode = 'stop-now' } = {}) {
 
 // Outstanding questions, including those in older receipts, require a complete replacement shortcut.
 export function clarify(request, reading, reply) {
-  const next = read(reply, { mode: reading.mode });
+  const next = read(reply, { mode: reading.mode, grammar: reading.grammar === GRAMMAR_VERSION ? GRAMMAR_VERSION : SHORTCUT_GRAMMAR });
   if (next.status === 'active' && reading.hard) {
     next.hard = true;
     for (const name of limitNames(next.limits)) next.strictness[name] = 'hard';
@@ -253,6 +332,8 @@ export function intentOf(reading, request) {
     active: true,
     ...(reading.persistent === true ? { persistent: true } : {}),
     ...(reading.defaultCap ? { defaultCap: structuredClone(reading.defaultCap) } : {}),
+    ...(reading.relayCap ? { relayCap: structuredClone(reading.relayCap) } : {}),
+    ...(reading.extendedFrom ? { extendedFrom: { ...reading.extendedFrom } } : {}),
     request,
     limits: structuredClone(reading.limits),
     rule: structuredClone(reading.rule ?? { any: names }),
@@ -308,8 +389,26 @@ export function validateIntent(i) {
     'intent-evidence',
     'The Hurry Up constraints are not grounded in the request.'
   );
-  const shown = i.grammar === GRAMMAR_VERSION ? firstLine(i.request) : null;
-  for (const name of configured ? [] : names)
+  const shown = [SHORTCUT_GRAMMAR, GRAMMAR_VERSION].includes(i.grammar) ? firstLine(i.request) : null;
+  const adjusted = (i.extendedFrom || i.relayCap) && i.grammar === GRAMMAR_VERSION;
+  if (adjusted) {
+    const expected = i.relayCap
+      ? relayReading(i.request, { config: { mode: i.mode }, defaultCap: i.relayCap })
+      : revisionReading(i.request, { ...i, limits: i.extendedFrom });
+    check(
+      !configured &&
+        (i.relayCap ? !i.extendedFrom && expected?.relayCap : expected?.extendedFrom) &&
+        Object.keys(expected.limits).length === names.length &&
+        Object.entries(expected.limits).every(([k, value]) => value === i.limits[k]) &&
+        expected.evidence.length === i.evidence.length &&
+        expected.evidence.every(span => i.evidence.some(e => Object.entries(span).every(([k, v]) => e?.[k] === v))),
+      'intent-evidence',
+      i.relayCap
+        ? 'The relay limits do not match the shortcut and the configured ceiling.'
+        : 'The extended limits do not match the previous limits and the requested increase.'
+    );
+  }
+  for (const name of configured || adjusted ? [] : names)
     check(
       i.evidence.some(
         e =>
@@ -321,7 +420,9 @@ export function validateIntent(i) {
           i.request.slice(e.start, e.end) === e.text &&
           (shown === null ||
             (shown.slice(e.start, e.end) === e.text &&
-              (name === 'time' ? timeMs(e.text) === i.limits.timeMs : name === 'cost' && spend(e.text) === i.limits.cost)))
+              (name === 'time'
+                ? (i.grammar === GRAMMAR_VERSION ? durationToken : timeMs)(e.text) === i.limits.timeMs
+                : name === 'cost' && spend(e.text) === i.limits.cost)))
       ),
       'intent-evidence',
       `The ${name} limit is not grounded in visible text of the request.`

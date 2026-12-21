@@ -20,6 +20,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { copyProduct } from './copy-product.mjs';
 import {
   Store,
   locked,
@@ -310,8 +311,7 @@ test(
       plain = join(dir, 'plain'),
       linked = join(dir, 'linked'),
       store = join(dir, 'store');
-    for (const name of ['src', 'integrations', 'installer', 'bin', 'skills', 'bench', 'package.json'])
-      cpSync(new URL(`../${name}`, import.meta.url), join(plain, name), { recursive: true });
+    copyProduct(plain);
     cpSync(plain, linked, { recursive: true });
     mkdirSync(store);
     for (const file of ['src/store.mjs', 'skills/hurry-up/SKILL.md', 'package.json']) {

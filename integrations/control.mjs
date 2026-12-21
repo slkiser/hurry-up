@@ -68,6 +68,12 @@ export function respond(request, installation, { foreign = false } = {}) {
         'control-binding',
         'This call was not authorized by the current native root hook. Verify that hooks are loaded and trusted.'
       );
+      const age = Date.now() - saved.at;
+      check(
+        age >= 0 && age < 60000,
+        'control-expired',
+        'This Hurry Up answer expired. Run hurry-up clock or hurry-up status --current again through the current hook.'
+      );
       result = { content: [{ type: 'text', text: saved.text }] };
     } else return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Unknown MCP method' } };
     return { jsonrpc: '2.0', id: request.id, result };

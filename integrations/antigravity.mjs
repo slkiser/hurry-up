@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingDriver } from './common.mjs';
-import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Delegating, T3_KEPT } from './t3.mjs';
+import { CLOCK_NAME, STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingDriver } from './common.mjs';
+import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Sending, t3Delegating, T3_KEPT } from './t3.mjs';
 import { check, hash } from '../src/value.mjs';
+import { recoveryIssue } from '../src/runtime.mjs';
+import { closedText } from '../src/semantic.mjs';
 
 // Antigravity CLI (agy; checked 1.2.16, 1.3.6, 1.4.7 and 1.5.0, closed source, checked against the released binaries confined to a local
 // fake model) command hooks from ~/.gemini/config/hooks.json or a workspace's .agents/hooks.json. camelCase envelope:
@@ -11,8 +13,8 @@ import { check, hash } from '../src/value.mjs';
 // - No hook sees the user's prompt. PreInvocation runs before every model call (invocationNum restarts at 0 for each new
 //   input); at invocation 0 the transcript's newest USER_EXPLICIT USER_INPUT step holds the request, and its step_index is the
 //   turn's identity. A parent woken by its helper's result starts again at invocation 0 with the same user input: the same turn.
-// - PreInvocation injectSteps ephemeralMessage reaches that one model call: the announcement and every due reminder ride
-//   each call while the limit is active.
+// - PreInvocation injectSteps ephemeralMessage reaches only that model call. Each participant gets the announcement
+//   on its first attached call, then compact status on later calls, along with any due reminders.
 // - PreToolUse { decision: "deny", reason } refuses a tool; the model reads "tool call denied by pre-tool hook: <reason>".
 //   Older releases deny on {} or hook errors. 1.5.25 and 1.5.30 fail open on either, so refusals always carry
 //   an explicit decision and allowed calls produce no output (entry.mjs). There is no tool
@@ -104,10 +106,11 @@ function participant(c, input, rows = null) {
   return parent && c.tracking(parent) ? c.attach(parent, conversation, 'attached') : null;
 }
 
+const terminate = reason => ({ terminationBehavior: 'terminate', injectSteps: [{ ephemeralMessage: 'HURRYUP: ' + reason }] });
 export async function handle(c, input) {
   const name = input.hook_event_name,
-    conversation = input.conversationId,
-    cwd = input.workspacePaths?.[0] ?? input.cwd;
+    conversation = input.conversationId;
+  let cwd = input.workspacePaths?.[0] ?? input.cwd;
   if (otherApp(input ?? {})) return {};
   check(typeof name === 'string' && typeof conversation === 'string' && conversation, 'hook', 'Invalid Antigravity hook input.');
   if (name === 'PreInvocation') {
@@ -118,9 +121,9 @@ export async function handle(c, input) {
       if (binding.t3 && input.invocationNum === 0) {
         const request = latestRequest(transcriptRows(input.transcriptPath));
         if (request && request.turn !== binding.turn) {
-          const event = { session_id: conversation, cwd, prompt: request.prompt };
+          const event = { session_id: conversation, cwd, workspacePaths: input.workspacePaths, prompt: request.prompt };
           const follow = await t3Turn(c, event, conversation);
-          if (follow?.kind !== 'helper') return { terminationBehavior: 'terminate' };
+          if (follow?.kind !== 'helper') return terminate(follow?.block ?? 'Cannot verify the parent. Restart this helper.');
           binding = c.attach(follow.parent, conversation, request.turn, { t3: follow.t3 });
         }
       }
@@ -134,16 +137,20 @@ export async function handle(c, input) {
       const unseen = request && request.turn !== binding?.turn,
         queued = Boolean(unseen && binding && request.answered),
         received = unseen && c.runtime.now(),
-        event = { session_id: conversation, cwd };
+        event = { session_id: conversation, cwd, workspacePaths: input.workspacePaths };
       if (unseen) event.prompt = request.prompt;
       const t3 = unseen ? await t3Turn(c, event, conversation, { wake: queued }) : null;
-      if (t3?.block) return { terminationBehavior: 'terminate' };
+      if (t3?.block) return terminate(t3.block);
+      cwd = event.cwd;
       if (binding && !unseen) {
         const wake = binding.t3?.request && (await t3Turn(c, event, conversation, { wake: true }));
-        if (wake?.block) return { terminationBehavior: 'terminate' };
+        if (wake?.block) return terminate(wake.block);
         const run = wake?.kind === 'continue' && wake.from && hash(wake.from) === hash(binding) ? wake.t3 : null;
         binding = c.continueRoot(conversation, binding.turn, binding, run) ?? binding;
-      } else if (queued && (t3?.issue || (t3?.kind === 'continue' && (!t3.from || hash(t3.from.root) === hash(binding.root))))) {
+      } else if (
+        queued &&
+        (t3?.issue || (t3?.kind === 'continue' && (t3.from === undefined || (t3.from && hash(t3.from.root) === hash(binding.root)))))
+      ) {
         // Keep background completions on the bound turn. continueRoot checks that the T3 request is unchanged.
         const run = t3.kind === 'continue' ? t3.t3 : null;
         binding = c.continueRoot(conversation, binding.turn, binding, run) ?? binding;
@@ -151,7 +158,7 @@ export async function handle(c, input) {
       else {
         const { turn, prompt } = request;
         kept = Boolean(t3?.issue && c.limiting(conversation));
-        const asked = t3?.kind === 'agent' && binding && c.question(binding);
+        const asked = t3?.kind === 'agent' && (t3.from || (binding && c.question(binding)));
         const from = t3?.from,
           reply = t3?.reply ? `t3:${t3.reply}` : undefined;
         if (from && binding && hash(binding.root) !== hash(from.root)) await c.supersede(conversation, turn);
@@ -166,6 +173,7 @@ export async function handle(c, input) {
               received,
               cwd,
               userInput: t3.kind === 'user' || Boolean(t3.issue),
+              relayOnly: t3.relayOnly,
               steer: true,
               issue: t3.issue,
               t3: t3.t3,
@@ -174,12 +182,21 @@ export async function handle(c, input) {
             })
           : c.receive(conversation, turn, prompt, { received, cwd });
       }
+      if (t3?.relay) await c.armRelay(binding, t3);
     }
     binding ??= participant(c, input);
     if (!binding) return {};
-    if (!c.active(binding)) {
+    const receipt = c.runtimeFor(binding).receipt(binding.root);
+    if (receipt.closed?.reason === 'clarification-cap') {
+      // A terminated invocation has no model to relay the ephemeral guidance to the user.
+      const text = closedText(receipt, c.install.capabilities);
+      return { terminationBehavior: 'terminate', injectSteps: [{ ephemeralMessage: text }, { errorMessage: { userMessage: text } }] };
+    }
+    if (!receipt.state?.people[binding.agent]?.active) {
+      const issue = recoveryIssue(receipt);
+      if (issue) return terminate(issue);
       if (binding.parent && binding.t3 && c.runtimeFor(binding).read(binding.root)?.triggered) return { terminationBehavior: 'terminate' };
-      if (input.invocationNum === 0 && !binding.parent && c.runtimeFor(binding).receipt(binding.root).closed) {
+      if (input.invocationNum === 0 && !binding.parent) {
         const message = c.guidance(binding);
         if (message) return { injectSteps: [{ ephemeralMessage: message }] };
       }
@@ -196,7 +213,12 @@ export async function handle(c, input) {
       { id: `invocation:${hash(invocation)}`, work: 'model', billable: true },
       collectingDriver(texts, () => binding)
     );
-    const guidance = c.guidance(binding);
+    // A helper can attach after invocation 0, and a wake can reset the counter in the same turn.
+    const key = { announced: hash([binding.root, binding.agent, binding.turn, epoch ?? 0]) };
+    const first = !c.bindings.read(key) && c.bindings.transaction(key, previous => ({ value: true, result: !previous }));
+    const guidance = first
+      ? c.guidance(binding)
+      : c.status(binding, undefined, CLOCK_NAME).replace(/^HURRYUP: active /, 'HURRYUP: Active limit ');
     const text = [kept ? T3_KEPT : null, guidance, ...texts, ...(result.allow ? [] : [c.refusal(binding, result)])]
       .filter(Boolean)
       .join('\n');
@@ -227,10 +249,15 @@ export async function handle(c, input) {
   // A participant whose part is over (its turn finished, or a helper woken after the limit) has no limit left to apply, and
   // agy has no kill mode to protect.
   if (!binding) return {};
-  const tracked = c.tracking(binding);
+  const receipt = c.runtimeFor(binding).receipt(binding.root),
+    tracked = c.tracking(binding, receipt);
+  if (receipt.closed?.reason === 'clarification-cap') return { decision: 'deny', reason: closedText(receipt, c.install.capabilities) };
   if (tracked) t3Reconcile(c, binding);
   if (await c.command(binding, tool, toolArgs, { cwd, tracked })) return {};
-  if (!tracked || !c.active(binding)) return {};
+  if ((!tracked || !receipt.state) && !recoveryIssue(receipt)) {
+    const issue = t3Sending(c, binding, tool, toolArgs, input.stepIdx);
+    return issue ? { decision: 'deny', reason: 'HURRYUP: ' + issue } : {};
+  }
   const status = statusTool(tool);
   if (status || controlTool(tool)) {
     // The MCP tool list is static. Every call is answered here, as the denial text the model reads; the MCP server never runs.

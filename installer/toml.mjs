@@ -78,7 +78,8 @@ export function removeTomlTable(text, path, expected) {
   let inside = false,
     found = 0;
   const removals = [];
-  for (const row of statements(text)) {
+  const rows = statements(text);
+  for (const row of rows) {
     const content = row.text.trimStart();
     if (content.startsWith('[')) {
       inside = canonical(tablePath(row.text)) === canonical(path);
@@ -87,6 +88,13 @@ export function removeTomlTable(text, path, expected) {
     if (inside && content.trim() && !content.startsWith('#')) removals.push(row);
   }
   check(found === 1, 'conflict', 'The owned TOML table cannot be located safely. It was not removed.');
+  const begin = rows.indexOf(removals[0]) - 1,
+    end = rows.indexOf(removals.at(-1)) + 1;
+  if (rows[begin]?.text.trim() === '# Hurry Up managed MCP server' && rows[end]?.text.trim() === '# End Hurry Up managed MCP server') {
+    removals.unshift(rows[begin]);
+    if (rows[begin - 1]?.text === '\n') removals.unshift(rows[begin - 1]);
+    removals.push(rows[end]);
+  }
   let after = text;
   for (const row of removals.reverse()) after = after.slice(0, row.start) + after.slice(row.end);
   const wanted = structuredClone(original),

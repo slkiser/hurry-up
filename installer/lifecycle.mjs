@@ -1,6 +1,8 @@
 import { foreignClaims } from '../integrations/ownership.mjs';
 import { createRequire } from 'node:module';
-import { identity, checkPayload } from '../integrations/registration.mjs';
+import { bootstrapSource, generation, verifyPayload } from '../integrations/codex-generation.mjs';
+import { codexTrust, recordedNode, registeredHooks, validGeneration } from '../integrations/codex-trust.mjs';
+import { identity, profilePaths, checkPayload } from '../integrations/registration.mjs';
 import {
   readdirSync,
   mkdirSync,
@@ -13,9 +15,9 @@ import {
   realpathSync,
   readFileSync
 } from 'node:fs';
-import { join, dirname, resolve, sep, basename } from 'node:path';
+import { join, dirname, resolve, sep, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hash, canonical, check, restarted } from '../src/value.mjs';
+import { hash, canonical, check, GuardError, restarted } from '../src/value.mjs';
 import { REMOVING, limited } from '../src/runtime.mjs';
 import {
   Store,
@@ -34,7 +36,7 @@ import {
 import { config, clockSnapshot, formatClock, tick } from '../src/core.mjs';
 import { HOSTS, contract, discover, requireCapabilities } from '../integrations/registry.mjs';
 import { recipe, locations, pluginEnabled, quote } from './recipes.mjs';
-import { matches, change } from './settings.mjs';
+import { matches, change, replace } from './settings.mjs';
 import { productBuildHash, productConfigHash } from './identity.mjs';
 import { hostProcessRunning, hostProcessIn } from '../integrations/processes.mjs';
 import { launcherIdentity } from '../integrations/shell.mjs';
@@ -42,7 +44,7 @@ export { hostProcessRunning, hostProcessIn };
 
 const SOURCE = resolve(fileURLToPath(new URL('..', import.meta.url)));
 function optionsKey(o) {
-  const { executable: _executable, dryRun: _dryRun, ...settings } = o;
+  const { dryRun: _dryRun, hostHome: _home, userMcp: _userMcp, ...settings } = o;
   if (settings.scope === 'global') delete settings.project;
   return canonical(settings);
 }
@@ -237,8 +239,16 @@ function active(install, options, prune = false) {
 }
 // Writer locks of an installation (and the shared installer lock) whose owners exited leave Hurry Up 'busy'.
 function lockDirectories(install, state) {
-  const runtime = join(install, 'runtime');
+  const runtime = join(install, 'runtime'),
+    routing = join(state, 't3');
+  const servers = existsSync(routing)
+    ? readdirSync(safePath(routing), { withFileTypes: true })
+        .filter(d => d.isDirectory() && /^[a-f0-9]{64}$/.test(d.name))
+        .map(d => join(routing, d.name))
+    : [];
   return [
+    join(state, 'command-results'),
+    ...servers,
     join(state, 'installer-lock'),
     join(install, 'load-lock'),
     join(runtime, 'turns'),
@@ -302,16 +312,18 @@ function* receipts(state, except) {
   if (!existsSync(base)) return;
   for (const other of readdirSync(base).sort()) {
     if (other === except) continue;
-    const path = join(base, other, 'receipt.json'),
-      raw = read(path);
-    if (!raw) continue;
+    const path = join(base, other, 'receipt.json');
     let receipt;
     try {
-      receipt = JSON.parse(raw);
+      const raw = read(path);
+      if (raw === null) continue;
+      receipt = validateReceipt(JSON.parse(raw), state, other);
     } catch {
+      // A damaged peer cannot prove ownership. Profile enumeration reports
+      // the error, and prune uses its own strict scan before deleting anything.
       continue;
     }
-    if (receipt.id === other && receipt.version === 1) yield { receipt, path };
+    yield { receipt, path };
   }
 }
 const sameMcp = (a, b) => a.file === b.file && a.kind === 'json' && canonical(a.path) === canonical(b.path);
@@ -367,14 +379,20 @@ function refreshSkill(state, { file, content, previous, owner }) {
 }
 // A skill file that already holds exactly this content is used as it is and never owned: install does not write it and uninstall
 // does not remove it. Any other file there is refused with how to resolve it; the owned-file protection is otherwise unchanged.
-// `removing` names owned files the same operation removes first (an update).
-function adoptRegistrations(edits, state, removing = new Set(), current = read) {
+function adoptRegistrations(edits, state, previous) {
   const owned = [],
     shared = [],
     skillUpdates = [];
   for (const edit of edits) {
-    if (edit.launcher && current(edit.file) === edit.content) {
-      // Unlike skills, only share a launcher we installed and still own.
+    if (edit.launcher && read(edit.file) === edit.content) {
+      // The updating profile already pins this launcher's bytes and inode.
+      // Retain that reference without adopting the file from a damaged peer.
+      const existing = previous?.shared?.find(e => e.launcher && shares(e, edit));
+      if (existing) {
+        shared.push(existing);
+        continue;
+      }
+      // A new reference needs proof from the original file owner.
       const owner = [...receipts(state)].some(
         ({ receipt }) =>
           receipt.edits.some(e => e.launcher && e.file === edit.file && e.content === edit.content) &&
@@ -385,13 +403,13 @@ function adoptRegistrations(edits, state, removing = new Set(), current = read) 
       continue;
     }
     if (edit.sharedMcp) {
-      const server = sharedServer(state, edit, current(edit.file));
+      const server = sharedServer(state, edit, read(edit.file));
       if (server) {
         shared.push(server);
         continue;
       }
     }
-    const found = edit.skill && !removing.has(edit.file) ? skillText(edit.file) : null;
+    const found = edit.skill ? skillText(edit.file) : null;
     if (found === edit.content) {
       shared.push({ path: edit.file, hash: hash(edit.content) });
       continue;
@@ -473,6 +491,101 @@ function handOver(receipt, { edit: rawEdit, receiptPath }) {
   theirs.createdDirectories = [...theirs.createdDirectories, ...folders];
   write(receiptPath, canonical(theirs), read(receiptPath));
 }
+function validateReceipt(receipt, state, id) {
+  const invalid = 'The installation receipt cannot be validated. Restore the original receipt before changing this profile.';
+  const { host, scope, root, project, options } = receipt ?? {};
+  const path = value => typeof value === 'string' && isAbsolute(value);
+  const validEdit = e =>
+    path(e?.file) &&
+    ['file', 'json', 'json-array', 'toml'].includes(e.kind) &&
+    (e.kind === 'file' ? typeof e.content === 'string' : Array.isArray(e.path) && e.value !== undefined);
+  check(
+    receipt?.version === 1 &&
+      receipt.id === id &&
+      HOSTS.includes(host) &&
+      ['global', 'project'].includes(scope) &&
+      typeof root === 'string' &&
+      resolve(root) === root &&
+      (scope === 'global' ? project === null : typeof project === 'string' && resolve(project) === project) &&
+      id === hash({ host, scope, root, project }).slice(0, 24) &&
+      options?.host === host &&
+      options.scope === scope &&
+      /^[a-f0-9]{64}$/.test(receipt.payloadHash) &&
+      receipt.payload === join(state, 'payloads', receipt.payloadHash) &&
+      Array.isArray(receipt.payloadFiles) &&
+      Array.isArray(receipt.edits) &&
+      receipt.edits.length &&
+      receipt.edits.every(validEdit) &&
+      Array.isArray(receipt.createdFiles) &&
+      receipt.createdFiles.every(f => path(f?.path) && /^[a-f0-9]{64}$/.test(f.hash)) &&
+      Array.isArray(receipt.createdDirectories) &&
+      receipt.createdDirectories.every(path) &&
+      Array.isArray(receipt.shared ?? []) &&
+      (receipt.shared ?? []).every(e => (e?.sharedMcp ? validEdit(e) : path(e?.path) && /^[a-f0-9]{64}$/.test(e.hash))) &&
+      (!options.executable || path(options.executable)),
+    'integrity',
+    invalid
+  );
+  return receipt;
+}
+
+function actionCommand(key, action, threshold) {
+  const project = key.project ? ' --project ' + quote(key.project) : '';
+  const older = threshold ? ' --older-than ' + threshold : '';
+  return `hurry-up ${action} --host ${key.host} --scope ${key.scope} --yes --host-home ${quote(key.root)}${project}${older}`;
+}
+
+function runtimeHomes(o, env) {
+  const home = profilePaths(o.scope === 'global' ? o : { host: o.host, scope: 'global' }, env).root;
+  return o.runtimeHomes?.length
+    ? o.runtimeHomes
+    : [...new Set([home, o.shadowHomePath].filter(Boolean))].map(path => ({ home: path, executable: o.executable || 'codex' }));
+}
+
+// A receipt selects the original home even after the caller's environment
+// changes, a provider is disabled or a project has fallen out of discovery.
+export function installedProfiles({ host = 'all', scope, project, hostHome, profile } = {}, env = process.env) {
+  const state = home(env),
+    base = join(state, 'installations'),
+    found = [];
+  if (!existsSync(base)) return found;
+  for (const id of readdirSync(safePath(base)).sort()) {
+    const directory = join(base, id);
+    try {
+      const raw = read(join(directory, 'receipt.json'));
+      if (raw === null && !existsSync(join(directory, 'journal.json'))) continue;
+      const receipt = validateReceipt(JSON.parse(raw), state, id);
+      if ((host !== 'all' && receipt.host !== host) || (scope && receipt.scope !== scope) || (project && receipt.project !== project))
+        continue;
+      const { options } = receipt;
+      const homes = options.runtimeHomes ?? [];
+      if (hostHome && ![receipt.root, options.hostHome, ...homes.map(h => h.home)].includes(hostHome)) continue;
+      if (profile && ![receipt.root, ...(options.aliases ?? []), ...homes.map(h => h.home)].includes(profile)) continue;
+      const selected = { ...options, hostHome: receipt.root, ...(receipt.project ? { project: receipt.project } : {}) };
+      check(identity(selected, env).id === id, 'integrity', 'The installation home changed.');
+      if (
+        receipt.host === 'claude' &&
+        receipt.scope === 'global' &&
+        receipt.edits.some(e => e.path?.[0] === 'mcpServers' && dirname(e.file) !== receipt.root)
+      )
+        selected.userMcp = true;
+      if (selected.mcp === undefined)
+        selected.mcp = [...receipt.edits, ...(receipt.shared ?? [])].some(e => ['mcpServers', 'mcp_servers'].includes(e.path?.[0]));
+      found.push({ options: selected, root: receipt.root, t3: Boolean(options.aliases?.length), installed: true, id });
+    } catch {
+      found.push({
+        options: { host: 'unknown' },
+        root: directory,
+        error: new GuardError(
+          'integrity',
+          `Cannot validate the installation receipt in ${directory}. Restore it before changing this profile.`
+        )
+      });
+    }
+  }
+  return found;
+}
+
 export function status(o, { env = process.env, discovery = discover, records = {} } = {}) {
   const key = identity(o, env),
     base = join(home(env), 'installations'),
@@ -485,8 +598,12 @@ export function status(o, { env = process.env, discovery = discover, records = {
     scope: o.scope,
     installationId: key.id,
     root: key.root,
+    project: key.project,
+    repairCommand: actionCommand(key, 'update'),
+    recoverCommand: actionCommand(key, 'recover', records.olderThanMinutes ?? STRANDED_AFTER_MINUTES),
     mcp: false,
     hostVersion: d.version,
+    hostAvailable: d.available,
     registered: false,
     loaded: false,
     nativeVerified: false,
@@ -500,8 +617,13 @@ export function status(o, { env = process.env, discovery = discover, records = {
   result.productBuildHash = productBuildHash(SOURCE);
   const raw = read(path);
   if (raw === null) return result;
-  const receipt = JSON.parse(raw);
-  check(receipt.version === 1 && receipt.id === key.id, 'integrity', 'The installation receipt cannot be validated.');
+  const receipt = validateReceipt(JSON.parse(raw), home(env), key.id);
+  result.payload = receipt.payload;
+  result.currentPayload = join(home(env), 'payloads', payload().hash);
+  result.runtimeHome = key.root;
+  result.aliases = receipt.options.aliases ?? [];
+  result.removing = existsSync(join(install, 'runtime', 'turns', REMOVING));
+  result.recoveryRequired ||= result.removing;
   result.topology = c.topology ?? 'builtin';
   result.paths = [...new Set(receipt.edits.map(e => e.file))];
   result.payloadHash = receipt.payloadHash;
@@ -526,7 +648,10 @@ export function status(o, { env = process.env, discovery = discover, records = {
   result.productConfigHash = productConfigHash(receipt.options);
   result.installedBuildHash = receipt.productBuildHash ?? null;
   const found = inspectRecords(install, { host: o.host, executable: o.executable, ...records });
-  result.active = found.some(r => r.verdict !== 'gone');
+  result.foreignClaims = foreignClaims(install);
+  if (result.foreignClaims)
+    result.actions.push('A helper request owned by another installation is still active. Finish it before updating or uninstalling.');
+  result.active = result.foreignClaims || found.some(r => r.verdict !== 'gone');
   result.stranded = found.map(({ record, verdict, reason, participants, inflight, pending, lastActivity }) => ({
     record,
     verdict,
@@ -597,10 +722,12 @@ export function status(o, { env = process.env, discovery = discover, records = {
     result.mcpVerified ??=
       completeMcp &&
       !result.conflicts.some(c => servers.some(server => c.path === server.file) || c.path === join(key.root, 'mcp_config.json'));
-  if (!checkPayload(receipt)) result.conflicts.push({ reason: 'installed payload changed' });
+  if (!receipt.bootstrapHash && !checkPayload(receipt)) result.conflicts.push({ reason: 'installed payload changed' });
   if (receipt.productBuildHash) {
     try {
       const installedConfig = JSON.parse(read(join(install, 'installation.json')));
+      if (o.host === 'codex' && !validGeneration(install, receipt, installedConfig))
+        result.conflicts.push({ reason: 'installed bootstrap, generation pointer or payload changed' });
       if (!receipt.installationConfigHash || hash(installedConfig) !== receipt.installationConfigHash)
         result.conflicts.push({ reason: 'installed configuration changed' });
       else if (
@@ -626,10 +753,36 @@ export function status(o, { env = process.env, discovery = discover, records = {
       result.conflicts.push({ reason: 'load receipt invalid' });
     }
   }
-  if (o.host === 'codex' && result.registered && !result.loaded) {
-    const profile = o.scope === 'global' ? key.root : locations({ host: 'codex', scope: 'global' }, env).root;
-    result.actions.unshift(`Run CODEX_HOME=${quote(profile)} codex, approve Hurry Up in /hooks, then start a fresh session.`);
+  if (o.host === 'claude') {
+    try {
+      const files = [join(key.root, 'settings.json'), join(key.root, 'settings.local.json')];
+      if (files.some(path => JSON.parse(read(sharedFilePath(path)))?.disableAllHooks === true)) {
+        result.disabled = true;
+        result.actions.unshift('Claude Code hooks are disabled. Turn off disableAllHooks in this profile’s settings.');
+      }
+    } catch {
+      // Existing JSONC registration handling reports malformed settings above.
+    }
   }
+  if (o.host === 'codex') {
+    const hooks = registeredHooks(receipt, install);
+    if (!hooks) result.conflicts.push({ reason: 'changed registration in receipt' });
+    result.nodeUnavailable = !recordedNode('codex', receipt.edits);
+    if (result.nodeUnavailable)
+      result.actions.push('The recorded Node executable is unavailable. Update to select a new interpreter and reapprove hooks.');
+    const homes = runtimeHomes(receipt.options, env).slice();
+    for (const h of o.runtimeHomes ?? []) if (!homes.some(item => item.home === h.home && item.executable === h.executable)) homes.push(h);
+    result.runtimeHome = homes[0].home;
+    result.approvals = homes.map(h => codexTrust({ ...h, project: key.project, cwd: key.project, hooks, loaded: result.loaded }));
+    for (const trust of [...result.approvals].reverse()) {
+      if (trust.state.startsWith('approval required'))
+        result.actions.unshift(`Run ${trust.command}, approve Hurry Up in /hooks, then start a fresh session.`);
+      else if (trust.state === 'disabled') result.actions.unshift(`Enable hooks in config.toml and /hooks for ${trust.command}.`);
+      else if (!trust.state.startsWith('approved')) result.actions.unshift(`Check hooks.json and config.toml for ${trust.command}.`);
+    }
+  }
+  if (result.conflicts.length || result.recoveryRequired || result.nodeUnavailable) result.registered = false;
+  if (!result.registered) result.loaded = false;
   if (result.mcp && o.host === 'claude') result.actions.push('Approve the Hurry Up MCP server when prompted.');
   result.diagnostics = diagnostics(install);
   if (result.diagnostics.observations === 'failing')
@@ -637,7 +790,7 @@ export function status(o, { env = process.env, discovery = discover, records = {
       `Diagnostic observations could not be written (${result.diagnostics.lastFailure?.code ?? 'unreadable record'}). Limits are still enforced; check free disk space and the permissions of ${join(install, 'runtime')}.`
     );
   const count = verdict => found.filter(r => r.verdict === verdict).length,
-    command = `hurry-up recover --host ${o.host} --scope ${o.scope} --yes`;
+    command = result.recoverCommand;
   if (count('idle'))
     result.actions.push(
       `${count('idle')} request record(s) have had no activity for ${records.olderThanMinutes ?? STRANDED_AFTER_MINUTES}+ minutes and no ${o.host} process is running, so their sessions are gone; they block uninstall and update. Run \`${command}\` to close them.`
@@ -679,40 +832,133 @@ export function status(o, { env = process.env, discovery = discover, records = {
   else if (d.version !== receipt.hostVersion)
     result.actions.push(`The ${o.host} CLI changed from ${receipt.hostVersion} to ${d.version}, a tested version.`);
   if (result.recoveryRequired)
-    result.actions.push('An interrupted transaction needs recovery. Repeat the original install or uninstall command with --yes.');
+    result.actions.push(
+      result.removing && !existsSync(join(install, 'journal.json'))
+        ? `Orphan removing marker. Run ${result.repairCommand}.`
+        : 'An interrupted transaction needs recovery. Repeat the original install or uninstall command with --yes.'
+    );
+  if (result.conflicts.length || result.installedBuildHash !== result.productBuildHash || result.nodeUnavailable)
+    result.actions.push(`Resolve any conflicts, then run ${result.repairCommand}.`);
   return result;
 }
-// An update removes the old registration and then installs the new one. Both steps are simulated first, in memory and in
-// order, so a conflict in the replacement (a user-owned file where a new owned file would go, a changed setting) is found
-// before anything is removed: the working installation is then left exactly as it was.
-function preflightReplacement(previous, edits, build, target, state) {
-  try {
-    const virtual = new Map(),
-      current = file => (virtual.has(file) ? virtual.get(file) : read(file));
-    const kept = new Set(previous.edits.filter(edit => skillTakenOver(previous, edit)).map(edit => edit.file));
-    for (const { edit } of heirs(state, previous.id, previous)) kept.add(edit.file);
-    const removeFiles = previous.createdFiles.filter(f => !kept.has(f.path) && hash(read(f.path)) === f.hash).map(f => f.path);
-    for (const edit of [...previous.edits].reverse())
-      if (!kept.has(edit.file)) virtual.set(edit.file, removeFiles.includes(edit.file) ? null : change(current(edit.file), edit, true));
-    const removing = new Set(previous.edits.filter(edit => edit.kind === 'file' && !kept.has(edit.file)).map(edit => edit.file));
-    for (const edit of adoptRegistrations(edits, state, removing, current).edits) virtual.set(edit.file, change(current(edit.file), edit));
-    for (const entry of build.entries) {
-      const staged = read(join(target, entry.name));
-      check(staged === null || staged === entry.content, 'integrity', 'A staged immutable payload changed.');
+// Diff by registration slot. Preserve unchanged settings byte-for-byte and
+// retain ownership of a whole file only while its original bytes still match.
+const sameSlot = (a, b) => a.file === b.file && a.kind === b.kind && canonical(a.path) === canonical(b.path);
+function applyPlan(text, plan) {
+  if (plan.remove) return null;
+  for (const { previous, desired } of plan.operations) {
+    text = previous && desired ? replace(text, previous, desired) : change(text, desired ?? previous, !desired);
+  }
+  return text;
+}
+function planRegistrations(previous, desired, state) {
+  const old = previous?.edits.filter(e => !skillTakenOver(previous, e)) ?? [];
+  const held = previous ? heirs(state, previous.id, previous) : [];
+  const retained = [],
+    additions = [],
+    updates = [];
+  for (const edit of desired) {
+    const prior = old.find(e => sameSlot(e, edit));
+    if (!prior) additions.push(edit);
+    else if (isAntigravityMcp(previous, prior) && held.some(h => h.edit.file === edit.file)) retained.push({ ...prior, sharedMcp: true });
+    else {
+      if (prior.skill && prior.content !== edit.content) {
+        const owner = skillOwner(state, edit.file, prior.content);
+        check(owner, 'conflict', 'The installed skill changed ownership.');
+        updates.push({ file: edit.file, content: edit.content, previous: hash(prior.content), owner });
+      }
+      retained.push(edit);
     }
-  } catch (error) {
-    check(
-      false,
-      error.code === 'integrity' ? 'integrity' : 'conflict',
-      `The updated installation cannot be applied: ${error.message ?? 'a setting conflicts'} The current installation was left unchanged.`
-    );
+  }
+  const adopted = adoptRegistrations(additions, state, previous);
+  const edits = [...retained, ...adopted.edits];
+  const handed = held.filter(h => !edits.some(e => sameSlot(e, h.edit)));
+  const plans = new Map();
+  const created = new Set(
+    (previous?.createdFiles ?? []).filter(f => old.some(e => e.file === f.path) && hash(read(f.path)) === f.hash).map(f => f.path)
+  );
+  function operation(previous, desired) {
+    const file = (previous ?? desired).file;
+    if (!plans.has(file)) plans.set(file, { file, operations: [] });
+    plans.get(file).operations.push(JSON.parse(canonical({ previous, desired })));
+  }
+  for (const prior of old) {
+    if (handed.some(h => sameSlot(prior, h.edit))) continue;
+    const next = edits.find(e => sameSlot(e, prior));
+    operation(prior, next);
+  }
+  for (const edit of adopted.edits) operation(null, edit);
+  for (const plan of plans.values()) {
+    const before = read(plan.file);
+    plan.beforeHash = hash(before);
+    plan.remove = created.has(plan.file) && plan.operations.every(op => !op.desired);
+    const after = applyPlan(before, plan);
+    plan.afterHash = hash(after);
+    if (before === null) created.add(plan.file);
+  }
+  return {
+    edits,
+    shared: adopted.shared,
+    skillUpdates: [...updates, ...adopted.skillUpdates],
+    handed,
+    plans: [...plans.values()],
+    createdDirectories: previous?.createdDirectories ?? [],
+    createdFiles: [...created].filter(file => edits.some(e => e.file === file))
+  };
+}
+function checkPlan(plan, before = read(plan.file)) {
+  if (hash(before) === plan.afterHash) return;
+  check(
+    hash(before) === plan.beforeHash && hash(applyPlan(before, plan)) === plan.afterHash,
+    'conflict',
+    'A registration changed during installation. Restore the original setting before retrying.'
+  );
+}
+function writePlan(plan, journal) {
+  const before = read(plan.file);
+  if (hash(before) === plan.afterHash) return;
+  checkPlan(plan, before);
+  if (plan.remove || plan.afterHash === hash(null)) unlinkSync(safePath(plan.file));
+  else {
+    ensureParents(plan.file, journal.createdDirectories);
+    write(plan.file, applyPlan(before, plan), before);
   }
 }
-export function install(o, { env = process.env, source = SOURCE, checkpoint = () => {}, discovery = discover } = {}) {
+function immutable(file, text) {
+  const raw = read(file);
+  if (raw === null) write(file, text, null);
+  else check(raw === text, 'integrity', 'A staged immutable generation changed.');
+}
+function stageGeneration(directory, config, receipt, previous) {
+  const configText = canonical(config),
+    receiptText = canonical(receipt);
+  const manifest = canonical({ version: 1, id: receipt.id, config: hash(configText), receipt: hash(receiptText) });
+  const pointer = { version: 1, id: receipt.id, generation: hash(manifest), payloadHash: receipt.payloadHash };
+  const folder = privateDirectory(join(directory, 'generations', pointer.generation));
+  immutable(join(folder, 'installation.json'), configText);
+  immutable(join(folder, 'receipt.json'), receiptText);
+  immutable(join(folder, 'manifest.json'), manifest);
+  generation(directory, pointer);
+  if (previous && previous.generation !== pointer.generation) {
+    const { previous: _previous, ...rollback } = previous;
+    pointer.previous = rollback;
+  }
+  return pointer;
+}
+function clearRemoval(directory) {
+  const marker = join(directory, 'runtime', 'turns', REMOVING);
+  if (read(marker) !== null) unlinkSync(marker);
+}
+
+export function install(o, { env = process.env, source = SOURCE, checkpoint = () => {}, discovery = discover, records = {} } = {}) {
   const d = discovery(o.host, o.executable, env);
   requireCapabilities(d, o);
+  const dryRun = o.dryRun === true;
   o = { ...o, mcp: o.mcp === true && !['pi', 'opencode'].includes(o.host) };
+  delete o.dryRun;
   if (!o.mcp) delete o.includeProfileMcp;
+  if (o.host === 'codex') o.runtimeHomes = runtimeHomes(o, env);
+  if (o.host === 'claude' && o.scope === 'global' && !o.hostHome && !env.CLAUDE_CONFIG_DIR) o.userMcp = true;
   const plugin = pluginEnabled(o, env);
   if (plugin) {
     const profile = locations(o.scope === 'global' ? o : { host: o.host, scope: 'global' }, env).root;
@@ -728,89 +974,83 @@ export function install(o, { env = process.env, source = SOURCE, checkpoint = ()
   }
   const key = identity(o, env),
     state = home(env),
-    directory = join(state, 'installations', key.id),
-    build = payload(source),
+    directory = join(state, 'installations', key.id);
+  const receiptPath = join(directory, 'receipt.json'),
+    journalPath = join(directory, 'journal.json');
+  const pointerPath = join(directory, 'current.json'),
+    configPath = join(directory, 'installation.json');
+  const build = payload(source),
     target = join(state, 'payloads', build.hash);
   const portableBuild = productBuildHash(source),
     configuration = productConfigHash(o);
-  const edits = recipe(o, directory, target, env),
-    preview = {
-      ...status(o, { env, discovery }),
+  const codex = o.host === 'codex';
+  const bootstrap = join(directory, 'codex-hook.mjs');
+  const busy = `Finish active or unsettled requests before updating. For abandoned sessions run ${actionCommand(key, 'recover', records.olderThanMinutes ?? STRANDED_AFTER_MINUTES)}.`;
+  function plan() {
+    const current = status(o, { env, discovery, records });
+    const raw = read(receiptPath),
+      previous = raw === null ? null : validateReceipt(JSON.parse(raw), state, key.id);
+    const saved = read(journalPath);
+    const node = (codex && previous && recordedNode('codex', previous.edits)) || process.execPath;
+    const edits = recipe(o, directory, target, env, node);
+    const approvalImpact = codex ? (previous?.bootstrapHash && !current.nodeUnavailable ? 'preserved' : 'approval required') : undefined;
+    const preview = {
+      ...current,
+      config: o,
+      payload: target,
+      productConfigHash: configuration,
       paths: [...new Set(edits.map(e => e.file))],
       payloadHash: build.hash,
-      dryRun: o.dryRun === true,
-      mcp: o.mcp
+      dryRun,
+      mcp: o.mcp,
+      approvalImpact
     };
-  // Skills are read from the source during planning; target need not exist yet.
-  if (o.dryRun) {
-    if (!preview.registered) for (const edit of adoptRegistrations(edits, state).edits) change(read(edit.file), edit);
-    return preview;
-  }
-  const previousReceipt = read(join(directory, 'receipt.json'));
-  if (previousReceipt) {
-    const previous = JSON.parse(previousReceipt);
-    if (
-      previous.payloadHash !== build.hash ||
-      previous.productBuildHash !== portableBuild ||
-      optionsKey(previous.options) !== optionsKey(o)
-    ) {
-      check(!preview.conflicts.length, 'conflict', 'The old owned registration changed. Resolve its conflict before updating.');
-      preflightReplacement(previous, edits, build, target, state);
-      uninstall(previous.options, { env, discovery, checkpoint });
-      return install(o, { env, source, checkpoint, discovery });
-    }
-  }
-  privateDirectory(state);
-  return locked(join(state, 'installer-lock'), () => {
-    privateDirectory(directory);
-    const receiptPath = join(directory, 'receipt.json'),
-      journalPath = join(directory, 'journal.json');
-    const previous = read(receiptPath);
-    if (previous) {
-      const r = JSON.parse(previous);
-      check(
-        r.payloadHash === build.hash && r.productBuildHash === portableBuild && optionsKey(r.options) === optionsKey(o),
-        'update',
-        'Uninstall the unchanged old registration before installing this changed build or configuration. Active request records are retained.'
-      );
-      check(
-        preview.registered,
-        'conflict',
-        'The owned installation changed. Repair the reported conflict without overwriting unrelated settings.'
-      );
-      const interrupted = read(journalPath);
-      if (interrupted) {
-        const journal = JSON.parse(interrupted);
-        check(
-          journal.kind === 'install' &&
-            journal.payloadHash === build.hash &&
-            journal.productBuildHash === portableBuild &&
-            optionsKey(journal.options) === optionsKey(o),
-          'conflict',
-          'Finish the interrupted removal before installing.'
-        );
-        unlinkSync(journalPath);
-      }
-      return status(o, { env, discovery });
-    }
     let journal;
-    const saved = read(journalPath);
-    if (saved) {
+    if (saved !== null) {
       journal = JSON.parse(saved);
       check(
         journal.kind === 'install' &&
+          journal.id === key.id &&
           journal.payloadHash === build.hash &&
           journal.productBuildHash === portableBuild &&
           optionsKey(journal.options) === optionsKey(o),
         'conflict',
-        'An interrupted transaction belongs to a different installation request. Repeat its original command.'
+        'An interrupted transaction belongs to a different request. Repeat its original command.'
       );
+      // A crash after the receipt write has no edits left to replay. This
+      // also finishes receipts written by the previous installer format.
+      if (
+        previous &&
+        !current.conflicts.length &&
+        previous.payloadHash === journal.payloadHash &&
+        previous.productBuildHash === journal.productBuildHash &&
+        optionsKey(previous.options) === optionsKey(journal.options) &&
+        canonical(previous.edits) === canonical(journal.edits)
+      )
+        return { preview: { ...preview, outcome: 'updated' }, finalize: true };
+      check(Array.isArray(journal.plans), 'conflict', 'Complete the interrupted install with the original installer.');
+      for (const item of journal.plans) checkPlan(item);
     } else {
-      const virtual = new Map(),
-        adopted = adoptRegistrations(edits, state);
-      for (const edit of adopted.edits) {
-        const before = virtual.has(edit.file) ? virtual.get(edit.file) : read(edit.file);
-        virtual.set(edit.file, change(before, edit));
+      check(!current.conflicts.length, 'conflict', 'The old owned registration changed. Resolve its conflict before updating.');
+      if (
+        previous &&
+        previous.payloadHash === build.hash &&
+        previous.productBuildHash === portableBuild &&
+        optionsKey(previous.options) === optionsKey(o) &&
+        (!codex || (previous.bootstrapHash && !current.nodeUnavailable))
+      ) {
+        check(current.registered || current.removing, 'conflict', 'Repair the reported registration conflict.');
+        return { preview: { ...preview, outcome: current.removing ? 'updated' : 'unchanged' }, finalize: current.removing };
+      }
+      let registration;
+      try {
+        registration = planRegistrations(previous, edits, state);
+      } catch (error) {
+        if (!previous) throw error;
+        throw new GuardError(
+          'conflict',
+          `The updated installation cannot be applied: ${error.message} The current installation was left unchanged.`
+        );
       }
       journal = {
         version: 1,
@@ -819,105 +1059,146 @@ export function install(o, { env = process.env, source = SOURCE, checkpoint = ()
         payloadHash: build.hash,
         productBuildHash: portableBuild,
         options: o,
-        edits: adopted.edits,
-        shared: adopted.shared,
-        skillUpdates: adopted.skillUpdates,
-        completed: [],
-        createdDirectories: [],
-        createdFiles: [...virtual.keys()].filter(p => read(p) === null)
+        replacing: Boolean(previous),
+        previous: codex ? JSON.parse(read(pointerPath)) : null,
+        hostVersion: d.version,
+        approvalImpact,
+        ...registration
       };
-      write(journalPath, canonical(journal));
-      checkpoint('journal');
     }
-    privateDirectory(target);
+    if (journal.replacing) {
+      check(!current.active, 'active', busy);
+      check(
+        !current.locks.some(lock => lock.path === join(directory, 'runtime', 'turns') && lock.state !== 'free'),
+        'locked',
+        `The request records are locked. Check status or run ${current.recoverCommand}.`
+      );
+    }
+    if (codex) {
+      const existing = read(bootstrap);
+      check(
+        existing === null || (existing === bootstrapSource() && Boolean(saved || previous?.bootstrapHash)),
+        'conflict',
+        'The Codex bootstrap is not owned by this installation.'
+      );
+    }
     for (const entry of build.entries) {
-      const path = join(target, entry.name),
-        current = read(path);
-      check(current === null || current === entry.content, 'integrity', 'A staged immutable payload changed.');
-      if (current === null) {
-        ensureParents(path, journal.createdDirectories);
-        write(path, entry.content, null);
-      }
+      const staged = read(join(target, entry.name));
+      check(staged === null || staged === entry.content, 'integrity', 'A staged immutable payload changed.');
     }
-    // Pin the shared launcher before enabling hooks. Journal replay keeps the same inode.
-    const launcher = edits.find(e => e.launcher);
-    const priorLauncher = read(launcher.file);
-    if (priorLauncher === null && journal.edits.some(e => e.launcher)) {
-      ensureParents(launcher.file, journal.createdDirectories);
-      write(launcher.file, launcher.content, null);
-      write(journalPath, canonical(journal));
-    } else check(priorLauncher === launcher.content, 'conflict', 'The session launcher changed during installation.');
-    const integration = {
-      version: 1,
-      installationId: key.id,
-      // An older payload cannot read server-scoped routes, even if all its hooks match.
-      t3Routing: 1,
-      host: o.host,
-      scope: key.scope,
-      ...(key.project ? { projectDir: key.project } : {}),
-      hostVersion: d.version,
-      payloadHash: build.hash,
-      productBuildHash: portableBuild,
-      productConfigHash: configuration,
-      directory,
-      runtimeDirectory: join(directory, 'runtime'),
-      launcherIdentity: [launcherIdentity(join(source, 'bin', 'hurry-up.mjs')), launcherIdentity(launcher.file)],
-      activation: o.activation,
-      mcp: o.mcp,
-      config: config(o.runtimeConfig),
-      capabilities: d.contract.capabilities,
-      ...(o.pricingMap ? { pricingMap: o.pricingMap } : {}),
-      ...(o.priceAs ? { priceAs: o.priceAs } : {})
+    return {
+      preview: { ...preview, outcome: journal.replacing ? 'updated' : 'installed', approvalImpact: journal.approvalImpact },
+      journal,
+      saved,
+      previous
     };
-    const configPath = join(directory, 'installation.json');
-    // A reinstall with different options may reuse the payload. Require a fresh host load.
-    const loaded = join(directory, 'loaded.json');
-    if (read(loaded) !== null) unlinkSync(loaded);
-    write(configPath, canonical(integration));
-    checkpoint('payload');
-    for (const update of journal.skillUpdates ?? []) refreshSkill(state, update);
-    for (const [index, edit] of journal.edits.entries()) {
-      const before = read(edit.file);
-      if (!matches(before, edit)) {
-        const after = change(before, edit);
-        ensureParents(edit.file, journal.createdDirectories);
-        write(edit.file, after, before);
+  }
+  if (dryRun) return plan().preview;
+  privateDirectory(state);
+  const applied = locked(join(state, 'installer-lock'), () => {
+    const { preview, journal, saved, previous, finalize } = plan();
+    const outcome = { outcome: preview.outcome, approvalImpact: preview.approvalImpact };
+    const finish = () => {
+      clearRemoval(directory);
+      if (read(journalPath) !== null) unlinkSync(journalPath);
+      return outcome;
+    };
+    if (!journal) return finalize ? finish() : outcome;
+    privateDirectory(directory);
+    const apply = () => {
+      if (journal.replacing) check(!active(directory, { host: o.host, executable: o.executable, ...records }), 'active', busy);
+      if (saved === null) {
+        write(journalPath, canonical(journal), null);
+        checkpoint('journal');
       }
-      if (!journal.completed.includes(index)) journal.completed.push(index);
-      write(journalPath, canonical(journal));
-      checkpoint(`registration:${index}`);
-    }
-    const receipt = {
-      version: 1,
-      ...key,
-      hostVersion: d.version,
-      payload: target,
-      payloadHash: build.hash,
-      productBuildHash: portableBuild,
-      productConfigHash: configuration,
-      installationConfigHash: hash(integration),
-      payloadFiles: build.entries.map(e => ({ name: e.name, hash: hash(e.content) })),
-      options: o,
-      edits: journal.edits,
-      createdDirectories: journal.createdDirectories,
-      createdFiles: journal.createdFiles.map(path => ({
+      privateDirectory(target);
+      for (const entry of build.entries) {
+        const path = join(target, entry.name);
+        if (read(path) === null) {
+          ensureParents(path, []);
+          write(path, entry.content, null);
+        }
+      }
+      const payloadFiles = build.entries.map(e => ({ name: e.name, hash: hash(e.content) }));
+      verifyPayload(target, payloadFiles, build.hash);
+      if (codex) immutable(bootstrap, bootstrapSource());
+      const launcher = [...journal.edits, ...journal.shared].find(e => e.launcher);
+      const launcherFile = launcher.file ?? launcher.path;
+      const launcherPlan = journal.plans.find(p => p.file === launcherFile);
+      if (launcherPlan) writePlan(launcherPlan, journal);
+      check(
+        hash(read(launcherFile)) === (launcher.hash ?? hash(launcher.content)),
+        'conflict',
+        'The session launcher changed during installation.'
+      );
+      const integration = {
+        version: 1,
+        installationId: key.id,
+        t3Routing: 1,
+        host: o.host,
+        scope: key.scope,
+        ...(key.project ? { projectDir: key.project } : {}),
+        hostVersion: journal.hostVersion,
+        payloadHash: build.hash,
+        productBuildHash: portableBuild,
+        productConfigHash: configuration,
+        directory,
+        runtimeDirectory: join(directory, 'runtime'),
+        launcherIdentity: [launcherIdentity(join(source, 'bin', 'hurry-up.mjs')), launcherIdentity(launcherFile)],
+        activation: o.activation,
+        mcp: o.mcp,
+        config: config(o.runtimeConfig),
+        capabilities: d.contract.capabilities,
+        ...(o.pricingMap ? { pricingMap: o.pricingMap } : {}),
+        ...(o.priceAs ? { priceAs: o.priceAs } : {})
+      };
+      const receipt = {
+        version: 1,
+        ...key,
+        hostVersion: journal.hostVersion,
+        payload: target,
+        payloadHash: build.hash,
+        productBuildHash: portableBuild,
+        productConfigHash: configuration,
+        installationConfigHash: hash(integration),
+        payloadFiles,
+        options: journal.options,
+        edits: journal.edits,
+        shared: journal.shared,
+        ...(codex ? { bootstrapHash: hash(bootstrapSource()) } : {})
+      };
+      // A generation contains the frozen runtime receipt. Mutable ownership of
+      // shared files lives only in the installer receipt outside the generation.
+      const pointer = codex && stageGeneration(directory, integration, receipt, journal.previous);
+      checkpoint('payload');
+      for (const item of journal.plans) checkPlan(item);
+      for (const item of journal.handed) handOver(previous, item);
+      for (const update of journal.skillUpdates) refreshSkill(state, update);
+      const loaded = join(directory, 'loaded.json');
+      if (read(loaded) !== null) unlinkSync(loaded);
+      if (read(configPath) !== canonical(integration)) write(configPath, canonical(integration));
+      if (pointer && read(pointerPath) !== canonical(pointer)) write(pointerPath, canonical(pointer));
+      checkpoint('pointer');
+      for (const [index, item] of journal.plans.entries()) {
+        writePlan(item, journal);
+        write(journalPath, canonical(journal));
+        checkpoint(`registration:${index}`);
+      }
+      receipt.createdDirectories = journal.createdDirectories;
+      receipt.createdFiles = journal.createdFiles.map(path => ({
         path,
-        hash: hash(read(path)),
+        hash: journal.plans.find(p => p.file === path).afterHash,
         ...(journal.edits.some(e => (e.skill || e.launcher) && e.file === path) ? { identity: fileIdentity(path) } : {})
-      })),
-      shared: journal.shared ?? []
+      }));
+      write(receiptPath, canonical(receipt));
+      checkpoint('receipt');
+      return finish();
     };
-    write(receiptPath, canonical(receipt));
-    checkpoint('receipt');
-    unlinkSync(journalPath);
-    // Installed again after a removal: requests are enforced again.
-    try {
-      unlinkSync(join(directory, 'runtime', 'turns', REMOVING));
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw e;
-    }
-    return status(o, { env, discovery });
+    // Serialize replacement with admission. No uninstall or removal marker is
+    // needed, and a hook can read either complete generation during the swap.
+    return journal.replacing ? locked(join(directory, 'runtime', 'turns'), apply) : apply();
   });
+  return { ...status(o, { env, discovery }), ...applied };
 }
 // --purge: after removal, delete this installation's local records too (request records, diagnostics, pricing cache). Only when
 // no request can still be running; the shared immutable payloads stay for other installations.
@@ -965,11 +1246,12 @@ export function uninstall(o, { env = process.env, checkpoint = () => {}, discove
     }
     return { ...current, recoveryRequired: false };
   }
-  const busy = `This installation still owns active or unsettled requests. Finish them before uninstalling; \`hurry-up status --host ${o.host} --scope ${o.scope}\` lists them, and \`hurry-up recover\` closes the ones whose sessions are gone.`;
+  const busy = `This installation still owns active or unsettled requests. Finish running sessions before uninstalling. For abandoned sessions run ${current.recoverCommand}.`;
   check(!active(directory, { host: o.host, executable: o.executable }), 'active', busy);
   if (o.dryRun) return { ...current, dryRun: true };
   checkpoint('checked');
   return locked(join(state, 'installer-lock'), () => {
+    check(read(receiptPath) === raw, 'conflict', 'The installation changed before removal. Check status and retry.');
     // A request can start between the check above and the removal. Under the request-record lock (the one admission writes
     // under), nothing may be active and the removal is marked: from then on a new request reads as if Hurry Up were not
     // installed. The mark is withdrawn if the removal does not begin.
@@ -1057,6 +1339,12 @@ export function uninstall(o, { env = process.env, checkpoint = () => {}, discove
       write(journalPath, canonical(journal));
       // The mark stays: a host process that still has Hurry Up loaded (an in-process extension) admits no new budget after the
       // removal either. Installing again clears it; --purge removes it with the records.
+      if (receipt.bootstrapHash) {
+        for (const name of ['current.json', 'codex-hook.mjs']) {
+          const file = join(directory, name);
+          if (read(file) !== null) unlinkSync(file);
+        }
+      }
       unlinkSync(receiptPath);
       checkpoint('receipt-removed');
       unlinkSync(journalPath);
@@ -1131,13 +1419,16 @@ export function recover(o, { env = process.env, discovery = discover, records = 
       for (const agent of people) value.state.people[agent].active = false;
       if (value.state) value.state.inflight = {};
       if (value.pending) value.pending = false;
+      // Question receipts use the reason to suppress a clarification-cap announcement.
+      value.closed = value.awaiting ? { reason: 'recovered', at: Date.now() } : true;
       if (value.awaiting) {
         value.awaiting = false;
-        value.closed = { reason: 'recovered', at: Date.now() };
         for (const effect of Object.values(value.effects ?? {}))
           if (['pending', 'unconfirmed'].includes(effect.status)) effect.status = 'superseded';
       }
-      value.recovered = {
+      value.recovered = true;
+      value.recoveredTerminal = true;
+      value.recovery = {
         at: Date.now(),
         verdict: current.verdict,
         reason: current.reason,
@@ -1151,4 +1442,101 @@ export function recover(o, { env = process.env, discovery = discover, records = 
   if (!o.dryRun && existsSync(join(install, 'runtime', 'foreign-claims.json')))
     locked(turns, () => foreignClaims(install, { prune: true }));
   return { ...status(o, { env, discovery, records }), recovered: { records: closed, locks, kept }, dryRun: o.dryRun === true };
+}
+
+// Older immutable payloads predate a separate generation manifest. Recreate
+// the original ordered package digest from disk, including the appended parser.
+function pruneCandidate(path, digest) {
+  const entries = ['src', 'integrations', 'skills'].flatMap(name => files(join(path, name), name));
+  const parser = ['smol-toml.cjs', 'smol-toml.LICENSE'].map(name => join('integrations', name));
+  const ordered = [...entries.filter(e => !parser.includes(e.name)), ...parser.flatMap(name => entries.filter(e => e.name === name))];
+  verifyPayload(
+    path,
+    ordered.map(e => ({ name: e.name, hash: hash(e.content) })),
+    digest
+  );
+}
+export function prune({ dryRun = false, yes = false } = {}, { env = process.env } = {}) {
+  check(dryRun || yes, 'arguments', 'Use prune --dry-run to preview or prune --yes to delete unreferenced payloads.');
+  const state = home(env),
+    base = join(state, 'installations'),
+    payloads = join(state, 'payloads');
+  const result = { dryRun, candidates: [], removed: [], retained: [] };
+  if (!existsSync(state)) return result;
+  return locked(join(state, 'installer-lock'), () => {
+    const live = new Set();
+    const scan = text => {
+      for (const match of text.matchAll(/payloads(?:[\\/]+|%2[fF])([a-f0-9]{64})/g)) live.add(match[1]);
+    };
+    try {
+      for (const id of existsSync(base) ? readdirSync(safePath(base)).sort() : []) {
+        const directory = safePath(join(base, id));
+        check(/^[a-f0-9]{24}$/.test(id) && lstatSync(directory).isDirectory(), 'integrity', 'Invalid installation directory.');
+        const journal = read(join(directory, 'journal.json'));
+        // Even a parseable journal can be between two filesystem operations.
+        check(journal === null, 'integrity', 'An installation is mid-transaction.');
+        const raw = read(join(directory, 'receipt.json')),
+          pointer = read(join(directory, 'current.json'));
+        if (raw === null) {
+          check(pointer === null && read(join(directory, 'runtime', 'turns', REMOVING)) !== null, 'integrity', 'Incomplete installation.');
+          continue;
+        }
+        const receipt = validateReceipt(JSON.parse(raw), state, id);
+        const config = JSON.parse(read(join(directory, 'installation.json')));
+        check(
+          receipt.installationConfigHash === hash(config) &&
+            config.payloadHash === receipt.payloadHash &&
+            config.installationId === id &&
+            config.directory === directory &&
+            config.host === receipt.host &&
+            checkPayload(receipt),
+          'integrity',
+          'Invalid installation.'
+        );
+        live.add(receipt.payloadHash);
+        scan(raw);
+        if (pointer !== null || receipt.bootstrapHash) {
+          check(receipt.host === 'codex' && validGeneration(directory, receipt, config), 'integrity', 'Invalid generation.');
+          const current = JSON.parse(pointer);
+          if (current.previous) {
+            const previous = generation(directory, current.previous);
+            live.add(previous.receipt.payloadHash);
+            scan(canonical(previous.receipt));
+          }
+        }
+        for (const edit of [...receipt.edits, ...(receipt.shared ?? [])]) {
+          if (edit.skill || edit.launcher || (!edit.kind && edit.path)) {
+            const text = skillText(edit.file ?? edit.path);
+            check(typeof text === 'string' && hash(text) === (edit.hash ?? hash(edit.content)), 'integrity', 'Changed shared file.');
+            continue;
+          }
+          const text = read(edit.file);
+          check(text !== null && matches(text, edit), 'integrity', 'Missing or changed managed registration.');
+          scan(text);
+        }
+      }
+      if (!existsSync(payloads)) return result;
+      for (const digest of readdirSync(safePath(payloads)).sort()) {
+        const path = join(payloads, digest);
+        if (!/^[a-f0-9]{64}$/.test(digest) || live.has(digest)) {
+          result.retained.push(path);
+          continue;
+        }
+        safePath(path);
+        pruneCandidate(path, digest);
+        result.candidates.push(path);
+      }
+    } catch {
+      throw new GuardError(
+        'integrity',
+        'Prune stopped. A receipt, registration, journal, generation or payload is incomplete or unreadable. No payload was removed. Run hurry-up status.'
+      );
+    }
+    if (!dryRun)
+      for (const path of result.candidates) {
+        rmSync(path, { recursive: true });
+        result.removed.push(path);
+      }
+    return result;
+  });
 }

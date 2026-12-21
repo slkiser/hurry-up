@@ -139,8 +139,11 @@ for (const [prompt, timeMs, triggerText] of [
   ['Use Hurry Up 10m to answer this: why is CI red?', 600000, 'Hurry Up'],
   ['Please use HURRY UP to review the quota code within 10 minutes.', 600000, 'HURRY UP']
 ])
-  test(`embedded directive cannot activate: ${prompt.slice(0, 55)}`, () => {
-    assert.equal(read(prompt).status, 'inactive');
+  test(`only a complete first-line directive can activate: ${prompt.slice(0, 55)}`, () => {
+    assert.equal(read(prompt, { grammar: 'hurry-up-reading/8' }).status, 'inactive');
+    if (['Please use HURRY-UP 5 hours', 'Use hurry up for 10 minutes'].includes(prompt))
+      assert.deepEqual(interpret(prompt).limits, { timeMs });
+    else assert.equal(read(prompt).status, 'inactive');
     const text = triggerText + ' ' + timeMs + 'ms\n' + prompt;
     const r = read(text);
     assert.equal(r.status, 'active');
@@ -1422,4 +1425,20 @@ test('a replacement shortcut settles an ambiguous request and withdrawing cannot
   const other = { ...root, turn: 'always' };
   rt.prepare(other, 'HURRY UP 0m', { capabilities, defaultCap: { timeMs: 10000, alwaysOn: true } });
   assert.equal(rt.clarify(other, 'reply', 'no limit').closed, undefined);
+});
+
+test('grammar 8 redelivery keeps old inactive readings and still validates shortcut evidence exactly', () => {
+  const grammar = 'hurry-up-reading/8';
+  for (const prompt of ['Use hurry up for 4 hours.', 'PERSIST 5m!', 'HURRY UP 10m.']) {
+    const rt = runtime(),
+      r = read(prompt, { grammar });
+    assert.equal(r.status, 'inactive');
+    const saved = rt.prepare(root, prompt, { capabilities, enabled: false });
+    rt.store.transaction(root, () => ({ value: { ...saved, enabled: true, grammar, reading: r, digest: hash(r) } }));
+    assert.equal(rt.prepare(root, prompt, { capabilities }).state, null);
+  }
+  const prompt = 'PERSIST 10m';
+  const i = intentOf(read(prompt, { grammar }), prompt);
+  assert.equal(i.grammar, grammar);
+  assert.throws(() => validateIntent({ ...i, limits: { timeMs: 1000 } }), { code: 'intent-evidence' });
 });

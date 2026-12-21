@@ -1,5 +1,5 @@
 import { describeLimit } from './intent.mjs';
-import { PRICE_UNAVAILABLE, clockSnapshot } from './core.mjs';
+import { PRICE_UNAVAILABLE, clockSnapshot, formatClock, pricingRemedy } from './core.mjs';
 
 export const CONTROL_NAME = 'hurryup_control',
   CLOCK_NAME = 'hurryup_clock',
@@ -24,19 +24,31 @@ const MODE_TEXT = {
   immediate: 'kill (the run and its helpers are cancelled at the limit)'
 };
 // The announcement of a request closed at the clarification cap (runtime.mjs clarify): no reply answered its question.
-export const CLOSED_TEXT =
-  'HURRYUP: Hurry Up stopped asking: no answer to its question named a limit it could read, so this request has no Hurry Up limit. Continue the task normally; do not call hurryup_status.';
+const capped = example =>
+  `HURRYUP: Hurry Up stopped asking after eight unclear replies. Task work is blocked. Send a fresh request with ${example} on line one and the task below. For ordinary work, start a new request without a limit or send HURRY UP OFF yourself in the main conversation to unblock the current request.`;
+export const CLOSED_TEXT = capped('HURRY UP 30m or PERSIST 30m $2');
+export const closedText = (receipt, capabilities = receipt.state.capabilities) =>
+  receipt.state.capabilities.usage && capabilities.usage ? CLOSED_TEXT : capped('HURRY UP 30m');
+export function revisionText(receipt) {
+  const last = receipt.revisions?.at(-1);
+  if (!last || receipt.closed) return '';
+  const result = last.reason ? `Limit unchanged. ${last.reason}` : `${last.action} applied. Updated totals and remaining allowance`;
+  return `HURRYUP: ${result}\n${formatClock(receipt.state)}`;
+}
 /** The one announcement of a receipt's reading. It states what Hurry Up enforces; the model cannot change it. */
-export function announce(receipt, { now, cliOnly = false, statusBinding = false, child = false } = {}) {
+export function announce(receipt, { now, cliOnly = false, statusBinding = false, child = false, capabilities } = {}) {
   const r = receipt.reading,
     s = receipt.state;
-  if (!s || r.status === 'inactive') return '';
+  if (!s || r.status === 'inactive')
+    return receipt.activationRequested && receipt.disabledReason ? 'HURRYUP: ' + receipt.disabledReason : '';
+  const hostNote = receipt.hostNote !== receipt.configNote ? receipt.hostNote : null;
+  const configNote = receipt.configNote ? ' Settings warning: ' + receipt.configNote + '.' : '';
   if (receipt.closed?.reason === 'user-withdrawn')
     return 'HURRYUP: The user has withdrawn the Hurry Up limit. Continue the task normally; do not call hurryup_status.';
   if (receipt.closed?.reason === 'recovered') return '';
-  if (receipt.closed) return CLOSED_TEXT;
+  if (receipt.closed) return closedText(receipt, capabilities);
   if (receipt.hostIssue)
-    return `HURRYUP: ${receipt.hostNote ? `Hurry Up has not been tested with ${receipt.hostNote}. ` : ''}Blocked until resolved: ${receipt.hostIssue}`;
+    return `HURRYUP: ${hostNote ? `Hurry Up has not been tested with ${hostNote}. ` : ''}Blocked until resolved: ${receipt.hostIssue}${configNote}`;
   const ago = now ? Math.max(0, Math.round((now.wall - receipt.received.wall) / 1000)) : 0;
   if (child)
     return `HURRYUP: You are a helper sharing the user's Hurry Up limit from your first moment${receipt.awaiting ? ' (the root is waiting for the user; do no task work)' : ''}. Do not reset it. Return useful results to your parent.`;
@@ -59,7 +71,8 @@ export function announce(receipt, { now, cliOnly = false, statusBinding = false,
   const status = cliOnly
     ? 'Run hurry-up clock or hurry-up status --current (use node ~/.hurry-up/bin/hurry-up.mjs in place of hurry-up when the CLI is off PATH)'
     : `Call hurryup_status${statusBinding ? ` with binding ${receipt.binding}` : ''}`;
-  return `HURRYUP: Active limit: ${limit} (clock started at receipt, ${ago}s ago).${floor}${s.intent.approximate ? ' Approximate wording is a label only; the stated number is enforced.' : ''}${s.issues.includes(PRICE_UNAVAILABLE) ? ' Estimated cost is priced from the model the host reports.' : ''} Mode: ${MODE_TEXT[s.intent.mode]}. Helpers share it. If this is not what the user meant, ask the user before starting; you cannot change the limit yourself. ${status} to check remaining allowance.${receipt.hostNote ? ` Hurry Up has not been tested with ${receipt.hostNote}${blocked.length ? '.' : ' and enforces this limit anyway.'}` : ''}${blocked.length ? ` Blocked until resolved: ${blocked.join(' ')}` : ''}`;
+  const revised = revisionText(receipt);
+  return `HURRYUP: Active limit: ${limit} (clock started at receipt, ${ago}s ago).${floor}${s.intent.approximate ? ' Approximate wording is a label only; the stated number is enforced.' : ''}${s.issues.includes(PRICE_UNAVAILABLE) ? ' ' + pricingRemedy(s.pricingFailure) : ''} Mode: ${MODE_TEXT[s.intent.mode]}. Helpers share it. If this is not what the user meant, ask the user before starting; you cannot change the limit yourself. ${status} to check remaining allowance.${configNote}${hostNote ? ` Hurry Up has not been tested with ${hostNote}${blocked.length ? '.' : ' and enforces this limit anyway.'}` : ''}${blocked.length ? ` Blocked until resolved: ${blocked.join(' ')}` : ''}${revised ? '\n' + revised : ''}`;
 }
 
 export function reserveText(state) {

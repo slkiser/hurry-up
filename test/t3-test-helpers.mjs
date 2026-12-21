@@ -54,6 +54,12 @@ function t3(dir, { migrations = SCHEMA.migrations, renamed = [] } = {}) {
   return {
     stateDir,
     db,
+    thread: (thread, payload, project = 'project') =>
+      db
+        .prepare(
+          `INSERT INTO ${P}threads (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json) VALUES (?, ?, '', 'p', 'default', 'default', ?, ?, ?)`
+        )
+        .run(thread, project, at, at, JSON.stringify(payload)),
     providerThread: ({ id, thread, native, driver = 'claudeAgent', instance = driver }) =>
       db
         .prepare(
@@ -69,7 +75,7 @@ function t3(dir, { migrations = SCHEMA.migrations, renamed = [] } = {}) {
           instance
         ),
     // delegatedTaskId: the follow-up task a run of a helper's thread answers.
-    run: ({ id, thread, ordinal, providerThread, status = 'running', message, delegatedTaskId }) => {
+    run: ({ id, thread, ordinal, providerThread, status = 'running', message, delegatedTaskId, metadata }) => {
       db.prepare(
         `INSERT INTO ${P}runs (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json) VALUES (?, ?, ?, 'p', ?, ?, ?, ?)`
       ).run(
@@ -79,7 +85,15 @@ function t3(dir, { migrations = SCHEMA.migrations, renamed = [] } = {}) {
         providerThread,
         status,
         at,
-        JSON.stringify({ id, threadId: thread, ordinal, userMessageId: message, status, ...(delegatedTaskId ? { delegatedTaskId } : {}) })
+        JSON.stringify({
+          ...metadata,
+          id,
+          threadId: thread,
+          ordinal,
+          userMessageId: message,
+          status,
+          ...(delegatedTaskId ? { delegatedTaskId } : {})
+        })
       );
       attempt(id, thread, 1, providerThread, 'initial');
     },
@@ -131,12 +145,13 @@ function turn(
     instance,
     id = `m-${run}`,
     delegatedTaskId,
+    metadata,
     ...message
   }
 ) {
   if (!store.db.prepare('SELECT 1 FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = ?').get(`pt-${thread}`))
     store.providerThread({ id: `pt-${thread}`, thread, native, driver, instance });
-  store.run({ id: run, thread, ordinal, providerThread: `pt-${thread}`, message: id, delegatedTaskId });
+  store.run({ id: run, thread, ordinal, providerThread: `pt-${thread}`, message: id, delegatedTaskId, metadata });
   store.message({ id, thread, run, text, ...message });
 }
 // T3's desktop app: an Electron archive whose package.json names the build, and the server command line that runs from it.

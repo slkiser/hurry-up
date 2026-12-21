@@ -2,17 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, truncateSync, existsSync, unlinkSync, mkdirSync, symlinkSync, copyFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
-import { install, uninstall, recover, liveStatus } from '../installer/lifecycle.mjs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { install, uninstall, recover, status, liveStatus } from '../installer/lifecycle.mjs';
 import { contract, t3Profile } from '../integrations/registry.mjs';
 import { Controller, emptyTokens, exclusiveTokens } from '../integrations/common.mjs';
 import { syncTranscript } from '../integrations/transcript.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { handle } from '../integrations/antigravity.mjs';
 import { T3_DRIVERS, t3Turn, t3Work, t3Delegating, t3Reconcile } from '../integrations/t3.mjs';
-import { hash } from '../src/value.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
 import { REMOVING } from '../src/runtime.mjs';
+import { trustCodexHooks as trust } from './fixtures/codex-approval.mjs';
 import { isolateConfig, testClock } from './product-harness.mjs';
 import { temp, t3, turn, app, nextCall } from './t3-test-helpers.mjs';
 
@@ -20,21 +21,7 @@ const delegate = 'mcp__t3-code__delegate_task';
 const task = 'Check the parser.';
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, data) => writeFileSync(file, JSON.stringify(data));
-// The declarations returned for installed command hooks by Codex app-server hooks/list.
-function trust(home, file = join(home, 'hooks.json')) {
-  const hooks = json(file).hooks;
-  const config = join(home, 'config.toml');
-  const lines = ['[features]', 'codex_hooks = true'];
-  for (const [name, [group]] of Object.entries(hooks)) {
-    const event_name = name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
-    const [handler] = group.hooks;
-    const command = process.platform === 'win32' ? handler.commandWindows : handler.command;
-    const digest = hash({ event_name, hooks: [{ type: 'command', command, timeout: name === 'SessionEnd' ? 3 : 10, async: false }] });
-    lines.push('[hooks.state.' + JSON.stringify(file + ':' + event_name + ':0:0') + ']', 'trusted_hash = "sha256:' + digest + '"');
-  }
-  writeFileSync(config, lines.join('\n') + '\n');
-  return config;
-}
+
 function server(t) {
   const cwd = temp(t),
     db = t3(cwd),
@@ -147,7 +134,10 @@ test('Antigravity delegates to a trusted Codex installation, sharing a single li
   );
   const clock = await child.c.command(helper, 'exec_command', { cmd: 'hurry-up clock' });
   assert.match(clock.text, /2 active/);
-  const answer = spawnSync(process.execPath, [resolve('bin/hurry-up.mjs'), 'clock'], { env: f.deps.env, encoding: 'utf8' });
+  const answer = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/hurry-up.mjs', import.meta.url)), 'clock'], {
+    env: f.deps.env,
+    encoding: 'utf8'
+  });
   assert.equal(answer.status, 0, answer.stderr);
   assert.equal(answer.stdout.trim(), clock.text);
   assert.equal((await tool(delegate, { task })).hookSpecificOutput.permissionDecision, 'deny');
@@ -238,6 +228,10 @@ test('T3 notes are scoped to target installation, reconcile once across profiles
   f.record(child);
   t3Reconcile(child.c, h);
   assert.deepEqual(f.pending(p), []);
+  const helper = status(child.options, f.deps);
+  assert.equal(helper.active, true);
+  assert.equal(helper.foreignClaims, true);
+  assert.ok(helper.actions.some(a => /helper request/.test(a)));
   assert.throws(() => uninstall(child.options, f.deps), { code: 'active' });
   p.c.finish(b, 'finished');
   assert.throws(() => uninstall(child.options, f.deps), { code: 'active' });
@@ -335,6 +329,7 @@ test('T3 refuses ambiguous, remote, disabled, mismatched and unsupported targets
   denied();
   const child = f.add('codex', { approve: false });
   denied();
+  assert.equal(f.call(p, b, 'delegate_task', { task, target, isolation: 'worktree' }).unjoinable, true);
   const config = trust(child.home),
     clean = readFileSync(config, 'utf8');
   assert.equal(f.admit(p, b, target).unjoinable, undefined);
@@ -347,7 +342,12 @@ test('T3 refuses ambiguous, remote, disabled, mismatched and unsupported targets
     { providerInstanceId: 'other' }
   ])
     denied(to);
+  // A trusted global account still cannot delegate into a checkout that disables hooks.
+  mkdirSync(join(f.cwd, '.codex'), { recursive: true });
+  const checkout = join(f.cwd, '.codex', 'config.toml');
+  writeFileSync(checkout, '[features]\ncodex_hooks = false\n');
   assert.equal(f.call(p, b, 'delegate_task', { task, target, isolation: 'worktree' }).unjoinable, true);
+  unlinkSync(checkout);
   for (const bad of [
     clean.replace('true', 'false'),
     clean.replace('sha256:', 'sha256:bad'),
@@ -713,3 +713,209 @@ test('T3 verifies the installed target Node executable and every recorded hook i
   write(file, settings);
   assert.equal(f.admit(p, b, target).unjoinable, true);
 });
+
+test('a bogus bootstrap hash cannot hide a missing Claude target payload', async t => {
+  const { targetFor } = await import('../integrations/t3-target.mjs');
+  const f = server(t),
+    p = f.add('ag'),
+    b = f.start(p),
+    child = f.add('claude'),
+    file = join(child.dir, 'receipt.json'),
+    receipt = json(file);
+  const find = () => targetFor(p.c, b, { providerInstanceId: 'claude' }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+  assert.equal(find().installations.length, 1);
+  write(file, { ...receipt, bootstrapHash: 'bogus' });
+  unlinkSync(join(receipt.payload, 'integrations', 'entry.mjs'));
+  assert.match(find().issue, /missing or changed Hurry Up payload/);
+});
+
+test('worktree targets require a verified global profile and respect checkout overrides even for the caller', async t => {
+  const { targetFor } = await import('../integrations/t3-target.mjs');
+  const f = server(t),
+    p = f.add('ag'),
+    b = f.start(p);
+  const find = (instance, caller = p, binding = b) =>
+    targetFor(caller.c, binding, { providerInstanceId: instance }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+  f.add('claude', { scope: 'project' });
+  assert.match(find('claude').issue, /global/);
+  f.add('claude');
+  assert.equal(find('claude').installations.length, 1);
+  write(join(f.cwd, '.claude', 'settings.local.json'), { disableAllHooks: true });
+  assert.match(find('claude').issue, /disabled/);
+  const codex = f.add('codex', { approve: false });
+  assert.ok(find('codex').issue.includes('CODEX_HOME='));
+  assert.ok(find('codex').issue.includes(codex.home));
+  trust(codex.home);
+  assert.equal(find('codex').installations[0].scope, 'global');
+  mkdirSync(join(f.cwd, '.codex'), { recursive: true });
+  writeFileSync(join(f.cwd, '.codex', 'config.toml'), '[features]\nhooks = false\n');
+  assert.match(find('codex').issue, /disabled/);
+  writeFileSync(join(codex.dir, 'codex-hook.mjs'), 'changed');
+  assert.match(find('codex').issue, /bootstrap/);
+  writeFileSync(join(p.dir, 'journal.json'), '{}');
+  assert.match(find('ag').issue, /journal/);
+});
+
+test(
+  'Codex sharing one hooks file checks the shadow home approval and binary independently',
+  { skip: process.platform === 'win32' },
+  async t => {
+    const { targetFor } = await import('../integrations/t3-target.mjs');
+    const f = server(t),
+      p = f.add('ag'),
+      b = f.start(p);
+    const child = f.add('codex');
+    const shadow = join(f.cwd, "shadow 'home"),
+      executable = join(f.cwd, 'custom codex');
+    mkdirSync(shadow);
+    symlinkSync(join(child.home, 'hooks.json'), join(shadow, 'hooks.json'));
+    f.instances.codex.config.shadowHomePath = shadow;
+    f.instances.codex.config.binaryPath = executable;
+    write(f.settings, { providerInstances: f.instances });
+    const check = () => targetFor(p.c, b, { providerInstanceId: 'codex' }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+    assert.ok(check().issue.includes(executable));
+    assert.match(check().issue, /shadow .*home/);
+    const options = { ...child.options, shadowHomePath: shadow, executable };
+    install(options, f.deps);
+    const states = () => status(child.options, f.deps).approvals.map(a => a.state);
+    assert.deepEqual(states(), ['approved (awaiting first use)', 'approval required (0/7)']);
+    const config = trust(shadow);
+    assert.equal(check().installations.length, 1);
+    assert.deepEqual(states(), ['approved (awaiting first use)', 'approved (awaiting first use)']);
+    const original = readFileSync(config, 'utf8');
+    writeFileSync(config, original.replace('trusted_hash', 'enabled = false\ntrusted_hash'));
+    assert.equal(states()[1], 'disabled');
+    assert.match(check().issue, /disabled/);
+    writeFileSync(config, '[broken');
+    assert.equal(states()[1], 'cannot verify');
+    assert.match(check().issue, /cannot verify/);
+  }
+);
+
+test('legacy direct Codex hooks verify before migrating in place with unrelated hooks on both sides', async t => {
+  const { hookEdits } = await import('../integrations/registration.mjs');
+  const { targetFor } = await import('../integrations/t3-target.mjs');
+  const f = server(t),
+    p = f.add('ag'),
+    b = f.start(p);
+  const child = f.add('codex');
+  const receiptPath = join(child.dir, 'receipt.json'),
+    receipt = json(receiptPath);
+  const direct = hookEdits('codex', child.home, receipt.payload, join(child.dir, 'installation.json'));
+  const file = join(child.home, 'hooks.json'),
+    hooks = json(file).hooks;
+  for (const edit of direct) hooks[edit.path[1]] = [edit.value];
+  write(file, { hooks });
+  receipt.edits = [...direct, ...receipt.edits.filter(e => e.kind !== 'json-array')];
+  delete receipt.bootstrapHash;
+  write(receiptPath, receipt);
+  for (const name of ['current.json', 'codex-hook.mjs']) unlinkSync(join(child.dir, name));
+  trust(child.home);
+  const find = () => targetFor(p.c, b, { providerInstanceId: 'codex' }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+  assert.equal(find().installations.length, 1);
+  for (const group of Object.values(hooks)) {
+    group.unshift({ hooks: [{ command: 'before' }] });
+    group.push({ hooks: [{ command: 'after' }] });
+  }
+  write(file, { hooks });
+  const before = readFileSync(join(child.home, 'config.toml'), 'utf8');
+  assert.equal(install({ ...child.options, dryRun: true }, f.deps).approvalImpact, 'approval required');
+  install(child.options, f.deps);
+  for (const group of Object.values(json(file).hooks)) {
+    assert.equal(group.length, 3);
+    assert.equal(group[0].hooks[0].command, 'before');
+    assert.match(group[1].hooks[0].command, /codex-hook\.mjs/);
+    assert.equal(group[2].hooks[0].command, 'after');
+  }
+  assert.equal(readFileSync(join(child.home, 'config.toml'), 'utf8'), before);
+  assert.match(find().issue, /approval required/);
+});
+
+test('A verified local relay crosses installed Claude and Codex profiles on one T3 server', t => crossProfileRelay(t, false));
+test('A verified local relay crosses installed profiles via a symlink', t => crossProfileRelay(t, true));
+
+async function crossProfileRelay(t, alias) {
+  const f = server(t),
+    lead = f.add('claude'),
+    target = f.add('codex');
+  if (alias) {
+    const path = join(f.cwd, 'linked-state');
+    symlinkSync(f.db.stateDir, path, process.platform === 'win32' ? 'junction' : 'dir');
+    target.c.t3Found.stateDir = path;
+  }
+  const top = { lineage: { parentThreadId: null, relationshipToParent: null } };
+  f.db.thread('thread-a', top);
+  f.db.thread('thread-b', top);
+  f.start(lead, 'Start a review.');
+  const text = 'HURRY UP 5m\nCheck the changes.';
+  await hook(lead.c, {
+    hook_event_name: 'PreToolUse',
+    session_id: 'session-a',
+    prompt_id: 'p1',
+    cwd: f.cwd,
+    tool_name: 'mcp__t3-code__t3_thread_launch',
+    tool_use_id: 'launch',
+    tool_input: { message: text }
+  });
+  turn(f.db, {
+    thread: 'thread-b',
+    native: 'session-b',
+    run: 'run-b',
+    instance: target.instance,
+    driver: target.driver,
+    text,
+    createdBy: 'agent',
+    creationSource: 'mcp',
+    senderThreadId: 'thread-a'
+  });
+  const input = { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', turn_id: 'b', cwd: f.cwd, prompt: text };
+  const result = await hook(target.c, input);
+  assert.match(result.systemMessage, /5m/);
+  assert.equal(target.c.runtime.read(target.c.lookup('session-b').root).intent.limits.timeMs, 300000);
+  assert.equal(lead.c.runtime.read(lead.c.lookup('session-a').root), null);
+}
+
+for (const host of ['ag', 'claude', 'codex']) {
+  test(host + ' refuses a verified spend relay after a provider switch and keeps refusing later tools', async t => {
+    const f = server(t),
+      owner = f.add(host === 'codex' ? 'claude' : 'codex'),
+      other = f.add(host);
+    f.db.thread('thread-a', { lineage: { parentThreadId: null, relationshipToParent: null } });
+    const original = f.start(owner, 'Review.');
+    const moved = await f.restart(other, 'away');
+    const prompt = 'HURRY UP $2';
+    f.db.message({
+      thread: 'thread-a',
+      run: 'run-1',
+      id: 'relay',
+      text: prompt,
+      createdBy: 'agent',
+      creationSource: 'mcp',
+      linkedSender: { environmentId: 'remote', threadId: 'lead', title: 'Lead' }
+    });
+    const event = { conversationId: moved.session, workspacePaths: [f.cwd], transcriptPath: join(f.cwd, 'transcript') };
+    const input = { session_id: moved.session, cwd: f.cwd, turn_id: '1', prompt_id: '1' };
+    let message;
+    if (host === 'ag') {
+      write(event.transcriptPath, { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: prompt });
+      const result = await handle(other.c, { ...event, hook_event_name: 'PreInvocation', invocationNum: 0, initialNumSteps: 2 });
+      message = result.injectSteps[0].ephemeralMessage;
+    } else {
+      const result = await hook(other.c, { ...input, hook_event_name: 'UserPromptSubmit', prompt });
+      message = result.hookSpecificOutput.additionalContext;
+    }
+    assert.match(message, /blocked.*(?:cost|spend)/i);
+    const receipt = owner.c.runtime.receipt(original.root);
+    assert.match(receipt.state.issues.join(' '), host === 'ag' ? /per-request usage/i : /prior spend/i);
+    assert.equal(receipt.baseline, undefined);
+    for (let i = 1; i <= 2; i++) {
+      const decision =
+        host === 'ag'
+          ? (await handle(other.c, { ...event, hook_event_name: 'PreToolUse', stepIdx: i, toolCall: { name: 'read_file', args: {} } }))
+              .decision
+          : (await hook(other.c, { ...input, hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, tool_use_id: 'tool-' + i }))
+              .hookSpecificOutput.permissionDecision;
+      assert.equal(decision, 'deny');
+    }
+  });
+}

@@ -9,14 +9,17 @@ import {
   explicitRequest,
   collectingDriver
 } from './common.mjs';
-import { read as readRequest, withdrawal, describeLimit } from '../src/intent.mjs';
+import { read as readRequest, withdrawal, revisionCommand, describeLimit } from '../src/intent.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, relative, isAbsolute } from 'node:path';
 import { check, hash } from '../src/value.mjs';
-import { reserveText } from '../src/semantic.mjs';
+import { reserveText, revisionText } from '../src/semantic.mjs';
 import { limited } from '../src/runtime.mjs';
-import { toolKey, syncTranscript, readTranscript, claudeProvider, transcriptVersion, namedModel, readCodexHelper } from './transcript.mjs';
+import { timeLeft, setDeadline, DEADLINE_RESERVE_MS } from '../src/store.mjs';
+import { toolKey, syncTranscript, claudeProvider, transcriptVersion, namedModel, readCodexHelper } from './transcript.mjs';
 import {
+  metadata,
+  waitForCodexHeader,
   codexParticipant,
   codexVersion,
   startCodexChild,
@@ -40,7 +43,7 @@ import {
   clearCodexTerminals,
   TERMINAL_OPEN_ISSUE
 } from './codex-lifecycle.mjs';
-import { t3Turn, t3Work, t3Delegating, t3Joined, t3Reconcile, t3Housekeeping, T3_KEPT } from './t3.mjs';
+import { t3Turn, t3Work, t3Sending, t3Delegating, t3Joined, t3Reconcile, t3Housekeeping, T3_KEPT } from './t3.mjs';
 import { delegationRefusal, clockSnapshot, PRICE_UNAVAILABLE } from '../src/core.mjs';
 
 function codexConfirmation(receipt) {
@@ -71,7 +74,7 @@ function localTool(name) {
 function hostModel(host, input, args, env = process.env) {
   try {
     if (host === 'codex' && typeof input.model === 'string' && input.transcript_path) {
-      const provider = readTranscript(input.transcript_path).records.find(r => r.type === 'session_meta')?.payload?.model_provider;
+      const provider = metadata(input)?.model_provider;
       return typeof provider === 'string' ? { provider, model: input.model } : null;
     }
     const named = host === 'claude' ? ((args ?? '').match(/(?:^| )--model(?=[= ]|$)/g)?.length ?? 0) : 0;
@@ -142,9 +145,24 @@ export function grokInstalled(install, cwd) {
 
 /** Native command-hook handler shared only where the two hosts publish matching fields. */
 export async function hook(c, input) {
+  if (c.install.host !== 'codex' || input.hook_event_name !== 'SessionEnd') return commandHook(c, input);
+  // Codex caps this one hook at three seconds, including Node startup. The
+  // standalone entry's deadline is relative to process start. Preserve tighter limits.
+  const now = performance.now(),
+    prior = now + timeLeft(Infinity) + DEADLINE_RESERVE_MS;
+  setDeadline(Math.min(prior, Number.isFinite(prior) ? 2700 : now + 2700));
+  try {
+    return await commandHook(c, input);
+  } finally {
+    setDeadline(prior);
+  }
+}
+async function commandHook(c, input) {
   const host = c.install.host,
     name = input.hook_event_name;
   check(['codex', 'claude'].includes(host) && typeof name === 'string', 'hook', 'Invalid command-hook input.');
+  const received = name === 'UserPromptSubmit' ? c.runtime.now() : undefined;
+  if (host === 'codex') await waitForCodexHeader(input);
   if (name === 'SessionEnd') {
     // SessionEnd has no reliable prompt identity and may arrive without Stop after a host error or user exit. It ends this
     // root. Helpers run inside the host process, so they end with it: a helper the host stopped without SubagentStop (Claude
@@ -165,16 +183,18 @@ export async function hook(c, input) {
       host === 'claude' ? ['prompt_input_exit', 'logout', 'other'].includes(input.reason) : !['clear', 'resume'].includes(input.reason);
     // A Codex session's helpers of earlier requests run in the same process: they end with it too, each read once more for its
     // own request (codex-lifecycle.mjs).
+    // Settlement and usage can still arrive on a finished participant. Commit the root's
+    // finish before optional transcript reconciliation can exhaust Codex's short deadline.
+    if (host === 'codex') c.finish(binding, identity);
     if (host === 'codex' && ends) await endCodexHelpers(c, binding, identity);
     if (ends) await c.endHelpers(binding, identity);
     if (host === 'codex' && ends) clearCodexTerminals(c, input.session_id);
     await syncTranscript(c, binding, input);
-    c.finish(binding, identity);
+    if (host !== 'codex') c.finish(binding, identity);
     return {};
   }
   const session = input.session_id,
     turn = host === 'codex' ? input.turn_id : input.prompt_id;
-  const received = name === 'UserPromptSubmit' ? c.runtime.now() : undefined;
   const participant = host === 'codex' ? codexParticipant(input) : (input.agent_id ?? session);
   // T3 Code's own background calls through Codex (titles, branch names, commit messages) are not the user's work: Hurry Up
   // does nothing in them (t3.mjs). Such a session never has a binding, so only a session without one is checked.
@@ -194,7 +214,7 @@ export async function hook(c, input) {
     c.noteHost(host === 'claude' ? transcriptVersion(input.transcript_path) : (c.runningVersion() ?? codexVersion(input)));
     // Inside T3 Code a root turn is read from T3's records (t3.mjs): the user's own message is read for limits; a turn T3
     // starts to continue the request (a delegated task's result, a notice, a resume) continues it; a delegated task's first
-    // turn joins the request it was started in; an agent's message is new work never read for limits; anything Hurry Up
+    // turn joins the request it was started in; a verified relay can arm an unarmed root; anything Hurry Up
     // cannot match refuses a limit. Validate a T3 helper again on each follow-up.
     const existingHelper = c.lookup(participant);
     const t3 = input.agent_id || (existingHelper?.parent && !existingHelper.t3) ? null : await t3Turn(c, input, participant);
@@ -203,8 +223,15 @@ export async function hook(c, input) {
     // user or an agent for it.
     const notified =
       !input.agent_id &&
-      host === 'claude' &&
-      input.prompt.startsWith('<task-notification>') &&
+      ((host === 'claude' && input.prompt.startsWith('<task-notification>')) ||
+        ((revisionCommand(input.prompt) || withdrawal(input.prompt)) &&
+          (input.scheduledTaskId ||
+            input.scheduled_task_id ||
+            input.notification ||
+            input.senderThreadId ||
+            input.linkedSender ||
+            input.delegatedCompletion ||
+            [input.source, input.prompt_source, input.role, input.createdBy].some(origin => origin && origin !== 'user')))) &&
       !t3?.recorded &&
       !(t3?.kind && t3.kind !== 'continue');
     // A turn Hurry Up cannot match to T3's records may continue the request: one already under a limit, or waiting for the
@@ -212,7 +239,8 @@ export async function hook(c, input) {
     const kept = Boolean(t3?.issue && !notified && c.limiting(participant));
     // An agent's message never answers Hurry Up's question: while it waits, that run continues the request, still asking.
     const asked =
-      t3?.kind === 'agent' && Boolean(c.lookup(participant) && !c.lookup(participant).parent && c.question(c.lookup(participant)));
+      t3?.kind === 'agent' &&
+      Boolean(t3.from || (c.lookup(participant) && !c.lookup(participant).parent && c.question(c.lookup(participant))));
     // T3 may continue a request in a native session of its own, or in one that ran another request of the thread (t3.mjs): from
     // names the request, and that other request is over.
     const from = t3?.from,
@@ -234,11 +262,17 @@ export async function hook(c, input) {
     // A continuation, replay or steer keeps the limit. A typed answer can activate it in the same turn.
     const existing = host === 'codex' && !binding && !input.agent_id ? c.lookup(participant, turn) : null;
     const confirm = host === 'codex' && !input.agent_id && !binding && (!existing || c.question(existing));
+    let revision;
+    const onRevision = record => {
+      revision = record;
+    };
     binding ??= t3
       ? c.receive(participant, turn, t3.text ?? ((t3.issue ?? issue) ? input.prompt : ''), {
+          onRevision,
           received,
           cwd: input.cwd,
           userInput: t3.kind === 'user' || Boolean(t3.issue && !notified),
+          relayOnly: t3.relayOnly,
           steer: true,
           ...((t3.issue ?? issue) ? { issue: t3.issue ?? issue } : {}),
           ...(t3.t3 ? { t3: t3.t3 } : {}),
@@ -246,6 +280,7 @@ export async function hook(c, input) {
           ...(t3.from !== undefined ? { from: t3.from } : {})
         })
       : c.receive(participant, turn, input.prompt, {
+          onRevision,
           received,
           cwd: input.cwd,
           userInput: !notified && !input.agent_id,
@@ -253,6 +288,7 @@ export async function hook(c, input) {
           ...(issue ? { issue } : {}),
           ...(host === 'codex' && input.agent_id ? { revive: false } : {})
         });
+    if (t3?.relay && !issue) await c.armRelay(binding, t3);
     await c.select(binding, () => hostModel(host, input, c.t3()?.args) ?? c.selectedModel(binding), namedModel(host, input));
     await syncTranscript(c, binding, input);
     // A helper may have booted through the reserve or the deadline. Give it the current
@@ -263,7 +299,12 @@ export async function hook(c, input) {
     let systemMessage;
     if (guidance && !binding.parent) {
       if (host === 'claude') systemMessage = guidance;
-      else if (confirm) systemMessage = codexConfirmation(c.runtimeFor(binding).receipt(binding.root));
+      else {
+        const receipt = c.runtimeFor(binding).receipt(binding.root);
+        if (receipt.closed?.reason === 'clarification-cap') systemMessage = guidance;
+        else if (revision && receipt.revisions?.at(-1)?.turn === revision.turn) systemMessage = revisionText(receipt);
+        else if (confirm) systemMessage = codexConfirmation(receipt);
+      }
     }
     return guidance
       ? {
@@ -353,6 +394,8 @@ export async function hook(c, input) {
   // told follows from the answer: the limit, a limit already reached, or another question.
   const tool = host === 'codex' ? codexTool(input.tool_name) : input.tool_name,
     form = `form:${hash([String(turn), String(input.tool_use_id)])}`;
+  const commandKey = { sessionCommand: hash([binding.root, binding.agent, binding.turn, tool, input.tool_use_id]) };
+  if (name !== 'PreToolUse' && !t3 && !input.tool_target_is_remote && c.bindings.read(commandKey)) return {};
   if (name === 'PreToolUse' && !t3 && !input.tool_target_is_remote) {
     const command = await c.command(binding, tool, input.tool_input, {
       preview,
@@ -364,7 +407,8 @@ export async function hook(c, input) {
         await syncTranscript(c, binding, input);
       }
     });
-    if (command)
+    if (command) {
+      if (!preview) c.bindings.transaction(commandKey, () => ({ value: true }));
       return {
         hookSpecificOutput: {
           hookEventName: name,
@@ -374,13 +418,29 @@ export async function hook(c, input) {
           ...(command.text ? { additionalContext: command.text } : {})
         }
       };
+    }
   }
   const asking = !binding.parent && QUESTION_TOOLS[host]?.includes(tool) && (Boolean(c.question(binding)) || c.answered(binding, form));
   // Only the user fills in the form: Claude Code's AskUserQuestion accepts answers the agent wrote (it shows the form and
   // replaces them with the user's), and those are refused so that none can be taken for the user's.
   if (name === 'PreToolUse' && asking && host === 'claude' && prefilled(input.tool_input))
     return { hookSpecificOutput: { hookEventName: name, permissionDecision: 'deny', permissionDecisionReason: `HURRYUP: ${PREFILLED}` } };
-  // Codex send_input reaches the root as a user prompt. Protect questions and withdrawal commands from helpers and self-sends.
+  // Claude can deliver cron prompts through UserPromptSubmit without an
+  // origin field. Refuse an agent-authored control before it is scheduled.
+  if (
+    name === 'PreToolUse' &&
+    host === 'claude' &&
+    tool === 'CronCreate' &&
+    (withdrawal(input.tool_input?.prompt) || revisionCommand(input.tool_input?.prompt))
+  )
+    return {
+      hookSpecificOutput: {
+        hookEventName: name,
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'HURRYUP: Only the user can change a running limit. Do not schedule limit controls.'
+      }
+    };
+  // Codex send_input reaches the root as a user prompt. Protect controls from helpers and self-sends.
   if (name === 'PreToolUse' && host === 'codex' && toCodexRoot(tool, input.tool_input, binding)) {
     const main = binding.parent ? c.lookup(binding.parentSession ?? binding.root.session) : binding;
     if (main && !main.parent) {
@@ -388,8 +448,10 @@ export async function hook(c, input) {
       const reason = c.question(main)
         ? ROOT_WAITING
         : c.limiting(main.session) &&
-            [input.tool_input?.message, ...items, items.join(''), items.join(' '), items.join('\n')].some(withdrawal)
-          ? 'Only the user may withdraw the Hurry Up limit. Send an ordinary message to the main agent.'
+            [input.tool_input?.message, ...items, items.join(''), items.join(' '), items.join('\n')].some(
+              text => withdrawal(text) || revisionCommand(text)
+            )
+          ? 'Only the user may withdraw or change the Hurry Up limit. Send an ordinary message to the main agent.'
           : null;
       if (reason)
         return {
@@ -447,7 +509,9 @@ export async function hook(c, input) {
   const unnoted =
     executing && result.allow && t3?.work === 'delegate' && !t3.unjoinable
       ? t3Delegating(c, binding, input.tool_name, input.tool_input, input.cwd)
-      : null;
+      : executing && result.allow && t3?.unjoinable
+        ? t3Sending(c, binding, input.tool_name, input.tool_input, input.tool_use_id)
+        : null;
   if (unnoted)
     return {
       hookSpecificOutput: {
@@ -477,7 +541,7 @@ export async function hook(c, input) {
     };
   return text
     ? {
-        ...(answered && host === 'claude' ? { systemMessage: text } : {}),
+        ...(answered && (host === 'claude' || answered.capped) ? { systemMessage: text } : {}),
         hookSpecificOutput: { hookEventName: name, additionalContext: text }
       }
     : {};

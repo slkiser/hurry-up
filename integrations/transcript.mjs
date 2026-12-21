@@ -95,17 +95,24 @@ function withTranscript(path, maxSize, read) {
     closeSync(fd);
   }
 }
+// A hook can retry an incomplete header. Appending more data cannot help once the scan limit is reached.
+export const codexHeader = path => readRolloutMeta(path, { rejectOversize: true });
 // Session identity is in the first session_meta, even for a fork. Bound the scan, not the size of the growing rollout.
-export function readRolloutMeta(path) {
+export function readRolloutMeta(path, { rejectOversize = false } = {}) {
   try {
-    return withTranscript(path, Infinity, readHead);
+    return withTranscript(path, Infinity, (fd, stat) => readHead(fd, stat, rejectOversize));
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
 }
-function readHead(fd, stat) {
-  const bytes = Buffer.allocUnsafe(Math.min(stat.size, 512 * 1024));
+function readHead(fd, stat, rejectOversize) {
+  const cap = 512 * 1024;
+  const bytes = Buffer.allocUnsafe(Math.min(stat.size, cap));
+  function exhausted() {
+    check(!rejectOversize, 'transcript', 'Codex session metadata exceeds the safe header size.');
+    return null;
+  }
   let used = 0,
     start = 0,
     lines = 0;
@@ -125,10 +132,10 @@ function readHead(fd, stat) {
       } catch {
         // A damaged leading row need not hide the session identity.
       }
-      if (++lines === 256) return null;
+      if (++lines === 256) return exhausted();
     }
   }
-  return null;
+  return used < cap ? null : exhausted();
 }
 // Accounting needs a real file identity. A missing file must not establish continuity or clear an expectation.
 function readSnapshot(path) {
@@ -732,7 +739,8 @@ export async function syncTranscript(c, binding, input, { env = process.env } = 
   if (c.install.host === 'codex') noteCodexStart(c, binding, input.turn_id);
   const receipt = c.runtimeFor(binding).receipt(binding.root);
   const t3Root = binding.t3 && !binding.parent;
-  if (t3Root && receipt.baseline) rememberSession(c, binding, input.transcript_path);
+  if (t3Root && (receipt.baseline || (limited(receipt) && receipt.state.intent.limits.cost === undefined)))
+    rememberSession(c, binding, input.transcript_path);
   if (!limited(receipt) || receipt.state.intent.limits.cost === undefined) return;
   // Every turn the host started on its own to continue the request (continueRoot) is the request's too: an earlier one's last
   // usage may be written after its own last hook.
@@ -744,7 +752,10 @@ export async function syncTranscript(c, binding, input, { env = process.env } = 
         ...(binding.parent ? [] : [...(receipt.turns ?? []), binding.turn])
       ])
     ];
-  if (t3Root && receipt.armed) {
+  if (
+    t3Root &&
+    (receipt.armed || receipt.revisions?.some(r => !r.reason && r.previous.cost === undefined && r.limits.cost !== undefined))
+  ) {
     rememberSession(c, binding, input.transcript_path);
     // Each native transcript's first response covers a different session start.
     binding = { ...binding, billingSession: binding.session };

@@ -82,3 +82,19 @@ export function change(text, edit, remove = false) {
   }
   if (edit.kind === 'toml') return remove ? removeTomlTable(text, edit.path, edit.value) : (text ?? '') + edit.block;
 }
+
+// JSON hook approval keys contain the array index. Replace the single matching
+// element at its original location and leave all other bytes alone.
+export function replace(text, previous, desired) {
+  check(matches(text, previous), 'conflict', 'An owned registration changed before replacement.');
+  if (matches(text, desired)) {
+    check(canonical(previous.value) === canonical(desired.value), 'conflict', 'The replacement registration already exists.');
+    return text;
+  }
+  if (desired.kind === 'json-array') {
+    const array = findNodeAtLocation(jsonTree(text), previous.path);
+    const item = array.children.find(n => canonical(getNodeValue(n)) === canonical(previous.value));
+    return text.slice(0, item.offset) + JSON.stringify(desired.value) + text.slice(item.offset + item.length);
+  }
+  return change(change(text, previous, true), desired);
+}

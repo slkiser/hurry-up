@@ -80,3 +80,13 @@ test('installer removes reformatted Codex registration while preserving unrelate
   assert.match(readFileSync(file, 'utf8'), /keep this unrelated comment/);
   assert.equal(status(options, deps).recoveryRequired, false);
 });
+
+test('intact managed MCP markers are removed on every cycle, including after unrelated TOML', () => {
+  for (const before of ['', 'model = "keep"\n', '# keep\n\n']) {
+    let text = before;
+    for (let count = 0; count < 3; count++) {
+      text = change(change(text, edit), edit, true);
+      assert.equal(text, before);
+    }
+  }
+});

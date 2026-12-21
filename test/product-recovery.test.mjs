@@ -7,6 +7,7 @@ import { status, uninstall, recover, inspectRecords, hostProcessRunning, hostPro
 import { installerHome, installWithPayload } from './product-install.mjs';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
+import { handle as agy } from '../integrations/antigravity.mjs';
 import { clock, windowsBoot } from '../src/store.mjs';
 import { shiftedBoot, wallBoot } from './boots.mjs';
 import { main } from '../installer/cli.mjs';
@@ -389,4 +390,68 @@ test('recover clears abandoned questions even after Stop, preserving live questi
     assert.equal(c.runtime.receipt(c.receive(b.session, 'two', 'ordinary').root).state, null);
   }
   assert.equal(run(false).recovered.records.length, 0);
+});
+
+test('recover makes an active root terminal and clears stale shared routing and command locks', async t => {
+  const f = fixture(t);
+  const c = await strand(f, { wall: Date.now() - 2 * HOUR });
+  const root = c.require('abandoned').root;
+  const before = c.runtime.receipt(root);
+  const shared = [join(f.env.HURRYUP_HOME, 'command-results'), join(f.env.HURRYUP_HOME, 't3', 'a'.repeat(64))];
+  for (const directory of shared) {
+    mkdirSync(join(directory, '.lock'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(directory, '.lock', 'owner.json'), JSON.stringify({ ...clock(), pid: 2147483647, nonce: 'exited' }));
+  }
+  const result = recover(f.options, { ...f.deps, records: { processes: () => false } });
+  assert.deepEqual(result.recovered.locks.sort(), shared.sort());
+  const after = c.runtime.receipt(root);
+  for (const field of ['recovered', 'closed', 'recoveredTerminal']) assert.equal(after[field], true, field);
+  assert.deepEqual(after.state.intent, before.state.intent);
+  assert.deepEqual(after.state.totals, before.state.totals);
+  for (const field of ['ledger', 'expected', 'events', 'elapsed']) {
+    assert.notEqual(before.state[field], undefined);
+    assert.deepEqual(after.state[field], before.state[field], field);
+  }
+});
+
+test('a recovered Claude turn denies a bound tool retry and permits a fresh user request', async t => {
+  const f = fixture(t);
+  const c = await strand(f, { wall: Date.now() - 2 * HOUR });
+  const turn = { session_id: 'abandoned', prompt_id: 'turn' };
+  const edit = { ...turn, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_use_id: 'edit' };
+  assert.notEqual((await hook(c, edit)).hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(recover(f.options, { ...f.deps, records: { processes: () => false } }).recovered.records.length, 1);
+  const retry = (await hook(c, edit)).hookSpecificOutput;
+  assert.equal(retry.permissionDecision, 'deny');
+  assert.match(retry.permissionDecisionReason, /This request was recovered\. Send a new request to continue\./);
+  assert.deepEqual(await hook(c, { ...turn, hook_event_name: 'Stop' }), {});
+  await hook(c, { ...turn, prompt_id: 'fresh', hook_event_name: 'UserPromptSubmit', prompt: 'Start again.' });
+  const fresh = await hook(c, { ...edit, prompt_id: 'fresh', tool_use_id: 'new-edit' });
+  assert.notEqual(fresh.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('Antigravity denies a tool retry on an inactive participant after recovery', async t => {
+  const f = fixture(t, 'antigravity');
+  const c = new Controller(f.config, { now: () => ({ ...clock(), wall: Date.now() - 2 * HOUR }) });
+  c.t3Found = null;
+  c.receive('abandoned', 'turn', 'HURRY UP 5m');
+  const tool = { conversationId: 'abandoned', hook_event_name: 'PreToolUse', stepIdx: 2, toolCall: { name: 'run_command', args: {} } };
+  assert.deepEqual(await agy(c, tool), {});
+  assert.equal(recover(f.options, { ...f.deps, records: { processes: () => false } }).recovered.records.length, 1);
+  const retry = await agy(c, tool);
+  assert.equal(retry.decision, 'deny');
+  assert.match(retry.reason, /This request was recovered\. Send a new request to continue\./);
+});
+
+test('repair and recovery commands quote custom profile and project paths and retain the chosen threshold', t => {
+  const { options, deps, dir } = installerHome(t, 'claude', 'hurryup-repair-');
+  const project = join(dir, "work 'one"),
+    hostHome = join(project, ".custom 'profile");
+  const selected = { ...options, scope: 'project', project, hostHome };
+  installWithPayload(selected, deps);
+  const s = status(selected, { ...deps, records: { olderThanMinutes: 12 } });
+  const quote = path => "'" + path.replaceAll("'", "'\\''") + "'";
+  const target = '--host claude --scope project --yes --host-home ' + quote(hostHome) + ' --project ' + quote(project);
+  assert.equal(s.recoverCommand, 'hurry-up recover ' + target + ' --older-than 12');
+  assert.equal(s.repairCommand, 'hurry-up update ' + target);
 });
