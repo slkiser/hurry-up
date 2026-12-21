@@ -278,6 +278,33 @@ export function tick(s, c) {
   whole(s.elapsed, 'elapsed time');
   s.clock = { ...c };
 }
+// A human control changes only the totals. Keep the shared ledger, in-flight
+// work, participant ownership and loop guard, including a non-budget stop.
+export function reviseLimits(s, intent, clock) {
+  tick(s, clock);
+  s.intent = validateIntent(intent);
+  if (intent.limits.cost === undefined) {
+    s.issues = s.issues.filter(
+      issue => ![PRICE_UNAVAILABLE, COST_UNSUPPORTED, COST_UNSUPPORTED + ' Use a time target instead.', FREE_TARGET].includes(issue)
+    );
+  } else {
+    if (!s.price && !s.issues.includes(PRICE_UNAVAILABLE)) s.issues.push(PRICE_UNAVAILABLE);
+    checkTarget(s, s.price);
+  }
+  s.triggered = Boolean(s.loopStopped) || reached(intent.rule, values(s));
+  const root = s.people[s.root.agent];
+  if (!root.active) {
+    root.active = true;
+    root.epoch = (root.epoch ?? 0) + 1;
+  }
+  for (const person of Object.values(s.people)) {
+    person.stages = {};
+    if (!s.triggered) {
+      person.reports = person.refused = 0;
+      if (person.active) person.stop = null;
+    }
+  }
+}
 export function values(s, cost = total(s.ledger, s.expected)) {
   const v = {},
     l = s.intent.limits;

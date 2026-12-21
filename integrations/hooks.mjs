@@ -9,11 +9,11 @@ import {
   explicitRequest,
   collectingDriver
 } from './common.mjs';
-import { read as readRequest, withdrawal, describeLimit } from '../src/intent.mjs';
+import { read as readRequest, withdrawal, revisionCommand, describeLimit } from '../src/intent.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, relative, isAbsolute } from 'node:path';
 import { check, hash } from '../src/value.mjs';
-import { reserveText } from '../src/semantic.mjs';
+import { reserveText, revisionText } from '../src/semantic.mjs';
 import { limited } from '../src/runtime.mjs';
 import { timeLeft, setDeadline, DEADLINE_RESERVE_MS } from '../src/store.mjs';
 import { toolKey, syncTranscript, claudeProvider, transcriptVersion, namedModel, readCodexHelper } from './transcript.mjs';
@@ -223,8 +223,15 @@ async function commandHook(c, input) {
     // user or an agent for it.
     const notified =
       !input.agent_id &&
-      host === 'claude' &&
-      input.prompt.startsWith('<task-notification>') &&
+      ((host === 'claude' && input.prompt.startsWith('<task-notification>')) ||
+        (revisionCommand(input.prompt) &&
+          (input.scheduledTaskId ||
+            input.scheduled_task_id ||
+            input.notification ||
+            input.senderThreadId ||
+            input.linkedSender ||
+            input.delegatedCompletion ||
+            [input.source, input.prompt_source, input.role, input.createdBy].some(origin => origin && origin !== 'user')))) &&
       !t3?.recorded &&
       !(t3?.kind && t3.kind !== 'continue');
     // A turn Hurry Up cannot match to T3's records may continue the request: one already under a limit, or waiting for the
@@ -286,7 +293,12 @@ async function commandHook(c, input) {
     let systemMessage;
     if (guidance && !binding.parent) {
       if (host === 'claude') systemMessage = guidance;
-      else if (confirm) systemMessage = codexConfirmation(c.runtimeFor(binding).receipt(binding.root));
+      else {
+        const receipt = c.runtimeFor(binding).receipt(binding.root);
+        if (receipt.closed?.reason === 'clarification-cap') systemMessage = guidance;
+        else if (revisionCommand(t3 ? t3.text : input.prompt) && receipt.revisions?.length) systemMessage = revisionText(receipt);
+        else if (confirm) systemMessage = codexConfirmation(receipt);
+      }
     }
     return guidance
       ? {
@@ -407,7 +419,17 @@ async function commandHook(c, input) {
   // replaces them with the user's), and those are refused so that none can be taken for the user's.
   if (name === 'PreToolUse' && asking && host === 'claude' && prefilled(input.tool_input))
     return { hookSpecificOutput: { hookEventName: name, permissionDecision: 'deny', permissionDecisionReason: `HURRYUP: ${PREFILLED}` } };
-  // Codex send_input reaches the root as a user prompt. Protect questions and withdrawal commands from helpers and self-sends.
+  // Claude can deliver cron prompts through UserPromptSubmit without an
+  // origin field. Refuse an agent-authored control before it is scheduled.
+  if (name === 'PreToolUse' && host === 'claude' && tool === 'CronCreate' && revisionCommand(input.tool_input?.prompt))
+    return {
+      hookSpecificOutput: {
+        hookEventName: name,
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'HURRYUP: Only the user can change a running limit. Do not schedule limit controls.'
+      }
+    };
+  // Codex send_input reaches the root as a user prompt. Protect controls from helpers and self-sends.
   if (name === 'PreToolUse' && host === 'codex' && toCodexRoot(tool, input.tool_input, binding)) {
     const main = binding.parent ? c.lookup(binding.parentSession ?? binding.root.session) : binding;
     if (main && !main.parent) {
@@ -415,8 +437,10 @@ async function commandHook(c, input) {
       const reason = c.question(main)
         ? ROOT_WAITING
         : c.limiting(main.session) &&
-            [input.tool_input?.message, ...items, items.join(''), items.join(' '), items.join('\n')].some(withdrawal)
-          ? 'Only the user may withdraw the Hurry Up limit. Send an ordinary message to the main agent.'
+            [input.tool_input?.message, ...items, items.join(''), items.join(' '), items.join('\n')].some(
+              text => withdrawal(text) || revisionCommand(text)
+            )
+          ? 'Only the user may withdraw or change the Hurry Up limit. Send an ordinary message to the main agent.'
           : null;
       if (reason)
         return {
@@ -506,7 +530,7 @@ async function commandHook(c, input) {
     };
   return text
     ? {
-        ...(answered && host === 'claude' ? { systemMessage: text } : {}),
+        ...(answered && (host === 'claude' || answered.capped) ? { systemMessage: text } : {}),
         hookSpecificOutput: { hookEventName: name, additionalContext: text }
       }
     : {};

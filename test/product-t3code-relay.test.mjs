@@ -334,6 +334,10 @@ const unarmed = [
   'HURRY UP OFF',
   'no limit',
   'PERSIST OFF',
+  'HURRY UP SET 1m',
+  'PERSIST EXTEND $2',
+  'Use hurry up for 1m?',
+  'Use hurry up for 4 hours to refactor the parser',
   'Text\nHURRY UP 1m'
 ];
 for (const [route, sender] of [
@@ -372,7 +376,16 @@ for (const [route, sender] of [
         assert.equal(r.closed, undefined);
       };
       let step = 0;
-      for (const text of ['HURRY UP 30m', 'HURRY UP 1m', initial, 'PERSIST $2 nudge', 'HURRY UP OFF', 'no limit']) {
+      for (const text of [
+        'HURRY UP 30m',
+        'HURRY UP 1m',
+        initial,
+        'PERSIST $2 nudge',
+        'HURRY UP OFF',
+        'no limit',
+        'PERSIST SET 1s',
+        '/hurry-up EXTEND 20m.'
+      ]) {
         f.advance(5000);
         if (sender === local) await f.call(send, { threadId: 'target', message: text });
         await f.steer(text, sender, text, ++step);
@@ -584,3 +597,34 @@ test('Without message ordering, ordinary human limits still work and relays stay
   await f.start('target', task, remote);
   assert.equal(f.receipt().state, null);
 });
+
+for (const host of ['claude', 'codex', 'antigravity']) {
+  test(host + ': only direct human messages can revise a verified relay and each distinct message counts once', async t => {
+    for (const sender of [local, remote]) {
+      const f = fixture(t, host);
+      const text = 'Please use HURRY-UP 5 hours.\nCheck the changes.';
+      if (sender === local) {
+        await f.start('lead', 'Launch a review.');
+        await f.call(launch, { message: text });
+      }
+      await f.start('target', text, sender);
+      assert.deepEqual(f.receipt().state?.intent.limits, { timeMs: 18000000 });
+      const extend = 'PERSIST EXTEND 30m.';
+      await f.steer(extend, {}, extend, 1);
+      await f.prompt('target', extend, 1);
+      assert.equal(f.receipt().state.intent.limits.timeMs, 19800000);
+      await f.steer(extend, {}, extend, 2);
+      assert.equal(f.receipt().state.intent.limits.timeMs, 21600000);
+      for (const [i, fields] of [
+        sender,
+        { scheduledTaskId: 'job' },
+        { createdBy: 'agent', creationSource: 'server', notification: {} },
+        { createdBy: 'system', creationSource: 'server' }
+      ].entries()) {
+        await f.steer(extend, fields, extend, 3 + i);
+        assert.equal(f.receipt().state.intent.limits.timeMs, 21600000);
+        assert.equal(f.receipt().revisions.length, 2);
+      }
+    }
+  });
+}

@@ -328,7 +328,7 @@ test('Antigravity records the CLI process and replaces it when a session resumes
   later.seenHost(root);
 });
 
-test('Antigravity asks only for time and announces withdrawal or clarification cap before allowing work', async t => {
+test('Antigravity asks only for time and allows work after withdrawal but blocks work at the clarification cap', async t => {
   for (const count of [1, 8]) {
     const { c, dir } = setup(t, 'antigravity');
     const send = (text, step_index) =>
@@ -346,10 +346,19 @@ test('Antigravity asks only for time and announces withdrawal or clarification c
     const end = await send(count === 1 ? 'no limit' : 'not sure', count);
     assert.match(end.injectSteps[0].ephemeralMessage, count === 1 ? /withdrawn/ : /stopped asking/);
     assert.equal(c.active(c.lookup(PARENT)), false);
-    assert.deepEqual(
-      await agy(c, { hook_event_name: 'PreToolUse', conversationId: PARENT, stepIdx: 20, toolCall: { name: 'view_file', args: {} } }),
-      {}
-    );
+    const result = await agy(c, {
+      hook_event_name: 'PreToolUse',
+      conversationId: PARENT,
+      stepIdx: 20,
+      toolCall: { name: 'view_file', args: {} }
+    });
+    if (count === 1) assert.deepEqual(result, {});
+    else {
+      assert.equal(result.decision, 'deny');
+      assert.match(result.reason, /blocked.*fresh request.*HURRY UP 30m/i);
+      assert.doesNotMatch(result.reason + end.injectSteps[0].ephemeralMessage, /cost|spend|\$|kill/i);
+      assert.match((await send('not sure', count)).injectSteps[0].ephemeralMessage, /blocked/i);
+    }
     assert.deepEqual(await send('ordinary follow-up', 21), {});
   }
   // Mid-run withdrawal of an active Antigravity limit also announces closure and unblocks tools.
@@ -393,4 +402,44 @@ test('Antigravity explains an explicit disabled activation and stays quiet on or
     });
   assert.deepEqual(await ask('Ordinary work'), {});
   assert.match((await ask('HURRY UP 1m')).injectSteps[0].ephemeralMessage, /disabledPaths/);
+});
+
+test('Antigravity only applies a human time revision once per explicit transcript step', async t => {
+  const { c, dir, advance } = setup(t, 'antigravity', { mode: 'stop-now' });
+  const send = async (step_index, text, extra = []) =>
+    (
+      await agy(c, {
+        hook_event_name: 'PreInvocation',
+        conversationId: PARENT,
+        invocationNum: 0,
+        initialNumSteps: step_index + 1,
+        transcriptPath: transcript(dir, 'root', [{ ...REQUEST(text), step_index }, ...extra])
+      })
+    ).injectSteps[0].ephemeralMessage;
+  const work = stepIdx =>
+    agy(c, { hook_event_name: 'PreToolUse', conversationId: PARENT, stepIdx, toolCall: { name: 'view_file', args: {} } });
+  await send(0, 'Use hurry up for 2 minutes.');
+  const root = c.lookup(PARENT).root,
+    receipt = () => c.runtime.receipt(root);
+  const start = receipt().received;
+  advance(75000);
+  assert.match(await send(2, 'HURRY UP SET 1m'), /reached/i);
+  assert.equal((await work(3)).decision, 'deny');
+  const text = await send(4, 'PERSIST EXTEND 30s.');
+  assert.match(text, /1m 30s.*15s left/s);
+  await send(4, 'PERSIST EXTEND 30s.');
+  await send(4, 'PERSIST EXTEND 30s.', [{ ...REQUEST('PERSIST SET 1s'), source: 'SYSTEM', step_index: 5 }]);
+  assert.deepEqual(await work(6), {});
+  assert.equal(receipt().revisions.length, 2);
+  assert.equal(receipt().state.intent.limits.timeMs, 90000);
+  for (const [i, command] of ['SET $2', 'EXTEND $3', 'SET 4h $1', 'EXTEND 0s', 'SET -5m'].entries()) {
+    const out = await send(7 + i, '/hurry-up ' + command);
+    assert.match(out, /unchanged/i);
+    if (command.includes('$')) assert.match(out, /time limit/i);
+    assert.deepEqual(receipt().state.intent.limits, { timeMs: 90000 });
+    assert.deepEqual(c.lookup(PARENT).root, root);
+  }
+  assert.deepEqual(receipt().state.start, start);
+  assert.equal(receipt().state.elapsed, 75000);
+  assert.deepEqual(await work(15), {});
 });

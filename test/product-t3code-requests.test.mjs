@@ -1657,7 +1657,7 @@ test('T3 provider aliases cannot hide a conflicting thread beyond the first two 
 });
 
 test('Inactive host issue in Antigravity only refuses session commands until the fully idle Stop', async t => {
-  const { c, parent, start, send, call } = acp(t, 'Use hurry up for 4 hours.');
+  const { c, parent, start, send, call } = acp(t, 'Use hurry up for 4 hours to refactor the parser.');
   c.t3Found = { unknown: true };
   assert.deepEqual(await start(), {});
   const binding = c.lookup(parent);
@@ -2259,4 +2259,36 @@ test('Codex carries the verified T3 session alias from startup into delegation',
   assert.equal(b.agent, 'participant');
   assert.equal(b.t3.native, 'session-a');
   assert.deepEqual(t3Work(c, b, 'mcp__t3-code__delegate_task', { task: 'Review' }), { work: 'delegate' });
+});
+
+test('a complete named request in an unverified Antigravity turn is blocked before work', async t => {
+  const { c, start, call } = acp(t, 'Use hurry up for 4 hours.');
+  c.t3Found = { unknown: true };
+  const out = await start();
+  assert.match(out.injectSteps[0].ephemeralMessage, /Blocked until resolved/);
+  assert.equal((await call('view_file', {})).decision, 'deny');
+  assert.equal(c.t3Run('thread-a', 'run-1'), null);
+});
+
+test('a T3 extension keeps one message identity across a native session restart', async t => {
+  const dir = temp(t),
+    store = t3(dir),
+    c = controller(dir, store);
+  turn(store, { text: 'HURRY UP 5m' });
+  await prompt(c, 'session-a', 'p1', 'HURRY UP 5m');
+  const root = c.lookup('session-a').root,
+    text = '/hurry-up EXTEND 10m.';
+  await prompt(c, 'session-a', 'p1', text);
+  assert.equal(c.runtime.read(root).intent.limits.timeMs, 300000, 'unverified');
+  store.message({ id: 'more', thread: 'thread-a', run: 'run-1', text });
+  await prompt(c, 'session-a', 'p1', text);
+  store.providerThread({ id: 'second', thread: 'thread-a', native: 'new' });
+  store.restart({ run: 'run-1', providerThread: 'second', message: 'more' });
+  await prompt(c, 'new', 'restart', text);
+  assert.deepEqual(c.lookup('new').root, root);
+  const receipt = c.runtime.receipt(root);
+  assert.equal(receipt.state.intent.limits.timeMs, 900000);
+  assert.equal(receipt.revisions.length, 1);
+  assert.equal(receipt.revisions[0].turn, 't3:more');
+  assert.deepEqual(receipt.revisions[0].previous, { timeMs: 300000 });
 });

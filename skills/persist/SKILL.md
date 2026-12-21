@@ -5,7 +5,13 @@ description: "Use only when the user explicitly asks for persist (PERSIST, 'use 
 
 Honor a matching active confirmation for the current request immediately, including `PERSIST`, `/persist`, `$persist` and `/skill:persist`. Never arm twice. Helpers inherit the root limit. If the announcement differs, ask the user before work. Follow any waiting or blocked message.
 
-Only the user can withdraw a limit. Accept a standalone `HURRY UP OFF`, `PERSIST OFF`, `no limit` or `cancel hurry up` during the request or while a question is open. Follow the host confirmation. An always-on cap stays in force.
+Automatic detection accepts a complete first line such as `Use persist for 30 minutes.`, `Please use persist for $2` or `PERSIST 30m!`. A final period or exclamation mark is optional. Questions and lines with added task prose do not activate automatically. Put the task below the limit.
+
+In Claude Code, Codex and Antigravity, only the user in the main conversation can send `PERSIST SET 1h` to replace the totals or `PERSIST EXTEND 30m` to increase an existing limit. Keep the control on line one. Shortcut spellings and an optional final period work. Antigravity accepts time only. Follow the confirmed total and remaining allowance. The original clock, usage, helpers and mode carry over. Resume after exhaustion only when the host confirms allowance remains.
+
+A standalone user message of `HURRY UP OFF`, `PERSIST OFF`, `no limit` or `cancel hurry up` withdraws a limit or dismisses a question. Ordinary work can continue. Leave bare `cancel` to the host. Always-on limits stay in force. After eight unclear replies, follow the always-on cap from the original start or stop task work and ask for a fresh request, for example `HURRY UP 30m` followed by the task on the next line.
+
+In T3 Code, a verified `t3_thread_launch` or `t3_thread_send` from an unconstrained human-started lead or a verified linked environment can arm an independent top-level request once with a positive first-line limit. Honor the host confirmation. Relays and helpers cannot answer, revise or withdraw a limit.
 
 Use the installed launcher `node ~/.hurry-up/bin/hurry-up.mjs` in place of `hurry-up` in every session command below unless the CLI is already on PATH. For example, run `node ~/.hurry-up/bin/hurry-up.mjs arm --persist 10m`. In shells without tilde expansion, use the quoted absolute path with forward slashes.
 

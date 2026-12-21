@@ -1,10 +1,21 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { check, hash, safeError, id } from './value.mjs';
-import { armIntent, read as readLimits, clarify, withdrawal, intentOf, GRAMMAR_VERSION, GRAMMARS } from './intent.mjs';
-import { announce } from './semantic.mjs';
+import {
+  armIntent,
+  read as readLimits,
+  clarify,
+  withdrawal,
+  intentOf,
+  GRAMMAR_VERSION,
+  GRAMMARS,
+  revisionCommand,
+  revisionReading,
+  limitsFromCap
+} from './intent.mjs';
+import { announce, closedText } from './semantic.mjs';
 import { validateUserConfig } from './config.mjs';
 import { observe } from './pricing.mjs';
-import { start, reduce, reached, validate, report, config, reminder, values, tick, participantDepth } from './core.mjs';
+import { start, reduce, reached, validate, report, config, reminder, values, tick, participantDepth, reviseLimits } from './core.mjs';
 import { Store, clock } from './store.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -36,6 +47,10 @@ const admitsWork = event =>
   event.type === 'resume' ||
   event.type === 'attach' ||
   (event.type === 'boundary' && !['status', 'close', 'report', 'tick'].includes(event.work));
+function cappedRefusal(receipt, event) {
+  if (receipt.closed?.reason !== 'clarification-cap' || !admitsWork(event)) return null;
+  return { allow: false, messages: [{ agent: event.agent, text: closedText(receipt) }], stops: [], error: 'clarification-cap' };
+}
 // Closed requests retain their ledger without an active limit.
 export const limited = receipt => Boolean(receipt?.state) && !receipt.closed;
 export const canWithdraw = (receipt, reply) =>
@@ -44,6 +59,36 @@ export const canWithdraw = (receipt, reply) =>
   !receipt.defaultCap?.alwaysOn &&
   (receipt.awaiting || receipt.state.people[receipt.root.agent].active) &&
   withdrawal(reply);
+export const canRevise = receipt =>
+  limited(receipt) &&
+  !receipt.hostIssue &&
+  !receipt.awaiting &&
+  (receipt.state.people[receipt.root.agent].active || receipt.state.triggered);
+
+function revisionIssue(old, next, capabilities, foreign) {
+  const state = old.state;
+  if (old.grammar !== GRAMMAR_VERSION || state.intent.hard || state.intent.limits.quota)
+    return 'Send a fresh request to change this limit.';
+  const timeOnly = !state.capabilities.usage || !capabilities.usage;
+  if (timeOnly && (!next || next.limits.cost !== undefined)) return 'Use a positive time limit here. Try HURRY UP SET 30m.';
+  if (!next) return 'Use SET with positive limits or EXTEND with a positive increase to an existing limit.';
+  const limits = next.limits;
+  if (
+    limits.cost !== undefined &&
+    state.intent.limits.cost === undefined &&
+    (foreign || old.foreignTurns || old.uncoveredHelpers || Object.keys(state.people).length > 1)
+  )
+    return 'Prior usage across helpers or providers cannot be verified. Set a time limit or send a fresh request.';
+  if (old.defaultCap?.alwaysOn) {
+    const cap = limitsFromCap(old.defaultCap);
+    if (
+      (cap.timeMs !== undefined && (!limits.timeMs || limits.timeMs > cap.timeMs)) ||
+      (cap.cost !== undefined && (!limits.cost || BigInt(limits.cost) > BigInt(cap.cost)))
+    )
+      return 'The always-on limits must remain in force.';
+  }
+  return null;
+}
 function hostIntent(root, reading, request) {
   const intent = intentOf(reading, request);
   if (root.host === 'antigravity' && reading.questions.length)
@@ -127,7 +172,7 @@ export class Runtime {
         );
         // A redelivered or resumed prompt must read exactly as it did at receipt under the pinned grammar.
         // A receipt from an earlier grammar keeps the reading fixed at its receipt; only a current-grammar receipt is re-read.
-        if (!old.armed && !old.clarifications.length && old.grammar === GRAMMAR_VERSION)
+        if (!old.armed && !old.clarifications.length && !old.revisions?.some(r => !r.reason) && old.grammar === GRAMMAR_VERSION)
           check(
             hash(reading(prompt, old, old.config)) === old.digest,
             'receipt',
@@ -314,7 +359,7 @@ export class Runtime {
     return this.store.transaction(root, prior => {
       const old = validReceipt(prior, root),
         turns = Array.isArray(old.turns) ? old.turns : [];
-      if (foreign && old.baseline) old.foreignTurns = true;
+      if (foreign && (old.baseline || old.state?.intent.limits.cost === undefined)) old.foreignTurns = true;
       if (turns.includes(turn)) return { value: old, result: true };
       if (turns.length >= CONTINUED_CAP) return { value: old, result: false };
       old.turns = [...turns, turn];
@@ -343,6 +388,53 @@ export class Runtime {
   guidance(root, options = {}) {
     return announce(this.receipt(root), { now: this.now(), ...options });
   }
+  // Called only for a verified human root input. Deduplicate and compute the
+  // new total under the same lock as usage, including concurrent helper usage.
+  revise(binding, turn, prompt, capabilities) {
+    const { root, agent } = binding;
+    id(turn);
+    check(
+      !binding.parent && agent === root.agent && typeof prompt === 'string' && prompt.length <= MAX_REQUEST,
+      'revision',
+      'Only the user in the root conversation can change the limit.'
+    );
+    return this.store.transaction(root, prior => {
+      const old = validReceipt(prior, root);
+      checkContinuation(old);
+      const revisions = old.revisions ?? [],
+        seen = revisions.find(r => r.turn === turn);
+      if (seen) {
+        check(seen.promptHash === hash(prompt), 'root-conflict', 'The host reused a reply identity for a different reply.');
+        return { value: old, result: { ...old, duplicate: true } };
+      }
+      const edit = revisionCommand(prompt);
+      check(edit && canRevise(old) && revisions.length < CONTINUED_CAP, 'revision', 'Cannot change this limit. Send a new request.');
+      const state = validate(old.state),
+        received = this.now(),
+        previous = state.intent.limits;
+      const reading = revisionReading(prompt, state.intent);
+      const reason = revisionIssue(old, reading, capabilities, binding.serving);
+      const record = { turn, promptHash: hash(prompt), received, action: edit.action, previous };
+      if (reason) {
+        record.reason = reason;
+        tick(state, received);
+        state.triggered ||= reached(state.intent.rule, values(state));
+      } else {
+        const intent = intentOf(reading, prompt);
+        reviseLimits(state, intent, received);
+        for (const effect of Object.values(old.effects))
+          if (['pending', 'unconfirmed'].includes(effect.status)) effect.status = 'superseded';
+        old.originalHash ??= old.promptHash;
+        old.request = prompt;
+        old.promptHash = record.promptHash;
+        old.reading = reading;
+        old.digest = hash(reading);
+        record.limits = intent.limits;
+      }
+      old.revisions = [...revisions, record];
+      return { value: old, result: old };
+    });
+  }
   // Only the user's reply (identified by nativeTurn) answers an outstanding question. The clock, ledger and participants carry
   // over; a widened limit can come only from the user's own words.
   clarify(root, nativeTurn, reply) {
@@ -351,7 +443,10 @@ export class Runtime {
     return this.store.transaction(root, prior => {
       const old = validReceipt(prior, root);
       // The same reply delivered again (a replayed hook) has already answered: nothing changes.
-      const seen = old.clarifications.find(c => c.turn === nativeTurn) ?? (old.closed?.turn === nativeTurn ? old.closed : null);
+      const seen =
+        old.clarifications.find(c => c.turn === nativeTurn) ??
+        old.revisions?.find(r => r.turn === nativeTurn) ??
+        (old.closed?.turn === nativeTurn ? old.closed : null);
       if (seen) {
         check(
           !seen.promptHash || seen.promptHash === hash(reply),
@@ -460,9 +555,10 @@ export class Runtime {
           }
           return { value: old, result: inactive };
         }
-        // A closed request has no limit: its record still follows helpers finishing and usage settling
-        // (so that nothing is left running), and nothing is enforced.
+        // The cap ends task work, but outstanding usage and helpers may still settle.
         if (old.closed) {
+          const blocked = cappedRefusal(old, event);
+          if (blocked) return { value: old, result: blocked };
           if (event.type === 'resume') return { value: old, result: inactive };
           try {
             old.state = reduce(old.state, { ...event, clock: this.now() }).state;
@@ -472,6 +568,8 @@ export class Runtime {
           return { value: old, result: inactive };
         }
         // Stamp receipt time under the lock, not a possibly stale callback's clock.
+        const revision = old.revisions?.findLast(r => !r.reason);
+        if (revision && event.type === 'boundary') event = { ...event, id: 'revised:' + hash([revision.turn, event.id]) };
         const result = reduce(old.state, { ...event, clock: this.now() });
         old.state = result.state;
         // A fresh native opportunity can recover uncertain delivery without
@@ -633,6 +731,8 @@ export async function dispatch(runtime, root, event, driver) {
   // Recovery can also happen while the driver delivers effects outside the lock.
   const receipt = runtime.receipt(root);
   if (receipt.closed) {
+    const blocked = cappedRefusal(receipt, event);
+    if (blocked) return deliverError(blocked, event, driver);
     const issue = recoveryIssue(receipt);
     if (issue && admitsWork(event)) {
       const messages = [{ agent: event.agent, text: `HURRYUP: ${issue}` }];

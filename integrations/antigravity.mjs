@@ -3,6 +3,7 @@ import { CLOCK_NAME, STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingD
 import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Sending, t3Delegating, T3_KEPT } from './t3.mjs';
 import { check, hash } from '../src/value.mjs';
 import { recoveryIssue } from '../src/runtime.mjs';
+import { closedText } from '../src/semantic.mjs';
 
 // Antigravity CLI (agy; checked 1.2.16, 1.3.6, 1.4.7 and 1.5.0, closed source, checked against the released binaries confined to a local
 // fake model) command hooks from ~/.gemini/config/hooks.json or a workspace's .agents/hooks.json. camelCase envelope:
@@ -241,6 +242,7 @@ export async function handle(c, input) {
   if (!binding) return {};
   const receipt = c.runtimeFor(binding).receipt(binding.root),
     tracked = c.tracking(binding, receipt);
+  if (receipt.closed?.reason === 'clarification-cap') return { decision: 'deny', reason: closedText(receipt, c.install.capabilities) };
   if (tracked) t3Reconcile(c, binding);
   if (await c.command(binding, tool, toolArgs, { cwd, tracked })) return {};
   if ((!tracked || !receipt.state) && !recoveryIssue(receipt)) {

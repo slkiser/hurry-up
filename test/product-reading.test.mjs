@@ -533,11 +533,15 @@ test('the reply that reaches the re-ask cap closes the root and stays with it, a
     const last = c.receive('root', 'last', capped);
     assert.deepEqual(last.root, b.root, capped);
     assert.equal(c.guidance(last), CLOSED_TEXT, capped);
+    assert.equal(c.status(last), CLOSED_TEXT);
+    assert.equal(c.inactiveTool(last, 'hurryup_clock'), CLOSED_TEXT);
     const closed = c.runtime.receipt(b.root);
     assert.equal(closed.closed.reason, 'clarification-cap');
     assert.equal(closed.state.people.root.active, false);
     assert.ok(f.rows('finish').some(r => r.eventId.startsWith('finish:clarification-cap:')));
-    assert.equal(c.event(last, { id: `work:${capped}`, type: 'boundary', work: 'task' }).allow, true, capped);
+    assert.equal(c.event(last, { id: `work:${capped}`, type: 'boundary', work: 'task' }).allow, false, capped);
+    assert.equal(c.event(last, { id: 'delegate', type: 'boundary', work: 'delegate' }).allow, false);
+    assert.match(c.guidance(last), /blocked.*fresh request.*HURRY UP 30m.*\$2/i);
     const next = c.receive('root', 'new-work', 'List the files.');
     assert.notDeepEqual(next.root, b.root);
     assert.equal(c.runtime.read(next.root), null, 'the new turn has no Hurry Up budget');

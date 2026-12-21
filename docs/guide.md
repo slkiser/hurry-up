@@ -55,7 +55,7 @@ Name the skill and ask for it directly. For a deadline or cap, say “Use hurry-
 
 A time or dollar amount alone does not request a skill. Neither do quotes, examples, explanations, negations or pasted text. The agent decides whether a named request fits the skill. Codex 0.176 and newer hide skill descriptions by default. Explicitly choose `$hurry-up` or `$persist` in Codex, `/hurry-up` or `/persist` in Claude Code, or the corresponding skill in your host.
 
-For immediate activation, put only the shortcut and limits on line one. Put the task on the next line.
+For immediate activation with automatic detection enabled, put a shortcut or a complete named request on the first line. Put the task on the next line. Capitalization is flexible. One final period or exclamation mark is optional. A question mark prevents activation.
 
 ```text
 HURRY UP 10m $2
@@ -67,9 +67,21 @@ PERSIST 30m
 Keep testing the import with real files and fix failures.
 ```
 
-Use durations such as `90s`, `1.5h` or `1h30m` and estimated API prices such as `$3` or `50c`. With both limits, the first one reached wins. Without a shortcut, the skill runs a standalone command such as `node ~/.hurry-up/bin/hurry-up.mjs arm --cap 10m --spend 2` or `node ~/.hurry-up/bin/hurry-up.mjs arm --persist --spend 3` before task work or delegation. These commands require the current host session. Wait for the active confirmation. The clock counts from receipt of the user message.
+Examples include `Use hurry up for 4 hours.`, `Please use HURRY-UP 5 hours`, `Use hurry-up for 2h and $5`, `Use persist for 30 minutes`, `Please use persist for $2` and `PERSIST 30m!`. A line like `Use hurry up for 4 hours to refactor the parser` includes task prose, so the hooks leave it to the skill. With explicit-only activation, use your host's slash or dollar shortcut.
 
-To withdraw an active limit or dismiss an open question, send `HURRY UP OFF`, `PERSIST OFF`, `no limit` or `cancel hurry up` as the entire message in the main conversation. Only a user message can withdraw a limit. An always-on default stays in force. After eight unclear answers, Hurry Up applies the configured always-on limit from the original start time. Without an always-on default, Hurry Up closes the unanswered request.
+Use durations such as `90s`, `1.5h` or `1h30m` and estimated API prices such as `$3` or `50c`. With both limits, the first one reached wins. For a named request without an active confirmation, the skill runs a standalone command such as `node ~/.hurry-up/bin/hurry-up.mjs arm --cap 10m --spend 2` or `node ~/.hurry-up/bin/hurry-up.mjs arm --persist --spend 3` before task work or delegation. These commands require the current host session. Wait for the active confirmation. The clock counts from receipt of the user message.
+
+### Changing a running limit
+
+In Claude Code, Codex or Antigravity, type a control on the first line of a message in the main conversation. Only a direct human message can change a running limit. Either product name works. The mode and persistence setting stay the same.
+
+- `HURRY UP SET 4h` replaces all limits. If one hour has elapsed, three hours remain. `PERSIST SET 2h $5` keeps both a time and a spend limit. An already exhausted total takes effect immediately.
+- `HURRY UP EXTEND 30m` adds 30 minutes to the time limit. `PERSIST EXTEND 15m $1` increases both existing limits. Work can resume once every limit has allowance left.
+- `HURRY UP OFF`, `PERSIST OFF`, `no limit` or `cancel hurry up` as the entire message withdraws the limit or dismisses an open question. Ordinary work may continue. Use the host's stop control to stop the agent. Bare `cancel` is left to the host.
+
+The original start time, accrued usage and helper assignments carry over. Look for confirmation of the updated totals and remaining allowance. The controls accept the shortcut spellings and an optional final period, including `$hurry-up SET 1h.` and `/persist EXTEND 10m`. Use positive amounts. Antigravity accepts time only. Adding spend requires verifiable usage from the start of the request. An invalid change leaves the current limit in place. You cannot withdraw or raise an always-on ceiling.
+
+When Hurry Up asks for clarification, reply with a complete shortcut such as `HURRY UP 30m`. The clock keeps running. After eight unclear replies, an always-on cap applies from the original start time. Without an always-on cap, the request closes and further task work is blocked. Send a fresh request with a valid first line and the task below, or send the task as a new request without a limit.
 
 ### Persistent-mode styled runs
 
@@ -251,7 +263,9 @@ If that never comes (a headless run, `agy -p`, can end with no output after Anti
 
 ### T3 Code limits and helpers
 
-[Set up the provider profile first](#inside-t3-code). Hurry Up reads T3's database in read-only mode to identify your own message. Attachments, handoff summaries and agent messages don't set limits.
+[Set up the provider profile first](#inside-t3-code). Hurry Up reads T3's database in read-only mode to identify your own message. Attachments and handoff summaries cannot set limits.
+
+An independent top-level thread can receive an initial limit through `t3_thread_launch` or `t3_thread_send`. A local lead must be human-started, have no active limit or pending question, and pass the sender and delivery checks. On a linked machine, the receiver verifies T3's linked sender metadata and the delivered message. Put an explicit positive shortcut or named phrase on line one. A verified relay can arm an unarmed request once, counting from the original receipt. Relays and helpers cannot answer clarification questions, change limits with `SET` or `EXTEND`, or withdraw them with `OFF`.
 
 A background wake, restart, resumed session or provider switch keeps the original request's limit. Your own reply can answer a pending question. A message after a request on an unsupported CLI starts a new request.
 

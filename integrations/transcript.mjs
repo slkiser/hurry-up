@@ -739,7 +739,8 @@ export async function syncTranscript(c, binding, input, { env = process.env } = 
   if (c.install.host === 'codex') noteCodexStart(c, binding, input.turn_id);
   const receipt = c.runtimeFor(binding).receipt(binding.root);
   const t3Root = binding.t3 && !binding.parent;
-  if (t3Root && receipt.baseline) rememberSession(c, binding, input.transcript_path);
+  if (t3Root && (receipt.baseline || (limited(receipt) && receipt.state.intent.limits.cost === undefined)))
+    rememberSession(c, binding, input.transcript_path);
   if (!limited(receipt) || receipt.state.intent.limits.cost === undefined) return;
   // Every turn the host started on its own to continue the request (continueRoot) is the request's too: an earlier one's last
   // usage may be written after its own last hook.
@@ -751,7 +752,10 @@ export async function syncTranscript(c, binding, input, { env = process.env } = 
         ...(binding.parent ? [] : [...(receipt.turns ?? []), binding.turn])
       ])
     ];
-  if (t3Root && receipt.armed) {
+  if (
+    t3Root &&
+    (receipt.armed || receipt.revisions?.some(r => !r.reason && r.previous.cost === undefined && r.limits.cost !== undefined))
+  ) {
     rememberSession(c, binding, input.transcript_path);
     // Each native transcript's first response covers a different session start.
     binding = { ...binding, billingSession: binding.session };

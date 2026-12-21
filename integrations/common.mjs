@@ -2,11 +2,11 @@ import { ownerTurns, installationId } from './ownership.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionCommand, shellTool, toolCommand } from './shell.mjs';
 import { checkShellOwner, prepareCommand } from './session-command.mjs';
-import { armIntent, firstLine, invocation, read as readLimits } from '../src/intent.mjs';
+import { armIntent, firstLine, invocation, read as readLimits, revisionCommand } from '../src/intent.mjs';
 import { join, dirname, basename, isAbsolute, resolve } from 'node:path';
 import { appendFileSync, statSync, existsSync, renameSync, unlinkSync, realpathSync, readFileSync } from 'node:fs';
 import { contract, discover } from './registry.mjs';
-import { Runtime, dispatch, limited, canWithdraw, checkContinuation } from '../src/runtime.mjs';
+import { Runtime, dispatch, limited, canWithdraw, canRevise, checkContinuation } from '../src/runtime.mjs';
 import { USER_DEFAULTS, isPathDisabled, loadProjectConfig, loadUserConfig, toCoreOptions } from '../src/config.mjs';
 import {
   pricingRemedy,
@@ -31,6 +31,7 @@ import {
   STATUS_NAME,
   CONTROL_DESCRIPTION,
   STATUS_DESCRIPTION,
+  closedText,
   INACTIVE_TOOL_TEXT,
   CONTROL_DEPRECATED
 } from '../src/semantic.mjs';
@@ -561,7 +562,7 @@ export class Controller {
     const binding = this.lookup(session);
     if (!binding || binding.parent) return false;
     const receipt = this.runtimeFor(binding).receipt(binding.root);
-    return limited(receipt) && !receipt.hostIssue;
+    return (limited(receipt) && !receipt.hostIssue) || receipt.closed?.reason === 'clarification-cap';
   }
   key(session, turn) {
     return { session: nativeId(session), ...(turn !== undefined ? { turn: nativeId(turn) } : {}) };
@@ -724,7 +725,7 @@ export class Controller {
       status: receipt.reading.status,
       questionClasses: receipt.reading.questions.map(q => q.class),
       clarifications: receipt.clarifications.length,
-      committedAt: receipt.clarifications.at(-1)?.received.wall ?? receipt.received.wall,
+      committedAt: receipt.revisions?.at(-1)?.received.wall ?? receipt.clarifications.at(-1)?.received.wall ?? receipt.received.wall,
       duplicate,
       activationPath: path ?? (receipt.explicit ? 'explicit' : 'automatic'),
       active: Boolean(receipt.state),
@@ -735,7 +736,7 @@ export class Controller {
   // options.revive: false where the integration decides a helper's revival itself (a Codex helper's turn, codex-lifecycle.mjs).
   receive(session, turn, prompt, options = {}) {
     // A T3 binding accepts revisions only from a verified user message, even if a later lookup lost the server.
-    const human = binding => !options.issue && options.userInput !== false && (!binding.t3 || Boolean(options.t3));
+    const human = binding => !options.issue && !options.relayOnly && options.userInput !== false && (!binding.t3 || Boolean(options.t3));
     let attached = this.lookup(session, turn);
     if (attached) checkContinuation(this.runtimeFor(attached).receipt(attached.root));
     if (attached?.parent) {
@@ -743,9 +744,28 @@ export class Controller {
       if (options.revive !== false) this.revive(attached, ['child-input', String(turn)]);
       return attached;
     }
+    const previous = options.from !== undefined ? options.from : this.lookup(session);
+    const target = attached ?? previous;
+    // Only native root prompts can carry SET/EXTEND. Tool answers, including
+    // prefilled question forms, never enter this path. T3 verifies the message
+    // separately and supplies an identity stable across runs and CLI sessions.
+    if (target && !target.parent && this.revisionTarget(target, prompt)) {
+      if (!human(target) || (target.t3 && (!options.reply || target.t3.thread !== options.t3.thread)))
+        return attached ?? this.continueRoot(session, turn, target);
+      if (attached && (!options.steer || hash(this.lookup(session)) !== hash(attached) || this.replaced(attached))) return attached;
+      const identity = options.reply ?? (attached ? `steer:${hash([String(turn), hash(prompt)])}` : String(turn));
+      if (attached && !options.reply && attached.captureHash === hash(prompt)) return attached;
+      const runtime = this.runtimeFor(target);
+      const receipt = runtime.revise(this.serving(target), nativeId(identity), prompt, this.install.capabilities);
+      const binding = attached
+        ? this.refreshT3(attached, options.t3)
+        : this.continueRoot(session, turn, target, options.t3 ?? null, { capture: hash(prompt) });
+      if (!receipt.duplicate && !receipt.revisions.at(-1).reason) this.activation(binding, receipt);
+      return binding;
+    }
     if (attached) {
       // options.steer: the host delivers what the user types while a request runs under that request's turn identity (Claude
-      // Code, Codex). It is more input to that request, never a new one, and is not read for limits.
+      // Code, Codex). It is more input to that request, never a new one.
       const steer = attached.captureHash && attached.captureHash !== hash(prompt);
       check(!steer || options.steer, 'root-conflict', 'The host reused a user-turn identity for different input.');
       if (human(attached) && options.t3?.run && hash(this.lookup(session)) === hash(attached))
@@ -759,7 +779,6 @@ export class Controller {
     }
     // options.from: the request a reply in another native session is for (T3 Code may run the thread in a new one, t3.mjs);
     // null when the thread's request before this message is none Hurry Up holds (a run on a CLI it does not check).
-    const previous = options.from !== undefined ? options.from : this.lookup(session);
     // The next root user turn answers the outstanding question: read(reply) first, then the original with the reply. A reply the
     // request already took (options.reply), delivered again in another turn, stays with it, even once the request is closed.
     if (
@@ -867,6 +886,13 @@ export class Controller {
     this.activation(binding, receipt, { path: enabled ? (explicit ? 'explicit' : 'automatic') : 'disabled' });
     return binding;
   }
+  revisionTarget(binding, prompt) {
+    return (
+      ['claude', 'codex', 'antigravity'].includes(this.install.host) &&
+      Boolean(revisionCommand(prompt)) &&
+      canRevise(this.runtimeFor(binding).receipt(binding.root))
+    );
+  }
   // options.t3: a T3 Code delegated task (its own CLI process, t3.mjs). A native child is written in the native session its
   // parent runs: the parent's own when it has one (a root, or a T3 Code delegated task), else the one its parent is written in.
   // When that is not the request's first session (T3 Code may continue a request in a new one, and runs each delegated task in
@@ -924,6 +950,7 @@ export class Controller {
   // The announcement: guidance delivered with the user's request. MCP hosts need the binding to call hurryup_status.
   guidance(binding) {
     return this.runtimeFor(binding).guidance(binding.root, {
+      capabilities: this.install.capabilities,
       cliOnly: this.install.mcp === false && !this.policy.inProcess,
       statusBinding: this.policy.statusBinding === true,
       child: Boolean(binding.parent)
@@ -1001,10 +1028,14 @@ export class Controller {
   // A product-tool call with no effect: hurryup_control always (deprecated; Hurry Up reads limits itself), and the status tool
   // on a root without a budget. Adapters answer it with this text and record no stored result, observation or effect.
   inactiveTool(binding, tool = CONTROL_NAME) {
-    return tool === CONTROL_NAME ? CONTROL_DEPRECATED : limited(this.runtimeFor(binding).receipt(binding.root)) ? null : INACTIVE_TOOL_TEXT;
+    if (tool === CONTROL_NAME) return CONTROL_DEPRECATED;
+    const receipt = this.runtimeFor(binding).receipt(binding.root);
+    if (receipt.closed?.reason === 'clarification-cap') return closedText(receipt, this.install.capabilities);
+    return limited(receipt) ? null : INACTIVE_TOOL_TEXT;
   }
   status(binding, result, tool = STATUS_NAME) {
     const receipt = this.runtimeFor(binding).receipt(binding.root);
+    if (receipt.closed?.reason === 'clarification-cap') return closedText(receipt, this.install.capabilities);
     if (!limited(receipt)) return INACTIVE_TOOL_TEXT;
     // This is a detached read. Both displays use the same instant, without advancing the receipt.
     const state = receipt.state;
@@ -1691,6 +1722,7 @@ export class Controller {
       previous.turn === String(turn) ||
       !this.openTurn(previous) ||
       this.question(previous) ||
+      this.revisionTarget(previous, prompt) ||
       canWithdraw(this.runtimeFor(previous).receipt(previous.root), prompt) ||
       (reply !== undefined && this.answered(previous, reply))
     )
@@ -1808,7 +1840,7 @@ export class Controller {
   answered(binding, identity) {
     const r = this.runtimeFor(binding).receipt(binding.root),
       id = String(identity);
-    return r.clarifications.some(c => c.turn === id) || r.closed?.turn === id;
+    return r.clarifications.some(c => c.turn === id) || r.revisions?.some(r => r.turn === id) || r.closed?.turn === id;
   }
   // The user's answer in a question form the agent opened (formAnswers), or typed into the running turn, answers Hurry Up's
   // outstanding question, as the next typed message would (receive), within the same turn. identity: the reply's own; the same

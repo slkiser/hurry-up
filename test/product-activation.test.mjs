@@ -818,3 +818,199 @@ test('an explicit spend activation explains a missing price immediately', async 
   assert.match(reply.text, /--pricing-map/);
   assert.match(c.guidance(b), /--price-as/);
 });
+
+for (const host of ['claude', 'codex']) {
+  test(
+    host + ' SET and EXTEND keep the human request clock and helpers, enforce smaller totals and revive exhausted work once',
+    async t => {
+      const { c, advance } = fixture(t, host);
+      const at = turn => ({ session_id: 'root', [host === 'claude' ? 'prompt_id' : 'turn_id']: turn });
+      const send = (prompt, turn = 'first') => hook(c, { ...at(turn), hook_event_name: 'UserPromptSubmit', prompt });
+      const work = async (id, turn = 'first') =>
+        (await hook(c, { ...at(turn), hook_event_name: 'PreToolUse', tool_use_id: id, tool_name: 'Read', tool_input: {} }))
+          .hookSpecificOutput.permissionDecision;
+      await send('Use persist for 2 minutes.');
+      const b = c.lookup('root'),
+        receipt = () => c.runtime.receipt(b.root);
+      const before = receipt();
+      const helper = c.attach(b, 'child');
+      advance(90000);
+      const smaller = await send('/persist SeT 1m.\nKeep testing.');
+      assert.match(smaller.systemMessage, /reached/i);
+      assert.equal(receipt().state.triggered, true);
+      assert.equal(await work('exceeded'), 'deny');
+      const extend = '$hurry-up eXtEnD 90s.';
+      const out = await send(extend);
+      for (const text of [out.systemMessage, out.hookSpecificOutput.additionalContext]) {
+        assert.match(text, /2m 30s/);
+        assert.match(text, /1m left/);
+      }
+      await send(extend);
+      assert.equal(receipt().state.intent.limits.timeMs, 150000);
+      assert.equal(receipt().revisions.length, 2);
+      assert.equal(receipt().state.triggered, false);
+      assert.equal(await work('after'), undefined);
+      await send('HURRY-UP EXTEND 1m', 'another');
+      await send('HURRY-UP EXTEND 1m', 'another');
+      const r = receipt();
+      assert.equal(r.revisions.length, 3);
+      assert.equal(r.state.intent.limits.timeMs, 210000);
+      assert.equal(r.state.intent.persistent, true);
+      assert.deepEqual(c.lookup('root').root, b.root);
+      assert.equal(r.binding, before.binding);
+      assert.deepEqual(r.state.start, before.received);
+      assert.equal(r.state.elapsed, 90000);
+      assert.equal(r.state.people[helper.agent].parent, b.agent);
+      assert.equal(c.active(helper), true);
+      assert.equal(c.runtime.prepare(b.root, 'Use persist for 2 minutes.', { capabilities }).binding, before.binding);
+      assert.equal(await work('reopened', 'another'), undefined);
+      for (const bad of [
+        'SET 0s',
+        'EXTEND -2m',
+        'SET 0c',
+        'EXTEND $0',
+        'SET 1m kill',
+        'SET 3h?',
+        'SET 1m 2m',
+        'EXTEND 9007199254740991ms'
+      ]) {
+        const badOut = await send('PERSIST ' + bad, 'another');
+        assert.match(badOut.hookSpecificOutput.additionalContext, /unchanged/i);
+        assert.deepEqual(receipt().state.intent, r.state.intent);
+      }
+      await send('cancel', 'another');
+      assert.equal(receipt().closed, undefined);
+      await send('PERSIST OFF', 'another');
+      assert.equal(receipt().closed.reason, 'user-withdrawn');
+      assert.equal(await work('normal', 'another'), undefined);
+    }
+  );
+  test(host + ' spend revisions preserve exact usage across the root and its helper', async t => {
+    const { c, advance } = fixture(t, host);
+    const b = c.receive('root', 'first', 'HURRY UP 10m $5'),
+      helper = c.attach(b, 'helper');
+    await c.select(b, model);
+    for (const participant of [b, helper]) await c.usage(participant, { ...usage(500000), activity: participant.agent });
+    const before = c.runtime.read(b.root);
+    assert.equal(clockSnapshot(before).costUsed, usd(2));
+    advance(60000);
+    const revise = prompt => c.receive('root', 'first', prompt, { steer: true, userInput: true });
+    revise('HURRY UP SET $1.50');
+    assert.equal(c.runtime.read(b.root).triggered, true);
+    revise('PERSIST EXTEND $1.25');
+    const after = c.runtime.read(b.root);
+    assert.equal(after.triggered, false);
+    assert.equal(clockSnapshot(after).costLeft, usd('0.75'));
+    assert.deepEqual(after.intent.limits, { cost: usd('2.75') });
+    assert.deepEqual(after.intent.extendedFrom, { cost: usd('1.50') });
+    assert.equal(after.intent.evidence[0].text, '$1.25');
+    assert.throws(() => clockSnapshot({ ...after, intent: { ...after.intent, limits: { cost: usd('3') } } }), { code: 'intent-evidence' });
+    assert.deepEqual(after.ledger, before.ledger);
+    assert.deepEqual(after.expected, before.expected);
+    assert.deepEqual(after.start, before.start);
+    assert.equal(after.elapsed, 60000);
+    assert.equal(after.people.helper.parent, 'root');
+    assert.match(c.guidance(b), /\$2\.75.*\$0\.75 left/s);
+    revise('HURRY UP SET 2m $3');
+    revise('HURRY UP EXTEND 30s $0.000000001');
+    assert.deepEqual(c.runtime.read(b.root).intent.limits, { timeMs: 150000, cost: usd('3.000000001') });
+  });
+}
+
+test('mandatory defaults reject controls that remove or expand a configured ceiling', t => {
+  const { c, dir } = fixture(t, 'claude');
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ defaultCap: { timeMs: 60000, alwaysOn: true } }));
+  const b = c.receive('root', 't', 'Begin.');
+  for (const prompt of ['PERSIST SET $1', 'HURRY UP EXTEND 1m', 'HURRY UP SET 2m', 'HURRY UP SET 0m', 'HURRY UP OFF']) {
+    c.receive('root', 't', prompt, { steer: true });
+    assert.deepEqual(c.runtime.read(b.root).intent.limits, { timeMs: 60000 });
+    assert.equal(c.runtime.receipt(b.root).closed, undefined);
+  }
+  c.receive('root', 't', 'HURRY UP SET 30s', { steer: true });
+  assert.deepEqual(c.runtime.read(b.root).intent.limits, { timeMs: 30000 });
+});
+
+test('a retried tool must use the revised total and an exhausted Stop can resume without resetting the clock', async t => {
+  const { c, advance } = fixture(t, 'claude');
+  const base = { session_id: 'root', prompt_id: 'first' };
+  const submit = (prompt, extra) => hook(c, { ...base, hook_event_name: 'UserPromptSubmit', prompt, ...extra });
+  const work = () => hook(c, { ...base, hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, tool_use_id: 'retry' });
+  await submit('HURRY UP 5m');
+  const b = c.lookup('root');
+  advance(120000);
+  assert.equal((await work()).hookSpecificOutput.permissionDecision, undefined);
+  await submit('HURRY UP SET 1m');
+  assert.equal((await work()).hookSpecificOutput.permissionDecision, 'deny');
+  await hook(c, { ...base, hook_event_name: 'Stop' });
+  assert.equal(c.active(b), false);
+  advance(30000);
+  const out = await submit('PERSIST EXTEND 2m', { prompt_id: 'next' });
+  assert.match(out.systemMessage, /3m.*30s left/s);
+  assert.equal(c.active(b), true);
+  assert.deepEqual(c.lookup('root').root, b.root);
+});
+
+test('Codex SET adds a spend limit against the original time-only transcript', async t => {
+  const { c, dir } = fixture(t, 'codex');
+  const transcript = rollout(dir);
+  const send = (prompt, count) => hook(c, { ...transcript('root', 'first', count), session_id: 'root', prompt, model: 'paid' });
+  await send('HURRY UP 5m', 0);
+  const b = c.lookup('root');
+  const out = await send('HURRY UP SET $1', 750000);
+  assert.equal(c.runtime.read(b.root).triggered, true);
+  assert.match(out.systemMessage, /\$1\.50 of \$1\.00.*\$0\.00 left/);
+  const next = await send('PERSIST EXTEND $1', 750000);
+  assert.match(next.systemMessage, /\$1\.50 of \$2\.00.*\$0\.50 left/);
+  assert.equal(c.runtime.read(b.root).triggered, false);
+});
+
+test('native notifications, agent input and scheduled tasks keep their original limit across turns', async t => {
+  const { c } = fixture(t, 'claude');
+  const b = c.receive('root', 'first', 'HURRY UP 10m');
+  for (const [i, fields] of [
+    { source: 'system' },
+    { scheduledTaskId: 'scheduled' },
+    { notification: {} },
+    { linkedSender: {} }
+  ].entries()) {
+    await hook(c, {
+      session_id: 'root',
+      prompt_id: 'notice' + i,
+      hook_event_name: 'UserPromptSubmit',
+      prompt: 'HURRY UP EXTEND 1h',
+      ...fields
+    });
+    assert.deepEqual(c.lookup('root').root, b.root);
+    assert.equal(c.runtime.read(b.root).intent.limits.timeMs, 600000);
+  }
+  c.receive('root', 'agent', 'HURRY UP SET 4h', { userInput: false });
+  assert.deepEqual(c.lookup('root').root, b.root);
+  assert.equal(c.runtime.read(b.root).intent.limits.timeMs, 600000);
+});
+
+test('explicit activation still requires a host invocation, and malformed phrases cannot change the always-on mode', t => {
+  const { c } = fixture(t, 'codex');
+  c.install.activation = 'explicit';
+  const b = c.receive('root', 'first', 'Use hurry up for 4 hours.');
+  assert.equal(c.runtime.read(b.root), null);
+  const explicit = c.receive('root', 'second', '$hurry-up 4h.');
+  assert.equal(c.runtime.read(explicit.root).intent.limits.timeMs, 14400000);
+  const r = read('Use persist for 30 minutes as an example', { defaultCap: { timeMs: 60000, alwaysOn: true } });
+  assert.deepEqual(r.limits, { timeMs: 60000 });
+  assert.equal(r.persistent, false);
+});
+
+test('a Claude scheduled prompt cannot deliver a control as a later user message', async t => {
+  const { c } = fixture(t, 'claude');
+  c.receive('root', 'first', 'HURRY UP 5m');
+  const out = await hook(c, {
+    session_id: 'root',
+    prompt_id: 'first',
+    hook_event_name: 'PreToolUse',
+    tool_name: 'CronCreate',
+    tool_use_id: 'cron',
+    tool_input: { prompt: 'HURRY UP EXTEND 1h' }
+  });
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /user/i);
+});

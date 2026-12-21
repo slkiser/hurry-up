@@ -105,7 +105,7 @@ for (const host of ['claude', 'codex']) {
     assert.equal(await f.work('after'), 'deny');
   });
 
-  test(`${host}: when no answer names a limit Hurry Up can read, the request closes and the agent is told it has no limit`, async t => {
+  test(`${host}: when no answer names a limit Hurry Up can read, the request closes and task work is blocked`, async t => {
     const f = setup(t, host);
     await f.send({ hook_event_name: 'UserPromptSubmit', prompt: 'HURRY UP 1m 2m\nHURRY UP, keep it quick' });
     for (let i = 1; i < 8; i++) assert.match(context(await f.answer(`form-${i}`, 'Not sure')), /^HURRYUP: Waiting for the user\./);
@@ -114,7 +114,11 @@ for (const host of ['claude', 'codex']) {
     assert.doesNotMatch(context(closed), /undefined/);
     assert.deepEqual(await f.send({ hook_event_name: 'PostToolUse', ...f.form('form-8', 'Not sure') }), closed, 'delivered again');
     assert.equal(f.receipt().closed.reason, 'clarification-cap');
-    assert.equal(await f.work('after'), undefined);
+    assert.equal(await f.work('after'), 'deny');
+    assert.match(context(closed), /blocked.*fresh request.*HURRY UP 30m.*OFF/i);
+    const fresh = await f.send({ hook_event_name: 'UserPromptSubmit', prompt: 'HURRY UP 5m', ...f.at('next') });
+    assert.match(context(fresh), /Active limit: 5m/);
+    assert.notEqual(f.receipt().root.turn, 'ask');
   });
 
   test(`${host}: a request that closed without a limit still records its helpers finishing and its usage settling`, async t => {
@@ -285,14 +289,15 @@ test('a cancellation still waiting to be delivered when a request closes without
       steer: async () => ({ accepted: true })
     }
   );
-  assert.equal(result.allow, true);
+  assert.equal(result.allow, false);
+  assert.equal(result.error, 'clarification-cap');
   assert.deepEqual(stops, []);
   assert.ok(c.runtime.effects(b.root).every(e => e.status !== 'pending'));
   const rows = readFileSync(join(dir, 'runtime', 'observations.jsonl'), 'utf8')
     .trim()
     .split('\n')
     .map(line => JSON.parse(line));
-  assert.equal(rows.findLast(r => r.kind === 'boundary').refusalReason, null);
+  assert.equal(rows.findLast(r => r.kind === 'boundary').refusalReason, 'control-error');
 });
 test('a stop or message already being delivered when a request closes without a limit enforces nothing afterwards', async t => {
   const dir = privateTemp('hurryup-question-forms-');
@@ -389,7 +394,9 @@ test('a helper or self-send cannot cancel a root via Codex send_input, a direct 
       }
     ],
     ['c', { agent_id: 'child', turn_id: 'child-turn' }, { target: 'root', message: 'HURRY UP OFF' }],
-    ['d', {}, { target: '/root', message: 'cancel hurry up' }]
+    ['d', {}, { target: '/root', message: 'cancel hurry up' }],
+    ['e', {}, { target: '/root', message: '$persist SET 2h' }],
+    ['f', { agent_id: 'child', turn_id: 'child-turn' }, { target: '/root', items: [{ text: 'hurry-up' }, { text: 'EXTEND 1h.' }] }]
   ]) {
     const denied = await f.send({ hook_event_name: 'PreToolUse', ...extra, tool_name: 'send_input', tool_use_id: id, tool_input });
     assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny', id);
@@ -406,6 +413,9 @@ test('a helper or self-send cannot cancel a root via Codex send_input, a direct 
   assert.equal(f.c.answer(child, 'reply', 'no limit'), null);
   f.c.receive('child', 'child-turn', 'cancel hurry up', { steer: true });
   f.c.receive('root', 'ask', 'no limit', { steer: true, userInput: false });
+  f.c.receive('root', 'ask', 'HURRY UP SET 1s', { steer: true, userInput: false });
+  f.c.receive('child', 'child-turn', 'PERSIST EXTEND 30m', { steer: true });
+  assert.deepEqual(f.receipt().state.intent.limits, { timeMs: 600000 });
   assert.equal(f.receipt().closed, undefined);
   assert.equal(f.c.active(b), true);
 });

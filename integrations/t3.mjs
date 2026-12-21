@@ -12,7 +12,8 @@ import { check, hash } from '../src/value.mjs';
 import { canonicalPath, gitCommonDirectory } from '../src/config.mjs';
 import { reached, tick, values, UNSUPPORTED_SETUP } from '../src/core.mjs';
 import { timeLeft } from '../src/store.mjs';
-import { canWithdraw, limited, recoveryIssue } from '../src/runtime.mjs';
+import { canWithdraw, canRevise, limited, recoveryIssue } from '../src/runtime.mjs';
+import { revisionCommand } from '../src/intent.mjs';
 
 // T3 Code (its desktop app, or `t3 serve`) runs Claude Code, Codex and Antigravity for its threads. Before a CLI receives a turn, T3 has
 // saved the message that started it, the run, and which native session runs the thread in its own database
@@ -1348,6 +1349,7 @@ export async function t3Turn(c, input, participant, options) {
     (turn.kind === 'user' &&
       !c.question(held) &&
       !c.answered(held, 't3:' + turn.reply) &&
+      !c.revisionTarget(held, turn.text) &&
       !canWithdraw(c.runtimeFor(held).receipt(held.root), turn.text))
   )
     return turn;
@@ -1450,7 +1452,8 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
     };
   // A turn of a run Hurry Up already holds is more input to it (what the user types while it runs, a redelivery). While Hurry
   // Up waits for the user's answer, what the user typed into the run (other than the message last read) is that answer.
-  // Under an active limit only a matching, user-authored withdrawal can change the receipt.
+  // A revision needs the latest direct human message, never an earlier match
+  // in the run's history, a schedule, or a wrapper supplied by another agent.
   if (child?.unresolved) return { block: T3_ISSUES.missing };
   if (child) {
     if (kind === 'agent' && message.senderThreadId !== child.parent) return { block: T3_ISSUES.helper };
@@ -1463,17 +1466,22 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
     }
   }
   const agentInput = source(found.latest?.message) === 'agent';
+  const last = found.latest?.message;
+  const directEdit =
+    source(last) === 'user' && directMessage(last) && replyOf(last).reply && revisionCommand(last.text) && sameText(input.prompt, last);
   const relay = () => relayInput(c, records, found, input.prompt);
   if (current?.t3?.run === run.id && !receipt?.hostIssue) {
     const typed =
-      !agentInput &&
-      found.typed.find(
-        p =>
-          typeof p.text === 'string' &&
-          hash(p.text) !== current.captureHash &&
-          (receipt.awaiting || canWithdraw(receipt, p.text)) &&
-          sameText(input.prompt, p)
-      );
+      directEdit && canRevise(receipt)
+        ? last
+        : !agentInput &&
+          found.typed.find(
+            p =>
+              typeof p.text === 'string' &&
+              hash(p.text) !== current.captureHash &&
+              (receipt.awaiting || canWithdraw(receipt, p.text)) &&
+              sameText(input.prompt, p)
+          );
     const live = { ...current.t3, instance: thread.instance };
     return typed
       ? { kind: 'user', text: typed.text, t3: live, ...replyOf(typed) }
@@ -1486,6 +1494,8 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   const holder = c.t3Run(thread.thread, run.id);
   if (holder && !holder.parent && holder.t3?.request && !c.runtimeFor(holder).receipt(holder.root).hostIssue) {
     const held = { ...t3, request: holder.t3.request };
+    if (directEdit && canRevise(c.runtimeFor(holder).receipt(holder.root)))
+      return { kind: 'user', text: last.text, t3: held, ...replyOf(last), from: holder };
     const answer =
       !agentInput &&
       source(message) === 'user' &&
@@ -1518,6 +1528,8 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   // is null when Hurry Up holds none (a run on a CLI it does not check), never an earlier request the session ran.
   if (kind === 'user') {
     const held = found.previous ? c.t3Root(thread.thread, found.previous) : null;
+    if (revisionCommand(message.text) && (!directEdit || last.id !== message.id))
+      return { kind: 'continue', t3, from: held && !held.parent ? held : undefined };
     return { kind, text: message.text, t3, ...replyOf(message), from: held && !held.parent ? held : null };
   }
   if (kind === 'agent') {
