@@ -7,5 +7,5 @@
     "strict": true,
     "types": ["node"]
   },
-  "include": ["src/*.mjs", "installer/*.mjs"]
+  "include": ["src/*.mjs", "installer/*.mjs", ".github/scripts/release.mjs"]
 }
