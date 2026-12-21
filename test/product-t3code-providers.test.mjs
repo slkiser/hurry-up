@@ -724,6 +724,21 @@ test('T3 verifies the installed target Node executable and every recorded hook i
   assert.equal(f.admit(p, b, target).unjoinable, true);
 });
 
+test('a bogus bootstrap hash cannot hide a missing Claude target payload', async t => {
+  const { targetFor } = await import('../integrations/t3-target.mjs');
+  const f = server(t),
+    p = f.add('ag'),
+    b = f.start(p),
+    child = f.add('claude'),
+    file = join(child.dir, 'receipt.json'),
+    receipt = json(file);
+  const find = () => targetFor(p.c, b, { providerInstanceId: 'claude' }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+  assert.equal(find().installations.length, 1);
+  write(file, { ...receipt, bootstrapHash: 'bogus' });
+  unlinkSync(join(receipt.payload, 'integrations', 'entry.mjs'));
+  assert.match(find().issue, /missing or changed Hurry Up payload/);
+});
+
 test('worktree targets require a verified global profile and respect checkout overrides even for the caller', async t => {
   const { targetFor } = await import('../integrations/t3-target.mjs');
   const f = server(t),

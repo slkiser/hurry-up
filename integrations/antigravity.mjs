@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { CLOCK_NAME, STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingDriver } from './common.mjs';
 import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Delegating, T3_KEPT } from './t3.mjs';
 import { check, hash } from '../src/value.mjs';
+import { recoveryIssue } from '../src/runtime.mjs';
 
 // Antigravity CLI (agy; checked 1.2.16, 1.3.6, 1.4.7 and 1.5.0, closed source, checked against the released binaries confined to a local
 // fake model) command hooks from ~/.gemini/config/hooks.json or a workspace's .agents/hooks.json. camelCase envelope:
@@ -180,6 +181,8 @@ export async function handle(c, input) {
     binding ??= participant(c, input);
     if (!binding) return {};
     if (!c.active(binding)) {
+      const issue = recoveryIssue(c.runtimeFor(binding).receipt(binding.root));
+      if (issue) return terminate(issue);
       if (binding.parent && binding.t3 && c.runtimeFor(binding).read(binding.root)?.triggered) return { terminationBehavior: 'terminate' };
       if (input.invocationNum === 0 && !binding.parent) {
         const message = c.guidance(binding);
@@ -234,10 +237,11 @@ export async function handle(c, input) {
   // A participant whose part is over (its turn finished, or a helper woken after the limit) has no limit left to apply, and
   // agy has no kill mode to protect.
   if (!binding) return {};
-  const tracked = c.tracking(binding);
+  const receipt = c.runtimeFor(binding).receipt(binding.root),
+    tracked = c.tracking(binding, receipt);
   if (tracked) t3Reconcile(c, binding);
   if (await c.command(binding, tool, toolArgs, { cwd, tracked })) return {};
-  if (!tracked || !c.active(binding)) return {};
+  if ((!tracked || !receipt.state) && !recoveryIssue(receipt)) return {};
   const status = statusTool(tool);
   if (status || controlTool(tool)) {
     // The MCP tool list is static. Every call is answered here, as the denial text the model reads; the MCP server never runs.

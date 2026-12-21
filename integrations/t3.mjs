@@ -11,7 +11,7 @@ import { check, hash } from '../src/value.mjs';
 import { canonicalPath, gitCommonDirectory } from '../src/config.mjs';
 import { reached, tick, values, UNSUPPORTED_SETUP } from '../src/core.mjs';
 import { timeLeft } from '../src/store.mjs';
-import { canWithdraw, limited } from '../src/runtime.mjs';
+import { canWithdraw, limited, recoveryIssue } from '../src/runtime.mjs';
 
 // T3 Code (its desktop app, or `t3 serve`) runs Claude Code, Codex and Antigravity for its threads. Before a CLI receives a turn, T3 has
 // saved the message that started it, the run, and which native session runs the thread in its own database
@@ -846,7 +846,7 @@ function helperTarget(c, binding, helper, cwd) {
 function expired(c, parent) {
   const runtime = c.runtimeFor(parent),
     receipt = runtime.receipt(parent.root);
-  if (!limited(receipt) || receipt.recovered || receipt.recoveredTerminal) return true;
+  if (!limited(receipt) || recoveryIssue(receipt)) return true;
   const state = receipt.state;
   tick(state, runtime.now());
   return state.triggered || reached(state.intent.rule, values(state));
@@ -1230,8 +1230,12 @@ function helperOf(c, records, thread, child, input) {
     if (!held) return { block: T3_ISSUES.missing };
     return held.owner && limitedBy(c, held) ? { block: T3_ISSUES.helper } : null;
   }
-  if (child.delegator !== child.instance && (!parent.owner || !limitedBy(c, parent))) return null;
-  const { checkout, block } = checkoutFor(c, records, thread, child, parent, first, input);
+  const receipt = c.runtimeFor(parent).receipt(parent.root),
+    issue = recoveryIssue(receipt);
+  if (issue) return { block: issue };
+  const limit = limited(receipt);
+  if (child.delegator !== child.instance && (!parent.owner || !limit)) return null;
+  const { checkout, block } = limit ? checkoutFor(c, records, thread, child, parent, first, input) : {};
   if (block) return { block };
   return {
     kind: 'helper',

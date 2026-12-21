@@ -7,6 +7,7 @@ import { status, uninstall, recover, inspectRecords, hostProcessRunning, hostPro
 import { installerHome, installWithPayload } from './product-install.mjs';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
+import { handle as agy } from '../integrations/antigravity.mjs';
 import { clock, windowsBoot } from '../src/store.mjs';
 import { shiftedBoot, wallBoot } from './boots.mjs';
 import { main } from '../installer/cli.mjs';
@@ -411,6 +412,35 @@ test('recover makes an active root terminal and clears stale shared routing and 
     assert.notEqual(before.state[field], undefined);
     assert.deepEqual(after.state[field], before.state[field], field);
   }
+});
+
+test('a recovered Claude turn denies a bound tool retry and permits a fresh user request', async t => {
+  const f = fixture(t);
+  const c = await strand(f, { wall: Date.now() - 2 * HOUR });
+  const turn = { session_id: 'abandoned', prompt_id: 'turn' };
+  const edit = { ...turn, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_use_id: 'edit' };
+  assert.notEqual((await hook(c, edit)).hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(recover(f.options, { ...f.deps, records: { processes: () => false } }).recovered.records.length, 1);
+  const retry = (await hook(c, edit)).hookSpecificOutput;
+  assert.equal(retry.permissionDecision, 'deny');
+  assert.match(retry.permissionDecisionReason, /This request was recovered\. Send a new request to continue\./);
+  assert.deepEqual(await hook(c, { ...turn, hook_event_name: 'Stop' }), {});
+  await hook(c, { ...turn, prompt_id: 'fresh', hook_event_name: 'UserPromptSubmit', prompt: 'Start again.' });
+  const fresh = await hook(c, { ...edit, prompt_id: 'fresh', tool_use_id: 'new-edit' });
+  assert.notEqual(fresh.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('Antigravity denies a tool retry on an inactive participant after recovery', async t => {
+  const f = fixture(t, 'antigravity');
+  const c = new Controller(f.config, { now: () => ({ ...clock(), wall: Date.now() - 2 * HOUR }) });
+  c.t3Found = null;
+  c.receive('abandoned', 'turn', 'HURRY UP 5m');
+  const tool = { conversationId: 'abandoned', hook_event_name: 'PreToolUse', stepIdx: 2, toolCall: { name: 'run_command', args: {} } };
+  assert.deepEqual(await agy(c, tool), {});
+  assert.equal(recover(f.options, { ...f.deps, records: { processes: () => false } }).recovered.records.length, 1);
+  const retry = await agy(c, tool);
+  assert.equal(retry.decision, 'deny');
+  assert.match(retry.reason, /This request was recovered\. Send a new request to continue\./);
 });
 
 test('repair and recovery commands quote custom profile and project paths and retain the chosen threshold', t => {

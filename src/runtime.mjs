@@ -22,14 +22,21 @@ function reading(prompt, options, settings) {
   const cap = options.defaultCap == null ? null : validateUserConfig({ defaultCap: options.defaultCap }).defaultCap;
   return readLimits(prompt, { defaultCap: cap, mode: settings.mode });
 }
-export function checkContinuation(receipt) {
-  check(
-    !receipt.recovered && !receipt.recoveredTerminal && receipt.closed?.reason !== 'recovered',
-    'recovered',
-    'This request was recovered. Send a new request to continue.'
-  );
+export function recoveryIssue(receipt) {
+  return receipt.recovered || receipt.recoveredTerminal || receipt.closed?.reason === 'recovered'
+    ? 'This request was recovered. Send a new request to continue.'
+    : null;
 }
-// Closed requests retain their ledger but enforce nothing.
+export function checkContinuation(receipt) {
+  const issue = recoveryIssue(receipt);
+  if (issue) check(false, 'recovered', issue);
+}
+// Recovery still permits settlement, but a bound turn cannot admit more work.
+const admitsWork = event =>
+  event.type === 'resume' ||
+  event.type === 'attach' ||
+  (event.type === 'boundary' && !['status', 'close', 'report', 'tick'].includes(event.work));
+// Closed requests retain their ledger without an active limit.
 export const limited = receipt => Boolean(receipt?.state) && !receipt.closed;
 export const canWithdraw = (receipt, reply) =>
   limited(receipt) &&
@@ -112,6 +119,7 @@ export class Runtime {
     return this.store.transaction(root, prior => {
       if (prior) {
         const old = validReceipt(prior, root);
+        checkContinuation(old);
         check(
           (old.originalHash ?? old.promptHash) === hash(prompt),
           'root-conflict',
@@ -425,7 +433,7 @@ export class Runtime {
             stops: [],
             inactive: true
           };
-        if (event.type === 'resume' || event.type === 'attach') checkContinuation(old);
+        if (admitsWork(event)) checkContinuation(old);
         if (!old.state) {
           if (old.commandIssue && event.type === 'finish' && event.agent === root.agent) old.commandIssue.finished = true;
           if (old.baseline) {
@@ -534,18 +542,20 @@ export class Runtime {
   }
 }
 
+async function deliverError(result, event, driver) {
+  for (const message of result.messages)
+    try {
+      await driver.steer(message.agent, message.text, hash([event.id, message.agent]), event.id);
+    } catch {
+      result.deliveryUnconfirmed = true;
+    }
+  return result;
+}
+
 /** External calls occur after committing effects and releasing the filesystem lock. */
 export async function dispatch(runtime, root, event, driver) {
   const result = runtime.event(root, event);
-  if (result.error) {
-    for (const message of result.messages)
-      try {
-        await driver.steer(message.agent, message.text, hash([event.id, message.agent]), event.id);
-      } catch {
-        result.deliveryUnconfirmed = true;
-      }
-    return result;
-  }
+  if (result.error) return deliverError(result, event, driver);
   const people = runtime.read(root)?.people ?? {};
   const depth = agent => participantDepth(people, agent);
   const effects = runtime
@@ -607,9 +617,16 @@ export async function dispatch(runtime, root, event, driver) {
       }
     }
   }
-  // A request closed at the clarification cap during these deliveries enforces nothing.
-  if (runtime.receipt(root).closed)
+  // Recovery can also happen while the driver delivers effects outside the lock.
+  const receipt = runtime.receipt(root);
+  if (receipt.closed) {
+    const issue = recoveryIssue(receipt);
+    if (issue && admitsWork(event)) {
+      const messages = [{ agent: event.agent, text: `HURRYUP: ${issue}` }];
+      return deliverError({ allow: false, messages, stops: [], error: 'recovered' }, event, driver);
+    }
     return { allow: true, ...(event.type === 'stop-attempt' ? { allowStop: true } : {}), messages: [], stops: [], inactive: true };
+  }
   const currentPeople = runtime.read(root)?.people ?? {};
   if (
     runtime

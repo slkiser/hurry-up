@@ -1398,7 +1398,7 @@ for (const missing of ['named task', 'delegation row'])
     assert.equal(c.lookup('session-a'), null);
   });
 
-function installedParent(t, scope = 'global') {
+function installedParent(t, scope = 'global', text = 'HURRY UP 10m') {
   const dir = temp(t),
     db = t3(dir),
     clock = testClock(),
@@ -1432,8 +1432,7 @@ function installedParent(t, scope = 'global') {
   const c = new Controller(join(dir, 'installations', registration.installationId, 'installation.json'), { now: clock.now });
   c.t3Found = { pid: 123, stateDir: db.stateDir, args: 'claude' };
   c.hostLookup = null;
-  const text = 'HURRY UP 10m',
-    name = 'mcp__t3-code__delegate_task',
+  const name = 'mcp__t3-code__delegate_task',
     task = 'Review it';
   turn(db, { text });
   db.thread('thread-a', { worktreePath: null });
@@ -1477,6 +1476,32 @@ function installedParent(t, scope = 'global') {
   const match = (cwd, extra = {}) => t3Turn(c, { session_id: 'child', cwd, prompt: task, ...extra }, 'child', { wake: true });
   return { c, b, dir, home, cwd, common, worktree, clock, db, task, admit, note, git, record, match };
 }
+test('a worktree helper needs a launch note only when the parent has a limit', async t => {
+  const f = installedParent(t, 'global', 'Review the parser.');
+  f.git();
+  assert.equal(f.note({ isolation: 'worktree' }), null);
+  assert.equal(f.c.t3Store.read(worktreeKey(f.common)), null);
+  f.record();
+  const match = await f.match(f.worktree);
+  assert.equal(match.kind, 'helper', match.block);
+  assert.equal(match.t3.checkout, undefined);
+  const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 'child', prompt_id: 'q1', cwd: f.worktree, prompt: f.task };
+  assert.deepEqual(await hook(f.c, prompt), {});
+  assert.deepEqual(f.c.lookup('child').root, f.b.root);
+
+  const limited = installedParent(t);
+  limited.git();
+  limited.record();
+  assert.ok((await limited.match(limited.worktree)).block);
+});
+test('a recovered worktree parent cannot admit a helper as unlimited', async t => {
+  const f = installedParent(t);
+  f.git();
+  assert.equal(f.note({ isolation: 'worktree' }), null);
+  f.record();
+  f.c.runtime.store.transaction(f.b.root, r => ({ value: { ...r, closed: true, recoveredTerminal: true } }));
+  assert.match((await f.match(f.worktree)).block, /This request was recovered/);
+});
 test('T3 global local worktree admission binds only the recorded checkout and consumes one launch', async t => {
   const f = installedParent(t),
     isolated = { isolation: 'worktree' };

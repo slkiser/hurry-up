@@ -737,6 +737,7 @@ export class Controller {
     // A T3 binding accepts revisions only from a verified user message, even if a later lookup lost the server.
     const human = binding => !options.issue && options.userInput !== false && (!binding.t3 || Boolean(options.t3));
     let attached = this.lookup(session, turn);
+    if (attached) checkContinuation(this.runtimeFor(attached).receipt(attached.root));
     if (attached?.parent) {
       this.continuation(attached, 'child-input', String(turn));
       if (options.revive !== false) this.revive(attached, ['child-input', String(turn)]);

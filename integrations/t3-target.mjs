@@ -42,7 +42,8 @@ function inspectTarget(c, profile, key, cwd) {
     return problem('Repair the damaged or outdated Hurry Up receipt and configuration.');
   if (host === 'codex' && !validGeneration(directory, receipt, installation))
     return problem('Repair the Codex bootstrap, generation pointer or payload.');
-  if (!receipt.bootstrapHash && !checkPayload(receipt)) return problem('Repair the missing or changed Hurry Up payload.');
+  if ((host !== 'codex' || !receipt.bootstrapHash) && !checkPayload(receipt))
+    return problem('Repair the missing or changed Hurry Up payload.');
   if (!recordedNode(host, receipt.edits)) return problem('Reinstall with an executable Node interpreter.');
   const hooks = registeredHooks(receipt, directory);
   if (!hooks) return problem('Repair the changed hook registration in the Hurry Up receipt.');
