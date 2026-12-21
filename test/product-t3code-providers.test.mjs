@@ -11,9 +11,9 @@ import { syncTranscript } from '../integrations/transcript.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { handle } from '../integrations/antigravity.mjs';
 import { T3_DRIVERS, t3Turn, t3Work, t3Delegating, t3Reconcile } from '../integrations/t3.mjs';
-import { hash } from '../src/value.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
 import { REMOVING } from '../src/runtime.mjs';
+import { trustCodexHooks as trust } from './fixtures/codex-approval.mjs';
 import { isolateConfig, testClock } from './product-harness.mjs';
 import { temp, t3, turn, app, nextCall } from './t3-test-helpers.mjs';
 
@@ -21,21 +21,7 @@ const delegate = 'mcp__t3-code__delegate_task';
 const task = 'Check the parser.';
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, data) => writeFileSync(file, JSON.stringify(data));
-// The declarations returned for installed command hooks by Codex app-server hooks/list.
-function trust(home, file = join(home, 'hooks.json')) {
-  const hooks = json(file).hooks;
-  const config = join(home, 'config.toml');
-  const lines = ['[features]', 'codex_hooks = true'];
-  for (const [name, [group]] of Object.entries(hooks)) {
-    const event_name = name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
-    const [handler] = group.hooks;
-    const command = process.platform === 'win32' ? handler.commandWindows : handler.command;
-    const digest = hash({ event_name, hooks: [{ type: 'command', command, timeout: name === 'SessionEnd' ? 3 : 10, async: false }] });
-    lines.push('[hooks.state.' + JSON.stringify(file + ':' + event_name + ':0:0') + ']', 'trusted_hash = "sha256:' + digest + '"');
-  }
-  writeFileSync(config, lines.join('\n') + '\n');
-  return config;
-}
+
 function server(t) {
   const cwd = temp(t),
     db = t3(cwd),

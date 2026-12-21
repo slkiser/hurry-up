@@ -14,6 +14,7 @@ import { gateway as createGateway } from '../bench/gateway.mjs';
 import { initTask, evaluateTask } from '../bench/tasks.mjs';
 import { SCENARIOS } from '../bench/continuations.mjs';
 import { retainProvenance, correlateProduct, assess, assessmentInputs, summarize } from '../bench/evidence.mjs';
+import { trustCodexHooks } from './fixtures/codex-approval.mjs';
 
 // Bench set (maintainer macOS): it drives the bench pipeline (task repositories, gateway, evaluator) end to end. The product
 // importer itself is covered in the product set by product-evidence.test.mjs.
@@ -211,13 +212,11 @@ async function fixture(t, { installationActivation = 'automatic', alias = false,
   const { file, write } = bundle;
   const cli = command => {
     write();
-    const p = spawnSync(
+    return spawnSync(
       process.execPath,
       ['bin/hurry-up.mjs', command, '--host', 'codex', '--scope', 'global', '--executable', executable, '--evidence', file, '--json'],
       { env, cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024 }
     );
-    assert.equal(p.status, 0, 'status/verify must accept the sanitized report schema');
-    return JSON.parse(p.stdout).results[0];
   };
   return { ...bundle, product, cli, options, env, discovery };
 }
@@ -254,15 +253,35 @@ for (const [installationActivation, alias] of [
     assert.deepEqual(matched.sessions[0].reasons, []);
     assert.equal(matched.nativeVerified, true, 'positive test-only fixture exercises all importer joins');
     assert.equal(matched.localLoadVerified, false);
+    trustCodexHooks(f.env.CODEX_HOME);
     for (const command of ['status', 'verify']) {
-      const r = f.cli(command);
+      const p = f.cli(command);
+      assert.equal(p.status, 0, 'status/verify must accept the sanitized report schema');
+      const r = JSON.parse(p.stdout).results[0];
       assert.equal(r.registered, true);
+      assert.equal(r.approvals[0].state, 'approved (awaiting first use)');
       assert.equal(r.loaded, false);
       assert.equal(r.evidence.localLoadVerified, false);
       assert.equal(r.nativeVerified, true);
     }
     assert.equal(status(f.options, { env: f.env, discovery: f.discovery }).loaded, false);
   });
+
+test('ACC-import: matching evidence cannot substitute for local Codex hook approval', async t => {
+  const f = await fixture(t);
+  for (const command of ['status', 'verify']) {
+    const p = f.cli(command);
+    assert.equal(p.status, command === 'verify' ? 4 : 0);
+    const response = JSON.parse(p.stdout);
+    if (command === 'verify') assert.equal(response.error.code, 'integrity');
+    const r = response.results[0];
+    assert.equal(r.registered, true);
+    assert.equal(r.approvals[0].state, 'approval required (0/7)');
+    assert.equal(r.loaded, false);
+    assert.equal(r.evidence.localLoadVerified, false);
+    assert.equal(r.nativeVerified, true);
+  }
+});
 
 test('ACC-import: every published bench scenario remains readable without promoting fixtures', async t => {
   const f = await fixture(t);

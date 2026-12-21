@@ -12,6 +12,8 @@ import { configureHost, DRIVERS, hostProtocols } from '../bench/hosts.mjs';
 import { temporary, profile, REPO, environment, fakeArchive, fakeExecutable, FAKE_VERSIONS } from './bench-helpers.mjs';
 import { fakeProvider } from '../bench/fake-provider.mjs';
 import { command } from '../bench/process.mjs';
+import { install } from '../installer/lifecycle.mjs';
+import { trustCodexHooks } from './fixtures/codex-approval.mjs';
 
 test('bench profile is external, closed, credential-reference-only and serial', t => {
   const root = temporary(t),
@@ -450,7 +452,7 @@ test('public bench commands perform fixture plan/run/report/cleanup without nati
   );
   assert.notEqual(await main(['report', '--profile', file, '--run', result.runId, '--json'], io), 0);
   const importEnv = environment(path.join(root, 'import-target'));
-  for (const verb of ['status', 'verify']) {
+  const readReport = async verb => {
     const imported = await command(
       process.execPath,
       [
@@ -468,12 +470,31 @@ test('public bench commands perform fixture plan/run/report/cleanup without nati
       ],
       { cwd: root, env: importEnv, wallMs: 30000 }
     );
-    assert.equal(imported.code, 0, 'public importer must read the actual sanitized bench output');
-    const value = JSON.parse(imported.stdout).results[0];
+    const response = JSON.parse(imported.stdout);
+    const value = response.results[0];
     assert.equal(value.loaded, false);
     assert.equal(value.nativeVerified, false);
     assert.ok(value.evidence.sessions.length > 0);
     assert.ok(value.evidence.sessions.every(s => s.reasons.includes('fixture-or-unattested-origin')));
+    return { code: imported.code, error: response.error, registered: value.registered };
+  };
+  const missingStatus = await readReport('status');
+  assert.equal(missingStatus.code, 0);
+  assert.equal(missingStatus.registered, false);
+  const missingVerify = await readReport('verify');
+  assert.equal(missingVerify.code, 4);
+  assert.equal(missingVerify.error.code, 'integrity');
+  assert.equal(missingVerify.registered, false);
+
+  install(
+    { host: 'codex', scope: 'global', activation: 'automatic', mode: 'finish', executable: p.hosts.codex.executable },
+    { env: importEnv }
+  );
+  trustCodexHooks(importEnv.CODEX_HOME);
+  for (const verb of ['status', 'verify']) {
+    const imported = await readReport(verb);
+    assert.equal(imported.code, 0, 'public importer must read the actual sanitized bench output');
+    assert.equal(imported.registered, true);
   }
   assert.equal(await main(['cleanup', '--profile', file, '--run', result.runId, '--json'], io), 0);
   await assert.rejects(main(['run', '--plan', planFile, '--approve', plan.digest, '--allow-provider-traffic'], io), {
