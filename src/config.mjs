@@ -86,12 +86,13 @@ export function validateUserConfig(raw) {
 // Resolve the existing prefix even when a workspace or a directory inside it has not been created yet.
 /** @param {string} path */
 export function canonicalPath(path) {
-  for (let dir = path; ; dir = dirname(dir)) {
+  const full = resolve(path);
+  for (let dir = full; ; dir = dirname(dir)) {
     try {
       const real = (realpathSync.native ?? realpathSync)(dir);
-      return join(real, path.slice(dir.length));
+      return resolve(real, relative(dir, full));
     } catch {
-      if (dir === dirname(dir)) return path;
+      if (dir === dirname(dir)) return full;
     }
   }
 }

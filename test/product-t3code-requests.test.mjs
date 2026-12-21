@@ -6,6 +6,7 @@ import { Controller } from '../integrations/common.mjs';
 import { handle as antigravity, hookFailure as agyFailure } from '../integrations/antigravity.mjs';
 import { handle as grok } from '../integrations/grok.mjs';
 import { hook } from '../integrations/hooks.mjs';
+import { pendingKey } from '../integrations/ownership.mjs';
 import {
   t3Server,
   t3Turn,
@@ -1536,7 +1537,7 @@ function acp(t, text = 'HURRY UP 5m\nShip it.', message = {}) {
   const wake = (...args) => invoke(0, ...args);
   const call = (name, args, session = parent) =>
     send(session, { hook_event_name: 'PreToolUse', stepIdx: nextCall(), toolCall: { name, args } });
-  return { dir, store, c, parent, send, start, call, input, invoke, wake, notes: () => c.bindings.read({ t3Pending: dir }) ?? [] };
+  return { dir, store, c, parent, send, start, call, input, invoke, wake, notes: () => c.bindings.read(pendingKey(dir)) ?? [] };
 }
 
 const planner = step_index => ({ step_index, source: 'MODEL', type: 'PLANNER_RESPONSE' });

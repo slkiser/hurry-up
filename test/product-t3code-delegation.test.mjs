@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { install } from '../installer/lifecycle.mjs';
 import { isolateConfig, testClock } from './product-harness.mjs';
 import { t3Turn, t3Work, t3Delegating } from '../integrations/t3.mjs';
-import { worktreeKey } from '../integrations/ownership.mjs';
+import { pendingKey, worktreeKey } from '../integrations/ownership.mjs';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { contract } from '../integrations/registry.mjs';
@@ -164,7 +164,7 @@ test('T3 Code: under a limit, a helper delegate_task would start in a worktree o
     store = t3(dir),
     c = controller(dir, store),
     cwd = join(dir, 'work');
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   const delegate = (id, args) =>
     hook(c, {
       hook_event_name: 'PreToolUse',
@@ -221,7 +221,7 @@ test('T3 Code: notes of helpers by two requests with the same task, a confirmed 
     });
   const start = (session, text) =>
     hook(c, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt_id: 'q1', cwd, prompt: text });
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   await delegate('session-a', 'p1', 'Review the change.');
   assert.equal(notes().length, 1);
   // A request with no limit leaves no note; its helper, which T3's records show, takes nothing from session-a's note.
@@ -292,7 +292,7 @@ test("T3 Code: a helper that joined from a note is checked once T3's records can
     });
   const start = (session, text) =>
     hook(c, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt_id: 'q1', cwd, prompt: text });
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   await delegate('Write the tests.');
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   // Two sessions join from the note: the helper, and another session that happens to start with the same words.
@@ -351,7 +351,7 @@ test("T3 Code: a helper that joined from a note ends one note of its own request
     });
   const start = (session, text) =>
     hook(c, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt_id: 'q1', cwd, prompt: text });
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   for (let i = 0; i < 16; i++) await delegate('Write the tests.');
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   const helpers = Array.from({ length: 16 }, (_, i) => `session-h${i}`);
@@ -434,7 +434,7 @@ test('T3 Code: checking a helper that joined from a note does not wait for a bus
     tool_use_id: `call-${nextCall()}`,
     tool_input: { task: 'Write the tests.' }
   });
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   await hook(c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', prompt_id: 'q1', cwd, prompt: 'Write the tests.' });
   c.t3Found = { ...c.t3Found, stateDir };
@@ -478,7 +478,7 @@ test("T3 Code: an agent's first message to a new session, recorded before the de
     });
   const start = (session, text) =>
     hook(c, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt_id: 'q1', cwd, prompt: text });
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   const child = (n, text) =>
     turn(store, {
       thread: `thread-${n}`,
@@ -528,7 +528,7 @@ test('T3 Code: a helper ends at most one note, even when its earlier check is no
     cwd = join(dir, 'work');
   turn(store, { text: 'HURRY UP 10m\nShip it.' });
   await prompt(c, 'session-a', 'p1', 'HURRY UP 10m\nShip it.');
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   for (let i = 0; i < 2; i++)
     await hook(c, {
       hook_event_name: 'PreToolUse',
@@ -573,7 +573,7 @@ test('T3 Code: a helper T3 runs again in a new native session ends no second not
         label = `${host}, ${readable ? 'readable' : 'unreadable'}`;
       const event = (name, session, id, more) =>
         hook(c, { hook_event_name: name, session_id: session, prompt_id: id, turn_id: id, cwd, ...more });
-      const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+      const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
       const helper = (native, run, ordinal) =>
         turn(store, {
           thread: 'thread-b',
@@ -831,7 +831,7 @@ test("T3 Code: a helper T3 runs in a new native session ends the note of its thr
     const driver = host === 'codex' ? 'codex' : 'claudeAgent';
     const event = (name, session, id, more) =>
       hook(c, { hook_event_name: name, session_id: session, prompt_id: id, turn_id: id, cwd, ...more });
-    const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [],
+    const notes = () => c.bindings.read(pendingKey(cwd)) ?? [],
       claimed = thread => c.bindings.read({ t3Ended: hash([thread, hash(c.lookup('session-a').root), driver]) }) === true;
     const helper = (thread, native, run, ordinal, text) =>
       turn(store, { thread, native, run, ordinal, text, driver, createdBy: 'agent', creationSource: 'mcp', senderThreadId: 'thread-a' });
@@ -982,7 +982,7 @@ test('T3 Code: a helper joins the request it was delegated in, after that reques
     assert.equal(c.t3Root('thread-a', 'run-1').t3.instance, 'second-instance', host);
     await event('UserPromptSubmit', 'session-b', 'q1', { prompt: 'Write the tests.' });
     assert.deepEqual(
-      [c.lookup('session-b').root, c.lookup('session-b').parent, (c.bindings.read({ t3Pending: cwd }) ?? []).length],
+      [c.lookup('session-b').root, c.lookup('session-b').parent, (c.bindings.read(pendingKey(cwd)) ?? []).length],
       [root, 'session-a', 0],
       host
     );
@@ -1155,7 +1155,7 @@ test("T3 Code: a helper ends the note whose text is its thread's task, never ano
         label = `${host}${first ? ", its other task's helper first" : ''}`;
       const event = (name, session, id, more) =>
         hook(c, { hook_event_name: name, session_id: session, prompt_id: id, turn_id: id, cwd, ...more });
-      const notes = () => (c.bindings.read({ t3Pending: cwd }) ?? []).map(p => p.text);
+      const notes = () => (c.bindings.read(pendingKey(cwd)) ?? []).map(p => p.text);
       const delegate = task =>
         event('PreToolUse', 'session-a', 'p1', {
           tool_name: 'mcp__t3-code__delegate_task',
@@ -1225,7 +1225,7 @@ test("T3 Code: a thread is the user's own by its first message: a helper the use
     cwd = join(dir, 'work');
   turn(store, { text: 'HURRY UP 10m\nShip it.' });
   await prompt(c, 'session-a', 'p1', 'HURRY UP 10m\nShip it.');
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   await hook(c, {
     hook_event_name: 'PreToolUse',
     session_id: 'session-a',
@@ -1300,7 +1300,7 @@ test("T3 Code: a thread whose first run T3 has not recorded yet is not taken for
     cwd = join(dir, 'work');
   turn(store, { text: 'HURRY UP 10m\nShip it.' });
   await prompt(c, 'session-a', 'p1', 'HURRY UP 10m\nShip it.');
-  const notes = () => c.bindings.read({ t3Pending: cwd }) ?? [];
+  const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   await hook(c, {
     hook_event_name: 'PreToolUse',
     session_id: 'session-a',
@@ -1480,7 +1480,7 @@ test('a worktree helper needs a launch note only when the parent has a limit', a
   const f = installedParent(t, 'global', 'Review the parser.');
   f.git();
   assert.equal(f.note({ isolation: 'worktree' }), null);
-  assert.equal(f.c.t3Store.read(worktreeKey(f.common)), null);
+  assert.equal(f.c.t3Store.read(worktreeKey(realpathSync.native(f.common))), null);
   f.record();
   const match = await f.match(f.worktree);
   assert.equal(match.kind, 'helper', match.block);
@@ -1514,9 +1514,12 @@ test('T3 global local worktree admission binds only the recorded checkout and co
   assert.ok((await f.match(f.worktree)).block);
   f.record();
   assert.ok((await f.match(f.cwd)).block);
-  const match = await f.match(f.cwd, { workspacePaths: [f.cwd, f.worktree] });
+  const alias = join(f.dir, 'linked-checkout');
+  symlinkSync(f.worktree, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const match = await f.match(f.cwd, { workspacePaths: [f.cwd, alias] });
   assert.equal(match.kind, 'helper', match.block);
-  assert.equal(match.t3.checkout.cwd, f.worktree);
+  assert.equal(match.t3.checkout.cwd, realpathSync.native(f.worktree));
+  assert.equal(match.t3.checkout.common, realpathSync.native(f.common));
   const result = await hook(f.c, {
     hook_event_name: 'UserPromptSubmit',
     session_id: 'child',
@@ -1526,7 +1529,7 @@ test('T3 global local worktree admission binds only the recorded checkout and co
   });
   assert.match(result.hookSpecificOutput.additionalContext, /helper sharing/);
   assert.deepEqual(f.c.lookup('child').root, f.b.root);
-  assert.deepEqual(f.c.t3Store.read(worktreeKey(f.common)), []);
+  assert.deepEqual(f.c.t3Store.read(worktreeKey(realpathSync.native(f.common))), []);
   assert.equal((await f.match(f.worktree)).kind, 'helper');
   const send = () => t3Work(f.c, f.b, 'mcp__t3-code__t3_thread_send', { threadId: 'child', message: 'check again' }, { cwd: f.cwd });
   assert.deepEqual(send(), { work: 'delegate' });
@@ -1541,16 +1544,21 @@ test('T3 worktree delegation needs global hooks and refuses checkout hook overri
   assert.match(p.admit({ isolation: 'worktree' }).issue, /global/);
   const f = installedParent(t);
   f.git();
+  const cwd = join(f.dir, 'launch-alias');
+  symlinkSync(f.cwd, cwd, 'junction');
+  const launch = () => t3Work(f.c, f.b, 'mcp__t3-code__delegate_task', { task: f.task, isolation: 'worktree' }, { cwd });
+  assert.deepEqual(launch(), { work: 'delegate' });
   mkdirSync(join(f.cwd, '.claude'));
   writeFileSync(join(f.cwd, '.claude', 'settings.json'), '{"disableAllHooks":true}');
   assert.match(f.admit({ isolation: 'worktree' }).issue, /global/);
+  assert.match(launch().issue, /global/);
 });
 test('T3 worktree startup stops on conflicting lineage, multiple notes or expired allowance', async t => {
   const f = installedParent(t);
   f.git();
   assert.equal(f.note({ isolation: 'worktree' }), null);
   f.record();
-  const key = worktreeKey(f.common),
+  const key = worktreeKey(realpathSync.native(f.common)),
     store = f.c.t3Store;
   store.transaction(key, notes => ({ value: [...notes, { ...notes[0], id: 'another' }] }));
   assert.match((await f.match(f.worktree)).block, /More than one/);
@@ -1567,6 +1575,25 @@ test('T3 worktree startup stops on conflicting lineage, multiple notes or expire
   f.clock.advance(610000);
   assert.ok((await f.match(f.worktree)).block);
 });
+test('T3 unknown server finds the same local start through short state and linked checkout paths', async t => {
+  const f = installedParent(t),
+    alias = join(f.dir, 'linked-project'),
+    short = join(f.dir, 'T3STAT~1'),
+    native = realpathSync.native;
+  symlinkSync(f.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  // Only native realpath expands Windows short names. Exercise that difference on every host.
+  t.mock.method(realpathSync, 'native', path => native(path === short ? f.db.stateDir : path));
+  f.c.t3Found.stateDir = short;
+  assert.equal(f.note({}), null);
+  f.c.t3Found = { unknown: true };
+  for (const cwd of [f.cwd, alias]) {
+    const found = await f.match(cwd);
+    assert.equal(found.kind, 'helper', found.block);
+    assert.deepEqual(found.parent.root, f.b.root);
+    assert.equal(found.t3.cwd, native(f.cwd));
+  }
+});
+
 test('T3 unknown server uses a local pointer and requires the full task and correct sender', async t => {
   const f = installedParent(t);
   assert.equal(f.note({}), null);
@@ -1607,10 +1634,11 @@ test('T3 unknown server re-verifies the target of a pending cross-profile start'
   const provider = value => ({ driver: 'claudeAgent', environment: [{ name: 'CLAUDE_CONFIG_DIR', value }] });
   writeFileSync(settings, JSON.stringify({ providerInstances: { claudeAgent: provider(f.home), other: provider(home) } }));
   assert.equal(f.note({ target: { providerInstanceId: 'other' } }), null);
-  const match = () => t3Turn(target, { session_id: 'child', cwd: f.cwd, prompt: f.task }, 'child', { wake: true });
+  const match = (cwd = f.cwd) => t3Turn(target, { session_id: 'child', cwd, prompt: f.task }, 'child', { wake: true });
   const found = await match();
   assert.equal(found.kind, 'helper', found.block);
   assert.deepEqual(found.parent.root, f.b.root);
+  assert.equal((await match(f.cwd + sep + '.')).kind, 'helper');
   writeFileSync(settings, '{}');
   assert.equal((await match()).block, 'Check provider profiles in T3 Code settings before delegating.');
 });

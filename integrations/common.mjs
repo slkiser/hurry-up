@@ -1,4 +1,4 @@
-import { ownerTurns, installationId } from './ownership.mjs';
+import { importLegacyRoutes, ownerTurns, installationId } from './ownership.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionCommand, shellTool, toolCommand } from './shell.mjs';
 import { checkShellOwner, prepareCommand } from './session-command.mjs';
@@ -7,7 +7,7 @@ import { join, dirname, basename, isAbsolute, resolve } from 'node:path';
 import { appendFileSync, statSync, existsSync, renameSync, unlinkSync, realpathSync, readFileSync } from 'node:fs';
 import { contract, discover } from './registry.mjs';
 import { Runtime, dispatch, limited, canWithdraw, canRevise, checkContinuation } from '../src/runtime.mjs';
-import { USER_DEFAULTS, isPathDisabled, loadProjectConfig, loadUserConfig, toCoreOptions } from '../src/config.mjs';
+import { USER_DEFAULTS, canonicalPath, isPathDisabled, loadProjectConfig, loadUserConfig, toCoreOptions } from '../src/config.mjs';
 import {
   pricingRemedy,
   tick,
@@ -481,15 +481,13 @@ export class Controller {
     const server = this.t3();
     // Only installed profiles share a private state home. Standalone embedded controllers have no sibling installations.
     if (!server?.stateDir || server.unknown || !installationId(this.install.installationId)) return this.bindings;
-    if (this.routing?.state !== server.stateDir) {
-      let state;
-      try {
-        state = realpathSync(server.stateDir);
-      } catch {
-        state = resolve(server.stateDir);
-      }
+    // Match the server identity used by helper pointers and relay grants, including Windows short names.
+    const state = canonicalPath(server.stateDir);
+    if (this.routing?.state !== state || this.routing.source !== server.stateDir) {
       const directory = join(dirname(dirname(this.install.directory)), 't3', hash(state));
-      this.routing = { state: server.stateDir, store: new Store(privateDirectory(directory)) };
+      const store = new Store(privateDirectory(directory));
+      importLegacyRoutes(directory, server.stateDir);
+      this.routing = { state, source: server.stateDir, store };
     }
     return this.routing.store;
   }

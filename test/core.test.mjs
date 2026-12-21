@@ -1,7 +1,7 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { privateTemp } from './private-temp.mjs';
-import { USER_DEFAULTS, isPathDisabled, loadUserConfig, validateUserConfig, toCoreOptions } from '../src/config.mjs';
+import { USER_DEFAULTS, canonicalPath, isPathDisabled, loadUserConfig, validateUserConfig, toCoreOptions } from '../src/config.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { Store } from '../src/store.mjs';
 import { CLOCK_NAME, CLOCK_DESCRIPTION, STATUS_NAME } from '../src/semantic.mjs';
@@ -876,6 +876,20 @@ test('project settings preserve user exclusions and reject activation switches',
     writeFileSync(project, JSON.stringify(raw));
     assert.throws(() => loadUserConfig(options), invalid);
   }
+});
+test('canonicalPath keeps the whole relative path when no component exists', () => {
+  for (const path of ['missing-a', 'missing-b', join('missing-first', 'leaf')])
+    assert.equal(canonicalPath(path), join(realpathSync.native('.'), path));
+});
+test('canonicalPath removes trailing separators from a missing tail under a linked ancestor', () => {
+  const root = privateTemp('config-'),
+    real = join(root, 'existing'),
+    link = join(root, 'alias');
+  mkdirSync(real);
+  symlinkSync(real, link, 'junction');
+  const missing = join(link, 'missing', 'nested');
+  assert.equal(canonicalPath(missing), join(realpathSync.native(real), 'missing', 'nested'));
+  assert.equal(canonicalPath(missing + sep), canonicalPath(missing));
 });
 test('disabled paths resolve home, separators and symlinks up to the first missing directory', () => {
   const homeDir = privateTemp('config-'),
