@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: hurry-up-release-${{ github.ref }}-${{ github.run_id }}
+  group: hurry-up-release
   cancel-in-progress: false
 env:
   HURRYUP_NATIVE_CONSENT: ''

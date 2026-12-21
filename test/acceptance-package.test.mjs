@@ -393,7 +393,7 @@ const releaseSource = read('.github/workflows/release.yml');
 const release = parse(releaseSource);
 const { verify: verifyJob, publish: publishJob } = release.jobs;
 
-test('ACC-release: only version tags and explicit manual dispatches trigger uncancelled releases', () => {
+test('ACC-release: version tags and manual dispatches share one group without cancelling an active release', () => {
   assert.deepEqual(Object.keys(release.on).sort(), ['push', 'workflow_dispatch']);
   assert.deepEqual(release.on.push, { tags: ['v*'] });
   const { tag, dry_run } = release.on.workflow_dispatch.inputs;
@@ -401,7 +401,7 @@ test('ACC-release: only version tags and explicit manual dispatches trigger unca
   assert.equal(tag.required, false);
   assert.equal(dry_run.type, 'boolean');
   assert.equal(dry_run.default, true);
-  assert.deepEqual(release.concurrency, { group: 'hurry-up-release-${{ github.ref }}-${{ github.run_id }}', 'cancel-in-progress': false });
+  assert.deepEqual(release.concurrency, { group: 'hurry-up-release', 'cancel-in-progress': false });
   assert.equal(verifyJob.if, 'github.event.deleted != true');
   assert.equal(publishJob.env.DRY_RUN, "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' }}");
 });
