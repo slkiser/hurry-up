@@ -1,3 +1,4 @@
+import { validateRelease, releaseNotes, registryStatus, waitForRegistry } from '../.github/scripts/release.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -386,4 +387,183 @@ test('ACC-CI: both fast gates include core, contract, activation, skill and pack
     else required.push('product-explicit', 'product-limits', 'product-runtime', 'product-shared-skill', 'product-toml');
     for (const name of required) assert.ok(selected.includes(`test/${name}.test.mjs`), name);
   }
+});
+
+const releaseSource = read('.github/workflows/release.yml');
+const release = parse(releaseSource);
+const { verify: verifyJob, publish: publishJob } = release.jobs;
+
+test('ACC-release: only version tags and explicit manual dispatches trigger uncancelled releases', () => {
+  assert.deepEqual(Object.keys(release.on).sort(), ['push', 'workflow_dispatch']);
+  assert.deepEqual(release.on.push, { tags: ['v*'] });
+  const { tag, dry_run } = release.on.workflow_dispatch.inputs;
+  assert.equal(tag.type, 'string');
+  assert.equal(tag.required, false);
+  assert.equal(dry_run.type, 'boolean');
+  assert.equal(dry_run.default, true);
+  assert.deepEqual(release.concurrency, { group: 'hurry-up-release-${{ github.ref }}-${{ github.run_id }}', 'cancel-in-progress': false });
+  assert.equal(verifyJob.if, 'github.event.deleted != true');
+  assert.equal(publishJob.env.DRY_RUN, "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' }}");
+});
+
+test('ACC-release: pinned, credential-free setup precedes release validation in both jobs', () => {
+  assert.deepEqual(release.defaults, workflow.defaults);
+  assert.deepEqual(release.env, workflow.env);
+  assert.deepEqual(Object.keys(release.jobs), ['verify', 'publish']);
+  assert.deepEqual(release.permissions, { contents: 'read' });
+  assert.deepEqual(verifyJob.permissions, { contents: 'read' });
+  assert.deepEqual(publishJob.permissions, { contents: 'write', 'id-token': 'write' });
+  assert.equal(publishJob.needs, 'verify');
+  assert.doesNotMatch(
+    releaseSource,
+    /registry-url|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_CONFIG_PROVENANCE|\bnpm\s+publish\b|--publish-wait-timeout|continue-on-error/i
+  );
+  for (const job of [verifyJob, publishJob]) {
+    assert.equal(job['runs-on'], 'ubuntu-latest');
+    assert.equal(job['timeout-minutes'], 20);
+    const [checkout, node, install, validate] = job.steps;
+    assert.deepEqual(
+      job.steps.filter(step => step.uses),
+      [checkout, node, install]
+    );
+    assert.equal(checkout.uses, 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
+    assert.equal(checkout.with['persist-credentials'], false);
+    assert.equal(node.uses, 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce');
+    assert.deepEqual(node.with, { 'node-version': '24', 'package-manager-cache': false });
+    assert.equal(install.uses, 'voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28');
+    assert.deepEqual(install.with, jobs.unix.steps[2].with);
+    assert.equal(validate.env.REQUESTED_TAG, "${{ github.event_name == 'push' && github.ref_name || inputs.tag }}");
+    assert.equal(validate.run, 'node .github/scripts/release.mjs validate "$REQUESTED_TAG" "$(pnpm --version)" >> "$GITHUB_ENV"');
+  }
+});
+
+test('ACC-release: verify packs both packages and reuses the tested product archive', () => {
+  const [check, pack, ci, archive, inventory] = verifyJob.steps.slice(4);
+  assert.equal(check.run, 'pnpm run check');
+  assert.deepEqual(pack.run.trim().split('\n'), [
+    'pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"',
+    'pnpm --dir packages/hurry-up pack --config.ignore-scripts=true --out "$RUNNER_TEMP/wrapper.tgz"'
+  ]);
+  for (const step of [pack, ci, archive]) assert.deepEqual(step.env, { HURRY_UP_PACKED_TARBALL: '${{ runner.temp }}/hurry-up.tgz' });
+  assert.equal(ci.run, 'pnpm run test:ci');
+  assert.equal(archive.run, 'pnpm run test:package --archive "$HURRY_UP_PACKED_TARBALL"');
+  assert.equal(inventory.run, 'pnpm run test:inventory');
+  for (const step of verifyJob.steps) assert.equal(step.if, undefined);
+});
+
+test('ACC-release: dry runs extract notes and preview both packages without entering live steps', () => {
+  const [notes, preview, ...live] = publishJob.steps.slice(4);
+  assert.equal(notes.if, undefined);
+  assert.equal(notes.run, 'node .github/scripts/release.mjs notes "$TAG" > "$RUNNER_TEMP/notes.md"');
+  assert.equal(preview.if, "env.DRY_RUN == 'true'");
+  assert.deepEqual(preview.run.trim().split('\n'), [
+    'pnpm --dir . publish --dry-run --access public --no-git-checks --ignore-scripts',
+    'pnpm --dir packages/hurry-up publish --dry-run --access public --no-git-checks --ignore-scripts'
+  ]);
+  for (const step of live) assert.equal(step.if, "env.DRY_RUN == 'false'");
+});
+
+test('ACC-release: verify remote tag, publish and wait in dependency order, then create the release once', () => {
+  const [tag, publish, create] = publishJob.steps.slice(6);
+  for (const step of [tag, create]) assert.deepEqual(step.env, { GH_TOKEN: '${{ github.token }}' });
+  assert.match(tag.run, /commits\/refs\/tags\/\$TAG.*\nif .*git rev-parse HEAD/);
+  assert.equal(publish.env, undefined);
+  assert.match(publish.run, /PRERELEASE.*--tag next/);
+  const commands = publish.run.split('\n').map(line => line.trim());
+  const status = commands.indexOf('state=$(node .github/scripts/release.mjs status "$name" "$TAG")');
+  assert.ok(status >= 0);
+  assert.deepEqual(commands.slice(status + 1, status + 5), [
+    'if [[ "$state" == missing ]]; then',
+    'pnpm --dir "$dir" publish --access public --provenance --no-git-checks --ignore-scripts "${dist_tag[@]}"',
+    'fi',
+    'node .github/scripts/release.mjs wait "$name" "$TAG"'
+  ]);
+  assert.ok(publish.run.endsWith('publish @slkiser/hurry-up .\npublish hurry-up packages/hurry-up\n'));
+  assert.match(create.run, /if gh release view "\$TAG".*exit 0/);
+  assert.match(create.run, /--generate-notes[^]*-s "\$RUNNER_TEMP\/notes.md".*--notes-file/);
+  assert.match(create.run, /PRERELEASE.*--prerelease/);
+  assert.ok(create.run.includes('gh release create "$TAG" --verify-tag "${args[@]}"'));
+});
+
+const wrapper = JSON.parse(read('packages/hurry-up/package.json'));
+const pnpmVersion = pkg.packageManager.split('@')[1];
+
+test('ACC-release: manual defaults and version tags validate against the two real manifests', () => {
+  for (const input of ['', 'v' + pkg.version]) {
+    assert.deepEqual(validateRelease(pkg, wrapper, input, pnpmVersion), { tag: 'v' + pkg.version, prerelease: pkg.version.includes('-') });
+  }
+});
+
+test('ACC-release: mismatched package names, pins, versions, tags or pnpm fail before publishing', () => {
+  assert.throws(() => validateRelease(pkg, wrapper, '', '0.0.0'), /Expected pnpm/);
+  assert.throws(() => validateRelease({ ...pkg, name: 'other' }, wrapper, '', pnpmVersion), /names/);
+  assert.throws(() => validateRelease(pkg, { ...wrapper, name: 'other' }, '', pnpmVersion), /names/);
+  assert.throws(() => validateRelease(pkg, { ...wrapper, version: '9.0.0' }, '', pnpmVersion), /Wrapper/);
+  for (const pin of [undefined, '9.0.0', '^' + pkg.version]) {
+    assert.throws(() => validateRelease(pkg, { ...wrapper, dependencies: { [pkg.name]: pin } }, '', pnpmVersion), /dependency/);
+  }
+  for (const input of [pkg.version, 'v9.0.0', 'v' + pkg.version + '\nKEY=value']) {
+    assert.throws(() => validateRelease(pkg, wrapper, input, pnpmVersion), /tag/);
+  }
+});
+
+test('ACC-release: canonical prereleases select next and malformed versions are rejected even if all pins match', () => {
+  const validate = version =>
+    validateRelease({ ...pkg, version }, { ...wrapper, version, dependencies: { [pkg.name]: version } }, '', pnpmVersion);
+  assert.deepEqual(validate('1.2.3'), { tag: 'v1.2.3', prerelease: false });
+  assert.deepEqual(validate('1.2.3-rc.1'), { tag: 'v1.2.3-rc.1', prerelease: true });
+  for (const version of ['1.0', '01.2.3', '1.2.3-', '1.2.3-rc..1', '1.2.3-01', '1.2.3+build', '1.2.3\nTAG=x']) {
+    assert.throws(() => validate(version), /tag/);
+  }
+});
+
+test('ACC-release: notes preserve nested headings and stop at the next version, with empty or absent sections falling back', () => {
+  const log = '# Changes\r\n## 1.2.30\r\nOther\r\n## 1.2.3\r\n\r\n### Fixes\r\n- One\r\n\r\n## 1.2.2\r\n\r\n## 1.2.1-rc.1\r\nLast';
+  assert.equal(releaseNotes(log, '1.2.3'), '### Fixes\n- One');
+  assert.equal(releaseNotes(log, '1.2.1-rc.1'), 'Last');
+  assert.equal(releaseNotes(log, '1.2.2'), '');
+  assert.equal(releaseNotes(log, '1.2.0'), '');
+});
+
+const tarball = 'https://registry.npmjs.org/@slkiser/hurry-up/-/hurry-up-0.1.0.tgz';
+const metadata = () => Response.json({ name: pkg.name, version: pkg.version, dist: { tarball } });
+
+test('ACC-release: readiness checks the exact scoped version and its tarball immediately', async () => {
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push([url, options.method ?? 'GET']);
+    return url === tarball ? new Response() : metadata();
+  };
+  await waitForRegistry(pkg.name, pkg.version, { request });
+  assert.deepEqual(calls, [
+    [`https://registry.npmjs.org/@slkiser%2Fhurry-up/${pkg.version}`, 'GET'],
+    [tarball, 'HEAD']
+  ]);
+});
+
+test('ACC-release: only a missing version permits publication, pending archives and registry errors do not', async () => {
+  const status = code => registryStatus(wrapper.name, wrapper.version, async () => new Response(null, { status: code }));
+  assert.equal(await status(404), 'missing');
+  await assert.rejects(status(503), /HTTP 503/);
+  await assert.rejects(
+    registryStatus(wrapper.name, wrapper.version, async () => metadata()),
+    /metadata/
+  );
+  const pending = async url => (url === tarball ? new Response(null, { status: 404 }) : metadata());
+  assert.equal(await registryStatus(pkg.name, pkg.version, pending), 'pending');
+});
+
+test('ACC-release: readiness retries missing metadata and non-200 tarballs until both are public', async () => {
+  const replies = [new Response(null, { status: 404 }), metadata(), new Response(null, { status: 503 }), metadata(), new Response()];
+  const request = async () => replies.shift();
+  await waitForRegistry(pkg.name, pkg.version, { request, intervalMs: 1, timeoutMs: 1000 });
+  assert.equal(replies.length, 0);
+});
+
+test('ACC-release: registry polling stops at its deadline and reports the unavailable version', async () => {
+  const request = async () => new Response(null, { status: 404 });
+  await assert.rejects(
+    waitForRegistry(wrapper.name, wrapper.version, { request, timeoutMs: 20, intervalMs: 5 }),
+    /Timed out waiting for hurry-up@.*missing/
+  );
 });
