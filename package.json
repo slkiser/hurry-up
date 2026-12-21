@@ -1,0 +1,79 @@
+{
+  "name": "@slkiser/hurry-up",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "packageManager": "pnpm@11.29.1",
+  "description": "Persistent-mode styled runs, deadlines and estimated API cost limits for coding agents",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slkiser/hurry-up.git"
+  },
+  "homepage": "https://github.com/slkiser/hurry-up#readme",
+  "bugs": {
+    "url": "https://github.com/slkiser/hurry-up/issues"
+  },
+  "keywords": [
+    "coding-agents",
+    "cli",
+    "deadlines",
+    "cost-limits",
+    "subagents"
+  ],
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "bin": {
+    "hurry-up": "bin/hurry-up.mjs"
+  },
+  "exports": {
+    "./bin/hurry-up.mjs": "./bin/hurry-up.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "installer",
+    "integrations",
+    "skills",
+    "bench",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "vp check",
+    "format": "vp fmt",
+    "lint": "vp lint",
+    "verify": "node test/run-suite.mjs verify",
+    "verify:fast": "pnpm run check && pnpm run test:pre-push && pnpm run test:inventory",
+    "hooks:install": "vp config --no-agent --hooks-dir .github/hooks",
+    "test": "node test/run-suite.mjs product",
+    "test:product": "node test/run-suite.mjs product",
+    "test:ci": "node test/run-suite.mjs product --concurrency=2 --tap=node_modules/.test-results.tap",
+    "test:pre-push": "node test/run-suite.mjs pre-push --concurrency=3",
+    "test:windows-gate": "node test/run-suite.mjs windows-gate --concurrency=2",
+    "test:bench": "node test/run-suite.mjs bench --concurrency=1",
+    "test:all": "node test/run-suite.mjs all --concurrency=1",
+    "test:package": "node bench/package.mjs",
+    "test:acceptance": "node test/run-suite.mjs acceptance",
+    "test:inventory": "node test/acceptance/inventory.mjs",
+    "test:installed": "node test/acceptance/installed.mjs",
+    "test:archive-installed": "node test/acceptance/package-installed.mjs",
+    "test:clean-offline": "node test/acceptance/clean-offline.mjs",
+    "bench": "node bench/native.mjs"
+  },
+  "dependencies": {
+    "@clack/prompts": "1.9.0",
+    "jsonc-parser": "3.3.1",
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
+    "vite-plus": "1.11.1",
+    "yaml": "2.9.1"
+  }
+}

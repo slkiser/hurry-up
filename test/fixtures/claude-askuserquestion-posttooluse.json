@@ -1,0 +1,50 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+    "questions": [
+      {
+        "question": "Which color do you prefer?",
+        "header": "Color",
+        "options": [
+          {
+            "label": "Red",
+            "description": "I prefer Red."
+          },
+          {
+            "label": "Blue",
+            "description": "I prefer Blue."
+          }
+        ],
+        "multiSelect": false
+      }
+    ],
+    "answers": {
+      "Which color do you prefer?": "Blue"
+    },
+    "annotations": {}
+  },
+  "tool_response": {
+    "questions": [
+      {
+        "question": "Which color do you prefer?",
+        "header": "Color",
+        "options": [
+          {
+            "label": "Red",
+            "description": "I prefer Red."
+          },
+          {
+            "label": "Blue",
+            "description": "I prefer Blue."
+          }
+        ],
+        "multiSelect": false
+      }
+    ],
+    "answers": {
+      "Which color do you prefer?": "Blue"
+    },
+    "annotations": {}
+  }
+}

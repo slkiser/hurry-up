@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "host": "opencode",
+  "versions": ["1.18.27", "1.19.1", "1.19.4", "1.19.6", "2.0.29", "2.0.30", "2.1.4", "2.2.5", "2.5.1"],
+  "versionPattern": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "scopes": ["global", "project"],
+  "activation": ["automatic", "explicit", "both"],
+  "modes": ["stop-now", "finish", "immediate"],
+  "capabilities": {
+    "steer": true,
+    "children": true,
+    "usage": true,
+    "stop": true,
+    "hard": false,
+    "wakeups": "next model/tool boundary",
+    "quota": false
+  },
+  "sources": [
+    "https://github.com/anomalyco/opencode/blob/v1.18.27/packages/plugin/src/index.ts",
+    "https://github.com/anomalyco/opencode/blob/v1.18.27/packages/opencode/src/session/prompt.ts",
+    "https://github.com/anomalyco/opencode/blob/v1.18.27/packages/opencode/src/tool/task.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/plugin/src/promise/plugin.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/plugin/src/promise/session.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/plugin/src/promise/tool.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/plugin/source-directory.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/session/prompt.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/session/model-request.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/session/compaction.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/session/usage.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/schema/src/session-event.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/tool/plugin/subagent.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.0.29/packages/cli/src/run/run.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/plugin/src/promise/session.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/plugin/src/promise/event.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/plugin/src/promise/tool.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/plugin/host.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/plugin/source-directory.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/session/model-request.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/session/compaction.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/schema/src/session-event.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/cli/src/run/noninteractive.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/session/usage.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/plugin/goal.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/schema/src/config/compaction.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/cli/src/commands/commands.ts",
+    "https://github.com/anomalyco/opencode/blob/v1.19.6/packages/plugin/src/index.ts",
+    "https://github.com/anomalyco/opencode/blob/v2.5.1/packages/plugin/src/promise/session.ts"
+  ],
+  "inspection": {
+    "date": "2026-12-13",
+    "level": "installed-cli",
+    "platform": "darwin-arm64",
+    "reproduction": "1.18.27: opencode --version; inspect tagged plugin callbacks, SDK session.abort/status and native task parentID. 2.0.29 (npm @opencode/cli with @opencode/cli-darwin-arm64): opencode --version (prints opencode v2.0.29); confined opencode run --standalone against a local scripted model with a probe plugin in the config folder's plugins directory logging every hook and event: prompt (root and helper), context (each request and retry; message edits), compaction, tool execute.before (a throw refuses one call) and execute.after (result content edits), session.get, session.interrupt, step, retry, execution and compaction events, the subagent tool's helper sessions; the same { id, server, setup } default export also run by 1.18.27. 1.19.1 and 2.0.30: opencode --version, the confined probe on 2.0.30 (test/product-opencode2-native.test.mjs) and live runs. 1.19.4 and 2.1.4: opencode --version; the confined probe on 2.1.4, now with an automatic compaction, and its 1.x case on 1.19.4; the hook-and-event logging plugin on 2.0.30 and 2.1.4 (the same hooks, payload keys and event order for a tool call, a retried request, a helper and a compaction); bench/hosts.mjs's run arguments and 1.x-format config on each protocol, and opencode acp's initialize and session/list, on both. 2.2.5: installed and pinned platform binary both report opencode v2.2.5; @opencode/plugin registry package is 2.2.5; reviewed upstream releases 2.2.0 through 2.2.5 and the tagged diff from 2.1.4 (no intervening 2.1.x release). The confined native probe on the pinned 2.2.5 copy exercises plugin loading, root/helper prompt and context hooks, shared limits, step and automatic compaction usage, reminders, pre-tool refusal and lifecycle verification; bench/native.mjs functional checks solo and native subagent runs in all three post-limit modes through a live provider. 2.5.1: locally checked opencode --version and inspected the tagged plugin SessionPrompt and SessionContext types. Ran seven OpenCode 2 loopback cases from test/product-opencode2-native.test.mjs with the installed executable and version, including helper accounting, compaction, finish and stop-now. The 2.x prompt still supplies sessionID and messageID. 1.19.6: upstream plugin types only, including chat.message, experimental.chat.messages.transform and tool.execute.before."
+  },
+  "identity": "1.x: sessionID + user message.id; session parentID attaches child before its chat.message. 2.x: sessionID + the prompt hook's messageID, and at each model request the latest user message's id; a helper session's parentID (session.get) attaches it at its first prompt; each model request is matched to the next session.step.started (its assistant message id) of its session.",
+  "actions": [
+    "OpenCode reloads automatically. If a background server still has an older plugin, run opencode service restart. Trust project plugins when prompted."
+  ],
+  "limitations": [
+    "The next-request boundary (1.x: the messages transform; 2.x: the context hook, at each model request including a retry) does not interrupt an indivisible request.",
+    "1.x: message.updated usage is post-response; incomplete or failed requests stay unknown. 2.x: each step's own usage arrives in session.step.ended after its tools have run, published after the hooks return: a model request waits up to 5 seconds for the usage of the session's previous one, which is otherwise estimated until its usage arrives; a failed or retried attempt is estimated from the counts it reports, else from its input size. Both majors record usage a provider did not report as zero tokens: a response with no counted token is estimated from its input (else its cost stays unknown), never counted as free. No guaranteed hard cost ceiling.",
+    "No task-attributed provider quota meter is exposed.",
+    "1.x: session abort acceptance is checked against session status; missing idle confirmation remains unconfirmed. 2.x: session.interrupt is asked without waiting; the session's execution.interrupted event confirms it.",
+    "OpenCode's own model requests outside the conversation: a compaction is counted exactly from the summary message it writes (2.x: from session.compaction.ended or failed), under the participant whose session it summarizes, while that participant's request runs, before the next model request is admitted. A compaction is registered as its request's cost when it is admitted (1.x: with the history its messages transform shows, at the conversation's model as a stand-in until its summary message names the compaction's own, which prices any estimate, and with no summary message seen an unreported compaction's cost is unknown; 2.x: at its own model; under a cost limit that model must have a price, else the cost is unknown); one still unreported when the next model request is admitted (2.x: after waiting up to 5 seconds) or when its execution ends (1.x: its session goes idle) is estimated from its input, and its report replaces the estimate (2.x: a failed compaction's report names no model: its usage is priced at the compaction's own). One that reports no usage, or usage that cannot be priced, keeps its estimate from its input; only one whose summary a hook supplied, so that no model request was made, costs nothing (2.x). 1.x: a summary of no compaction this plugin admitted is counted from its report, and left out under a cost limit if its model has no price. The session-title request (the small model, on a root session's first request) is not counted: OpenCode does not report its usage (2.x adds it only to the session total). 2.x: requests another plugin makes with session.generate, including the built-in /goal reviewer, are not counted. Text, image and decision requests made through the stateless generation APIs are not counted. 2.x experimental background compaction (experimental.background_compaction): a background summary is admitted and registered like a compaction, and OpenCode reports its usage only once a later compaction swaps it in; until then it is estimated from its input, and that report replaces the estimate under the request the summary was started in, even after that request ended. A summary OpenCode discards keeps its estimate. After an automatic compaction the message OpenCode adds to continue the request is part of the same request.",
+    "2.x: a prompt has no model-only parts, so the announcement is appended to the user's stored message and shown with it. A reminder at a model request is added to that request's input only.",
+    "2.x: a message the user sends while a request runs (steer or queue delivery) is a new request, as every user message is on 1.x. A message OpenCode writes itself, such as a background helper's result, continues the session's latest request under its limit."
+  ]
+}

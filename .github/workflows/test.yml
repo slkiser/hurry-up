@@ -1,0 +1,206 @@
+name: Cross-platform tests
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: Include the full Windows matrix
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  # Distinct groups also protect queued main, tag and scheduled runs from being replaced.
+  group: hurry-up-tests-${{ github.ref }}-${{ (github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref != 'refs/heads/main')) && 'latest' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref != 'refs/heads/main') }}
+env:
+  HURRYUP_NATIVE_CONSENT: ''
+  NO_COLOR: '1'
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  unix:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: ['22', '24', '26']
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - &install
+        name: Install dependencies without lifecycle scripts
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+        with: &vp-options
+          node-manager: false
+          cache: true
+          run-install: |
+            args: ["--frozen-lockfile", "--ignore-scripts"]
+      - &check
+        name: Check formatting and lint
+        run: pnpm run check
+      - &pack
+        name: Pack once for archive, evidence and installer checks
+        env: &archive
+          HURRY_UP_PACKED_TARBALL: ${{ runner.temp }}/hurry-up.tgz
+        run: pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"
+      - name: Product tests
+        env: *archive
+        run: pnpm run test:ci --tap=test-results/${{ matrix.os }}-${{ matrix.node }}.tap
+      - &package
+        name: Package, disposable installer, and archive tests
+        env: *archive
+        run: pnpm run test:package --archive "$HURRY_UP_PACKED_TARBALL"
+      - &inventory
+        name: Traffic-free installed CLI inventory
+        run: pnpm run test:inventory
+      - &lock
+        name: Retain dependency-resolution evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-lock-${{ github.job }}-${{ matrix.os }}-${{ matrix.node }}-${{ env.SHARD || 'all' }}
+          path: pnpm-lock.yaml
+          retention-days: 7
+      - &results
+        name: Retain test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ github.job }}-${{ matrix.os }}-${{ matrix.node }}-${{ env.SHARD || 'all' }}
+          path: test-results/*.tap
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-fast:
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-windows')
+    name: Windows gate / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        node: ['22', '24', '26']
+    steps:
+      - *checkout
+      - *node
+      - *install
+      - *check
+      - *pack
+      - name: Windows gate
+        env: *archive
+        run: pnpm run test:windows-gate --tap=test-results/${{ matrix.os }}-${{ matrix.node }}.tap
+      - *package
+      - *inventory
+      - *lock
+      - *results
+
+  windows-full:
+    if: >-
+      github.event_name == 'push' || github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.full_matrix) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-windows'))
+    name: Windows / Node ${{ matrix.node }} / shard ${{ matrix.shard }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      SHARD: ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        node: ['22', '24', '26']
+        shard: [1, 2, 3]
+    steps:
+      - *checkout
+      - *node
+      - *install
+      - *check
+      - name: Pack once for archive, evidence and installer checks
+        if: matrix.shard == 1
+        env: *archive
+        run: |
+          pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"
+          echo "HURRY_UP_PACKED_TARBALL=$HURRY_UP_PACKED_TARBALL" >> "$GITHUB_ENV"
+      - name: Product shard
+        run: node test/run-suite.mjs product --shard ${{ matrix.shard }}/3 --concurrency=2 --tap=test-results/windows-${{ matrix.node }}-shard-${{ matrix.shard }}.tap
+      - name: Package, disposable installer, and archive tests
+        if: matrix.shard == 1
+        env: *archive
+        run: pnpm run test:package --archive "$HURRY_UP_PACKED_TARBALL"
+      - name: Traffic-free installed CLI inventory
+        if: matrix.shard == 1
+        run: pnpm run test:inventory
+      - *lock
+      - *results
+
+  bench:
+    name: Offline bench
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check pull request paths
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node <<'NODE'
+          const { spawnSync } = require('node:child_process');
+          const { appendFileSync } = require('node:fs');
+          const { BASE, HEAD, GITHUB_OUTPUT } = process.env;
+          // A rename out of the suite is a deletion. Run the bench whenever the comparison is inconclusive.
+          const diff = spawnSync('git', ['diff', '--quiet', '--no-renames', BASE + '...' + HEAD, '--',
+            'bench/', 'test/bench*', 'test/acceptance*', 'test/fixtures/', 'test/product-contracts.test.mjs',
+            'test/run-suite.mjs', 'bin/', 'packages/', 'src/', 'installer/', 'integrations/', 'package.json', 'pnpm-lock.yaml',
+            'pnpm-workspace.yaml', '.github/workflows/test.yml'
+          ], { stdio: 'inherit' });
+          if (diff.status === 0) {
+            console.log('Skipping offline bench: no relevant paths changed.');
+            appendFileSync(GITHUB_OUTPUT, 'skip=true\n');
+          }
+          NODE
+      - name: Install dependencies without lifecycle scripts
+        if: steps.changes.outputs.skip != 'true'
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+        with: *vp-options
+      - name: Offline bench tests
+        if: steps.changes.outputs.skip != 'true'
+        run: pnpm run test:bench --tap=test-results/bench-24.tap
+      - name: Retain offline bench results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-bench-${{ runner.os }}-24
+          path: test-results/bench-24.tap
+          if-no-files-found: ignore
+          retention-days: 7

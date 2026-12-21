@@ -1,0 +1,39 @@
+name: Bug report
+description: Report unexpected behavior in Hurry Up.
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Coding agent and version
+      description: If you use T3 Code, include its version and the agent running inside it.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - Native plugin
+        - Hurry Up installer
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and Node.js version
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What did you expect and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Use a minimal, sanitized example. Never paste private transcripts, credentials or other secrets.
+    validations:
+      required: true

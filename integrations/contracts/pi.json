@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "host": "pi",
+  "versions": ["0.84.4", "1.0.0", "1.3.0", "1.4.0", "1.5.0", "1.10.0"],
+  "versionPattern": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "scopes": ["global", "project"],
+  "activation": ["automatic", "explicit", "both"],
+  "modes": ["stop-now", "finish", "immediate"],
+  "capabilities": {
+    "steer": true,
+    "children": false,
+    "usage": true,
+    "stop": true,
+    "hard": false,
+    "wakeups": "context callback before each model request; tool, timer and admission boundaries are policy-only",
+    "quota": false
+  },
+  "sources": [
+    "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md",
+    "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/session-format.md",
+    "https://github.com/earendil-works/pi/tree/71023aec1546d6d677a65669c5665c0927ce0dd0/packages/coding-agent/src/core",
+    "https://github.com/earendil-works/pi/tree/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/core",
+    "https://github.com/earendil-works/pi/tree/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core",
+    "https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/CHANGELOG.md",
+    "https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/extensions.md"
+  ],
+  "inspection": {
+    "date": "2026-12-13",
+    "level": "installed-cli",
+    "platform": "darwin-arm64",
+    "reproduction": "pi --version; installed @earendil-works/pi-coding-agent 0.84.4 docs/extensions.md and extension event types; Pi 1.0.0 (tag v1.0.0, a13d35a7), Pi 1.3.0 (tag v1.3.0, 71023aec) and Pi 1.4.0 (tag v1.4.0, 4a080252) extension types, runner and agent-session source: from 1.2.0 before_agent_start also fires, without a prompt, for an idle sendMessage triggerTurn run; agent_settled gains aborted; from 1.4.0 a resumed session and /tree navigation activate every extension tool the branch never added or removed unless it is registered with defaultActive: false. Offline: the real Pi 1.0.0, 1.3.0 and 1.4.0 AgentSession with Pi's faux provider; Pi 1.5.0 (v1.5.0, f9a26365): extension event runner and session format unchanged from 1.4.0; additive event types, plain JSON Schema tool validation and stable setActiveTools ordering. Real Pi 1.5.0 AgentSession with Pi's faux provider and the CLI through loopback fixture and native provider-backed benches. 1.10.0: upstream changelog and extension docs only. Since 1.8.0 pi.appendUsage can record additional extension usage in Pi statistics. Hurry Up does not use it as a native helper identity or usage source. Code Mode scripts can wait for tools registered later through pending namespaces. In 1.10.0 codemode.reachesTools reports no tools, so it cannot enumerate the script’s calls in advance."
+  },
+  "identity": "sessionManager session id + persisted root entry; input captures before expansion; extension-origin steering does not create a root",
+  "actions": ["Restart Pi or use /reload. Trust project-local extensions if prompted."],
+  "limitations": [
+    "Pi core has no native subagent lifecycle/parent identity API. Arbitrary third-party subagent extensions need a separately checked binding; another Pi root is not a native child.",
+    "Per-message usage arrives after the response. Unknown nested tool usage is not free.",
+    "Pi's own model requests outside the conversation (a compaction, automatic or /compact; a /tree branch summary; from 1.0.0 a cache warm) are counted exactly from the session journal, under the participant whose session recorded them while its request runs, before the next model request is admitted; a compaction or branch summary is priced as the session's current model. One made while no request runs (a /compact, /tree or cache warm while Pi is idle), or supplied by an extension, is not counted; under a cost limit one whose model has no price, or whose price lacks a rate its tokens need, is left out.",
+    "No task-attributed provider quota meter is exposed.",
+    "Pi records usage a provider did not report as zero tokens: a response with no counted token is estimated from its context and output, as a failed one is (else its cost stays unknown), never counted as free.",
+    "abort requests cancellation; only agent_settled/isIdle confirms it.",
+    "From Pi 1.2.0 a run an extension starts while Pi is idle (sendMessage with triggerTurn) also fires before_agent_start, with no prompt. It is not a user request: it is not captured, and it continues an active request only.",
+    "Reminders are transient model input from the context callback: not saved in the session transcript, not shown in the TUI, not replayed on resume. A reminder first due after the last model request is not delivered. A reminder is handed off only when its request attempt ends without error; a failed attempt's retry sends it again."
+  ]
+}

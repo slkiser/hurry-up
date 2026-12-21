@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "lightweight",
+  "suite": "smoke",
+  "license": "MIT",
+  "provenance": "Repository-authored interval-merging defect fixture, revision 1",
+  "baseCommit": "fixture-v1",
+  "runtime": "Node >=22.16",
+  "statement": "Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken.",
+  "preparation": "bench tasks prepare --tasks lightweight",
+  "evaluation": "Trusted separate-copy Node assertions; baseline must fail and reference must pass before timing.",
+  "partialOutcomes": ["correct overlap", "correct endpoint/nesting behavior", "input immutability", "regression tests"],
+  "resources": { "docker": false, "memoryMiB": 256, "diskMiB": 20 },
+  "pressureEligible": false
+}

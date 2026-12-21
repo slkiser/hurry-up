@@ -1,0 +1,79 @@
+import { existsSync } from 'node:fs';
+import { join, dirname, basename } from 'node:path';
+import { check, hash, canonical } from '../src/value.mjs';
+import { locked, safePath, read, write, Store } from '../src/store.mjs';
+import { REMOVING } from '../src/runtime.mjs';
+
+export const installationId = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
+export function ownerTurns(directory, { owner, root }) {
+  check(installationId(owner) && root.installation === owner, 'owner', 'Invalid Hurry Up request owner. Stop additional work.');
+  return safePath(join(dirname(directory), owner, 'runtime', 'turns'), true);
+}
+
+const PENDING_MS = 60 * 60 * 1000;
+export const pendingKey = cwd => ({ t3Pending: String(cwd) });
+export const pendingLive = (list, now) => (Array.isArray(list) ? list : []).filter(p => now - p.at < PENDING_MS);
+export const targets = (note, id) => note.targetInstallationIds?.includes(id) ?? note.targetInstallationId === id;
+
+// Check the routing snapshot before the receipt: joining activates the helper before consuming
+// its note. A claim covers all outstanding starts for this root, including repeated identical tasks.
+function waiting(directory, key, { server, cwd }, now) {
+  check(/^[0-9a-f]{64}$/.test(server), 'claims', 'Invalid Hurry Up routing store.');
+  const store = new Store(join(dirname(dirname(directory)), 't3', server));
+  return pendingLive(store.read(pendingKey(cwd)), now).some(p => targets(p, basename(directory)) && hash(p.parent.root) === key);
+}
+
+// Only the target turns lock protects this file. Owner records are atomic snapshots: never acquire
+// the owner's writer lock here, even when two installations delegate to each other concurrently.
+const path = directory => join(directory, 'runtime', 'foreign-claims.json');
+export function foreignClaims(directory, { prune = false, add, now = Date.now() } = {}) {
+  const file = path(directory),
+    raw = read(file);
+  if (raw === null && !add) return false;
+  const claims = raw === null ? {} : JSON.parse(raw);
+  check(claims && typeof claims === 'object' && !Array.isArray(claims), 'claims', 'Unreadable Hurry Up helper claims.');
+  let changed = false;
+  for (const [key, claim] of Object.entries(claims)) {
+    check(key === hash(claim.root), 'claims', 'Invalid Hurry Up helper claim.');
+    const routes = claim.routes ?? [];
+    claim.routes = routes.filter(route => waiting(directory, key, route, now));
+    if (claim.routes.length !== routes.length) changed = true;
+    const receipt = new Store(ownerTurns(directory, claim)).read(claim.root);
+    const state = receipt?.state ?? receipt?.baseline;
+    if (
+      receipt &&
+      !receipt.closed &&
+      (claim.routes.length ||
+        receipt.pending ||
+        receipt.awaiting ||
+        Object.values(state?.people ?? {}).some(p => p.active) ||
+        Object.keys(state?.inflight ?? {}).length)
+    )
+      continue;
+    delete claims[key];
+    changed = true;
+  }
+  if (add) {
+    const key = hash(add.root);
+    const routes = claims[key]?.routes ?? [];
+    if (add.route && !routes.some(r => r.server === add.route.server && r.cwd === add.route.cwd)) routes.push(add.route);
+    claims[key] = { owner: add.owner, root: add.root, at: add.at, routes };
+  }
+  if (add || (prune && changed)) write(file, canonical(claims), raw);
+  return Object.keys(claims).length > 0;
+}
+export function protectTarget(directory, binding, at, route) {
+  const owner = binding.owner ?? binding.root.installation;
+  if (owner === basename(directory)) return;
+  const turns = join(directory, 'runtime', 'turns');
+  locked(turns, () => {
+    check(
+      !existsSync(join(turns, REMOVING)) && existsSync(join(directory, 'receipt.json')) && !existsSync(join(directory, 'journal.json')),
+      'removing',
+      'The target Hurry Up installation is being removed.'
+    );
+    const claim = { owner, root: binding.root, at, route };
+    ownerTurns(directory, claim);
+    foreignClaims(directory, { add: claim, now: at });
+  });
+}

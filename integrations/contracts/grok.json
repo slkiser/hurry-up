@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "host": "grok",
+  "versions": ["1.0.44", "1.0.45", "1.0.60", "1.0.70"],
+  "versionPattern": "grok ([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "scopes": ["global", "project"],
+  "activation": ["automatic", "explicit", "both"],
+  "modes": ["stop-now", "finish"],
+  "capabilities": {
+    "steer": true,
+    "children": true,
+    "usage": false,
+    "stop": false,
+    "hard": false,
+    "reminderChars": 256,
+    "wakeups": "tool boundaries only: the announcement and reminders reach the model with tool results; no hook runs before a model request",
+    "quota": false
+  },
+  "sources": [
+    "https://github.com/xai-org/grok-build (synced tree 2bdd1d6, SOURCE_REV 559751fd, crates/codegen/xai-grok-version 1.0.45)",
+    "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md",
+    "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-hooks/src/event.rs",
+    "https://x.ai/cli/grok-1.0.45-macos-aarch64",
+    "https://x.ai/cli/grok-1.0.60-macos-aarch64 (sha256 980fad1dcb3770101cf05ce1b53fceea2c4706a6957a4fb9000a1c053a1c0252, the same binary as the signed npm package @xai-official/grok-darwin-arm64 1.0.60)",
+    "https://storage.googleapis.com/grok-build-public-artifacts/cli/stable (the installer's stable channel)",
+    "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-1.0.70-macos-aarch64.gz (sha256 5c8a688251bf61e35370b828b6a353b0a20fcc3f64000de8a91d426039f29cec, the same binary as the brotli-compressed bin/grok.br of the signed npm package @xai-official/grok-darwin-arm64 1.0.70; this store serves 1.0.60's x.ai binary byte for byte)",
+    "https://docs.grok.com/build/features/hooks (Terminal UI hooks docs, checked alongside upstream @xai-official/grok 1.0.106)",
+    "https://docs.grok.com/build/agents-window/hooks (Agents Window hooks docs; unified driver also serves host cursor)"
+  ],
+  "inspection": {
+    "date": "2026-12-13",
+    "level": "installed-cli",
+    "platform": "darwin-arm64",
+    "reproduction": "grok --version (locally installed ~/.grok/bin/grok reports grok 1.0.70 (f50904eaee6c); previously checked grok 1.0.45 (c33bff361a6f), stable grok 1.0.44 (5b807183dd79), grok 1.0.60 (01a8e1c591c0) and grok 1.0.70 (f50904eaee6c), all signed by team 5Y6N3AJ54S (1.0.70 notarized); 1.0.44, 1.0.60 and 1.0.70 checked by the same loopback runs, test/product-grok-native.test.mjs); 1.0.70 (no public source: the synced tree is still 1.0.45) checked as a released binary only: the model is offered the same tools as 1.0.60; 1.0.106 (upstream docs and changelog only; not installed locally, where ~/.grok/bin/grok is 1.0.70): adds the gork CLI alias and retains ~/.grok/hooks/*.json and .grok/hooks/*.json PascalCase hooks plus .cursor/hooks.json camelCase compatibility (handled by the same unified driver); 1.0.60 (no public source) checked as a released binary only: a loopback recording of every hook input showed the same events, order and keys as 1.0.45 plus the snake_case aliases last_assistant_message and stop_hook_active on Stop and SubagentStop, and the model was offered the same tools; source: xai-grok-hooks event.rs HookEventEnvelope::to_hook_json (camelCase keys, snake_case aliases for hook_event_name/session_id/tool_name/tool_use_id/tool_input/tool_response, never prompt_id), runner/command.rs (GROK_HOOK_EVENT, GROK_SESSION_ID, CLAUDE_PROJECT_DIR), runner/mod.rs (continue:false is ignored outside Stop), acp_session_impl/turn.rs (usage.json persisted once per turn); loopback probe of 1.0.45 headless with ~/.grok/hooks/*.json: SessionStart, UserPromptSubmit (promptId, prompt; allowing stdout discarded, systemMessage shown to the user), PreToolUse/PostToolUse (no promptId; additionalContext delivered with the tool result as a system-reminder), SubagentStart in the parent session (subagentId = the helper's sessionId, subagentType), helper UserPromptSubmit/PreToolUse/PostToolUse/SubagentStop/SessionEnd with subagentType in the helper's own session, Stop (reason end_turn; an extra reason shutdown after SessionEnd); spawn_subagent, workflow, scheduler_create, kill_command_or_subagent, get_command_or_subagent_output tools"
+  },
+  "identity": "sessionId + promptId at UserPromptSubmit; tool events carry only sessionId (the session's current request); SubagentStart attaches subagentId, the helper's own sessionId",
+  "actions": ["Restart Grok Build. A project installation runs only once the folder is trusted (/hooks-trust or --trust)."],
+  "limitations": [
+    "Grok Build runs no hook before a model request and reports usage only once per turn (usage.json), so an estimated-cost limit cannot be enforced: a request that sets one is refused with that explanation; time limits work.",
+    "A hook's text reaches the model only with a tool result (PreToolUse/PostToolUse additionalContext or a PreToolUse denial reason). The announcement arrives with the first tool result; a reply without tools gets none. The user sees the announcement as a hook note.",
+    "No hook can cancel the agent (continue:false is ignored outside Stop), so kill mode is not offered; stop-and-report refuses further tool work.",
+    "Grok's own side requests (session title, turn summary, compaction) are not seen by Hurry Up.",
+    "A new prompt ends the session's earlier turn if it is still open (typing while Grok works cancels the turn with no Stop for it). A turn Grok starts when background work finishes (promptId task-completed-<id> and the like) continues the latest request under its limit; Grok's prompt hook cannot block it, its tool calls are checked as usual.",
+    "A hook timeout or failure fails open in Grok Build."
+  ]
+}

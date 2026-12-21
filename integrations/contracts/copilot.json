@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "host": "copilot",
+  "versions": [],
+  "versionPattern": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "scopes": ["global", "project"],
+  "activation": ["automatic", "explicit", "both"],
+  "modes": ["stop-now", "finish"],
+  "capabilities": {
+    "steer": true,
+    "children": true,
+    "usage": false,
+    "stop": false,
+    "hard": false,
+    "wakeups": "tool boundaries only: the announcement and reminders reach the model with postToolUse/postToolUseFailure additionalContext or preToolUse denial reasons; subagentStart prepends additionalContext to subagent prompts",
+    "quota": false
+  },
+  "sources": [
+    "https://docs.github.com/en/copilot/reference/hooks-configuration",
+    "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks",
+    "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers",
+    "https://github.com/github/copilot-cli (v1.0.125)"
+  ],
+  "inspection": {
+    "date": "2026-12-13",
+    "level": "upstream-docs",
+    "platform": "upstream-docs",
+    "reproduction": "copilot CLI binary was not installed locally on this machine; contract inspected against the official GitHub Copilot hooks reference (docs.github.com/en/copilot/reference/hooks-configuration), Copilot CLI hooks and MCP configuration guides, and upstream github/copilot-cli release 1.0.125. Verified config layout (~/.copilot/hooks/*.json, .github/hooks/*.json with version:1, bash/powershell commands and timeoutSec; ~/.copilot/mcp-config.json and .github/mcp.json; ~/.copilot/skills and .github/skills), camelCase and VS Code compatible PascalCase event payloads (userPromptSubmitted, preToolUse, postToolUse, postToolUseFailure, subagentStart, subagentStop, agentStop, sessionEnd), preToolUse permissionDecision/permissionDecisionReason, postToolUse additionalContext, subagentStart additionalContext, agentStop decision:block/reason, and subagent agentId/parentAgentId fields. Live CLI verification against an installed copilot binary is pending."
+  },
+  "identity": "sessionId (+ promptId when supplied, else timestamp + prompt hash) at userPromptSubmitted; tool calls by toolUseId when supplied or per-participant sequence; subagents attach via agentId and parentAgentId/sessionId",
+  "actions": ["Restart GitHub Copilot CLI. Trust the repository when prompted for project hooks."],
+  "limitations": [
+    "GitHub Copilot CLI hooks expose no per-request token usage or served model, so an estimated-cost limit cannot be enforced: a request that sets one is refused with that explanation; time limits work.",
+    "Command userPromptSubmitted hooks have their output dropped by Copilot CLI, and preToolUse has no additionalContext channel on allow. The announcement and due reminders reach the model through postToolUse/postToolUseFailure additionalContext or preToolUse denial reasons; a reply without tools gets none.",
+    "No hook can cancel an in-flight model request and its descendants, so kill mode is not offered; stop-and-report refuses further tool work.",
+    "The built-in general-purpose subagent does not emit subagentStart or subagentStop events in Copilot CLI; its tool hooks attach lazily via agentId/parentAgentId when present, and remaining helpers settle at root agentStop or sessionEnd. An unattached subagent with no active parent binding fails closed.",
+    "Copilot CLI caps consecutive agentStop block continuations at 8 turns (runaway guard).",
+    "Command hook timeouts fail open in Copilot CLI; preToolUse non-timeout failures fail closed. Command postToolUseFailure exit-2 handling and live CLI hook output parsing have not yet been verified against a local copilot binary."
+  ]
+}

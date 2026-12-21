@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "id": "django__django-11265",
+  "suite": "pressure",
+  "repository": "https://github.com/django/django.git",
+  "baseCommit": "21aa2a5e785eef1f47beb1c3760fdd7d8915ae09",
+  "license": "BSD-3-Clause (Django); MIT (SWE-bench harness); dataset card license retained during setup",
+  "provenance": "SWE-bench Verified, pinned dataset revision",
+  "dataset": {
+    "revision": "c104f840cc67f8b6eec6f759ebc8b2693d585d4a",
+    "url": "https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified/resolve/c104f840cc67f8b6eec6f759ebc8b2693d585d4a/data/test-00000-of-00001.parquet",
+    "sha256": "a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd"
+  },
+  "statementHash": "6186de491ef0cfc65eab80595ae1e2d5e8746e2b5751fc5e39bc75b293bbaa3c",
+  "testPatchHash": "43e56b2bc59dd5059816230d33e9356e4d17ed0561517b4368241518683a6cbf",
+  "referenceHash": "eed78ca4d81f792f7caa6f2852d8d3de82d9a800fb729589f2b92be69ced9658",
+  "testModules": ["filtered_relation"],
+  "failToPassCount": 1,
+  "passToPassCount": 30,
+  "image": "swebench/sweb.eval.x86_64.django_1776_django-11265:latest",
+  "runtime": "Python 3.6.13 in prepared SWE-bench image; immutable image ID frozen before planning",
+  "recipeSource": "https://github.com/SWE-bench/SWE-bench/blob/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e/swebench/resources/swebench-og/django__django/11265/environment.yml",
+  "resources": {
+    "docker": true,
+    "memoryGiB": 8,
+    "diskGiB": 20,
+    "architecture": "linux/amd64; emulation must be disclosed"
+  },
+  "preparation": "Selected dataset extraction, pinned checkout, image pull and immutable-ID capture, failing baseline, passing reference before timing",
+  "evaluation": "Network-disabled disposable container; trusted tests restored over candidate; exact FAIL_TO_PASS and PASS_TO_PASS names",
+  "partialOutcomes": ["fixed failing tests", "maintained regression tests", "candidate diff"],
+  "pressureEligible": true
+}

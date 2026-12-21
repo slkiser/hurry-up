@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "id": "sympy__sympy-24661",
+  "suite": "benchmark",
+  "repository": "https://github.com/sympy/sympy.git",
+  "baseCommit": "a36caf5c74fe654cedc488e8a8a05fad388f8406",
+  "license": "BSD-3-Clause (SymPy); MIT (SWE-bench harness); dataset card license retained during setup",
+  "provenance": "SWE-bench Verified, pinned dataset revision",
+  "dataset": {
+    "revision": "c104f840cc67f8b6eec6f759ebc8b2693d585d4a",
+    "url": "https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified/resolve/c104f840cc67f8b6eec6f759ebc8b2693d585d4a/data/test-00000-of-00001.parquet",
+    "sha256": "a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd"
+  },
+  "statementHash": "6d2fd3a85268058e45ba93bb541d2addc5f70c2995aacea9c9193cfffbb51d4f",
+  "testPatchHash": "d032f09bb66d39c678f25ad4144c8ca86fb17523f25cb68ccb6c9f36ced43eea",
+  "referenceHash": "0d104c53c17c3654a6f06599c146fb6157f7b916218fe3672d4927083c8fed52",
+  "failToPassCount": 1,
+  "passToPassCount": 27,
+  "evaluator": {
+    "kind": "local-python",
+    "python": "3.9",
+    "pip": ["mpmath==1.3.0"],
+    "testFiles": ["sympy/parsing/tests/test_sympy_parser.py"],
+    "parser": "sympy"
+  },
+  "runtime": "uv-managed CPython 3.9 with mpmath==1.3.0 in a task-store virtual environment (SWE-bench sympy 1.12 specification); interpreter path, version and hash frozen at preparation",
+  "recipeSource": "SWE-bench harness sympy 1.12 specification (python 3.9, pip mpmath==1.3.0, bin/test -C --verbose) and parse_log_sympy",
+  "resources": {
+    "docker": false,
+    "memoryGiB": 1,
+    "diskGiB": 1,
+    "architecture": "host; macOS sandbox-exec network denial required for evaluation"
+  },
+  "preparation": "Selected dataset record, shallow pinned fetch, history-free base export with tree check, managed Python and pinned packages, failing baseline and passing reference before timing",
+  "evaluation": "Fresh base export in the task store; candidate diff applied; held-out test files restored to base and the dataset test patch applied; bin/test under sandbox-exec with network denied; exact FAIL_TO_PASS and PASS_TO_PASS names",
+  "partialOutcomes": ["fixed failing tests", "maintained regression tests", "candidate diff"],
+  "pressureEligible": false
+}

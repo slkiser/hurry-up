@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "host": "cursor",
+  "versions": [],
+  "versionPattern": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9a-f]{7,})?)",
+  "scopes": ["global", "project"],
+  "activation": ["automatic", "explicit", "both"],
+  "modes": ["stop-now", "finish"],
+  "capabilities": {
+    "steer": true,
+    "children": true,
+    "usage": false,
+    "stop": false,
+    "hard": false,
+    "wakeups": "tool boundaries only: the announcement and reminders reach the model with postToolUse/postToolUseFailure additional_context or preToolUse/beforeShellExecution/beforeMCPExecution denial agent_message",
+    "quota": false
+  },
+  "sources": [
+    "https://docs.grok.com/build/agents-window/hooks",
+    "https://cursor.com/docs/agent/hooks (canonical redirect to docs.grok.com/build/agents-window/hooks)",
+    "https://docs.grok.com/build/agents-window/skills",
+    "https://docs.grok.com/build/agents-window/mcp"
+  ],
+  "inspection": {
+    "date": "2026-12-13",
+    "level": "upstream-docs",
+    "platform": "darwin-arm64",
+    "reproduction": "Locally verified ~/.local/bin/cursor agent --version (2026.10.01-e373342, shim to ~/.local/bin/agent -> cursor-agent); no Cursor desktop IDE installed locally. Hook configuration (~/.cursor/hooks.json, <project>/.cursor/hooks.json with version:1), camelCase event payloads (beforeSubmitPrompt, preToolUse, beforeShellExecution, beforeMCPExecution, postToolUse, postToolUseFailure, subagentStart, subagentStop, stop, sessionEnd), response schemas (continue/user_message, permission/user_message/agent_message, additional_context, followup_message), skills (~/.cursor/skills, .cursor/skills) and MCP config (~/.cursor/mcp.json, .cursor/mcp.json) inspected against official docs at docs.grok.com/build/agents-window/hooks. Live Cursor Agents Window verification is pending."
+  },
+  "identity": "conversation_id + generation_id at beforeSubmitPrompt; tool calls by tool_use_id (or per-participant sequence for beforeShellExecution/beforeMCPExecution); subagentStart attaches subagent_id to parent_conversation_id",
+  "actions": [
+    "Restart Cursor (or Grok Build Agents Window) if hooks do not auto-reload. Open repositories as trusted workspaces for project hooks."
+  ],
+  "limitations": [
+    "Cursor / Agents Window hooks expose no per-request token usage, so an estimated-cost limit cannot be enforced: a request that sets one is refused with that explanation; time limits work.",
+    "beforeSubmitPrompt has no model-visible channel on allow, and permission hooks (preToolUse, beforeShellExecution, beforeMCPExecution) deliver agent_message only on deny. The announcement and due reminders reach the model through postToolUse/postToolUseFailure additional_context or a denial agent_message; a reply without tools gets none.",
+    "No hook can cancel an in-flight model request and its descendants, so kill mode is not offered; stop-and-report refuses further tool work.",
+    "Persistent early-stop continuations use stop followup_message and are bounded by loop_limit (installed at 60 to accommodate the longest runs).",
+    "Permission hooks fail closed on malformed JSON, while hook crashes and timeouts fail open unless failClosed: true is set.",
+    "Grok Build Terminal UI also reads .cursor/hooks.json; when Hurry Up is installed for both grok and cursor, the cursor hook ignores Grok Terminal UI payloads so limits are never counted twice."
+  ]
+}

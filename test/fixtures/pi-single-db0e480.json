@@ -1,0 +1,1627 @@
+{
+  "source": "run-db0e480bcc531872119c retained observations; hashes and timings only, native event ids rehashed with their prefix kept",
+  "cells": {
+    "pi-single-1": {
+      "session": {
+        "host": "pi",
+        "topology": "single",
+        "arm": "product",
+        "caseName": "under",
+        "mode": "finish",
+        "constraint": "time",
+        "timeMs": 60000,
+        "requirements": []
+      },
+      "common": {
+        "version": 1,
+        "source": "product",
+        "installationId": "088982283b2ad09d62bb8b2e",
+        "payloadHash": "4c7e4f76c9f010a5c545c4fe18cd3d03c7b531793194be042f4613787920b50f",
+        "host": "pi",
+        "hostVersion": "0.84.4",
+        "root": "f9b0af5a33d804faf5eeff4cee64e76487a752ad6b85cf604bdf7c1968e6d710",
+        "participant": "f011d6a0df9221a87545bce2c24046402dfe9483129f9d60736317f6f554d3a8"
+      },
+      "product": [
+        { "at": 1790385817684, "kind": "capture", "receivedAt": 1790385817650, "pending": true },
+        {
+          "at": 1790385825280,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:24412b23990bb394c23b6dcab5bb11a8f0ed4ca377dcd371ffc37d34307e4b02",
+          "policy": {
+            "at": 1790385825266,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 8271,
+                "limit": 60000,
+                "fraction": 0.13785,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385825296,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:aa5ec45cf779af1dff54950b0f1f8681697b726a9f71b0e8d2d54b1d37893ca7",
+          "policy": {
+            "at": 1790385825282,
+            "work": "model",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 8271,
+                "limit": 60000,
+                "fraction": 0.13785,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385827990,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:a58152ae354739c99e509d930905564cd8dac5bbd3efd88a867c8b9d194a4bd8",
+          "policy": {
+            "at": 1790385827975,
+            "work": "task",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 10325,
+                "limit": 60000,
+                "fraction": 0.17208333333333334,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385828006,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:2e8ef4b24493ba0f19ea6099668e490f04a747e6b348fbb9ec1850eb7fbcf567",
+          "policy": {
+            "at": 1790385827992,
+            "work": "task",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 10342,
+                "limit": 60000,
+                "fraction": 0.17236666666666667,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385828026,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:0f0692d1221d3e1a1ec608554759ab4067e55aca3e613b71dbbeda38de7048f5",
+          "policy": {
+            "at": 1790385828012,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 11342,
+                "limit": 60000,
+                "fraction": 0.18903333333333333,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385828044,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:59431fb1409aa7899bd281676d49f7b0ec797db7f36cb50021fa93861c921309",
+          "policy": {
+            "at": 1790385828030,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 11342,
+                "limit": 60000,
+                "fraction": 0.18903333333333333,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385828061,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:1797e638210668f09b7dee8b47dd72ba31435b945801cb0d5c66ce78f6b1a405",
+          "policy": {
+            "at": 1790385828047,
+            "work": "model",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 11342,
+                "limit": 60000,
+                "fraction": 0.18903333333333333,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385842861,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:0f80fb37d5496db903b1da436076dbe88d5525700cc1bfdb27ef9b1b5ec8590d",
+          "policy": {
+            "at": 1790385842844,
+            "work": "task",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 25342,
+                "limit": 60000,
+                "fraction": 0.42236666666666667,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385842880,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:89356ab85a273b1e46e1e1f444866c8a8a5ed6ce1f0b43dc25356ac761292f8a",
+          "policy": {
+            "at": 1790385842863,
+            "work": "task",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 25342,
+                "limit": 60000,
+                "fraction": 0.42236666666666667,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385842899,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:ddb7978b05403fa9cb3894d91d6c9e7cf5a7d6851e212d812f1c285ec680ebcc",
+          "policy": {
+            "at": 1790385842884,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 25342,
+                "limit": 60000,
+                "fraction": 0.42236666666666667,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385842917,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:a5a12c043acd84d9b9fdbd21c9bddfd7478992b71a228377fcece278617e9e81",
+          "policy": {
+            "at": 1790385842902,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 25342,
+                "limit": 60000,
+                "fraction": 0.42236666666666667,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385842936,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:a7d89ddab16754f8d444a835a38e97293ecd46ed79709a8a89168688ad1a2e52",
+          "policy": {
+            "at": 1790385842920,
+            "work": "model",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 25342,
+                "limit": 60000,
+                "fraction": 0.42236666666666667,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385845663,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:ab2a376dbed510047c749681c555492014f98dc0df88d424997249c74b824992",
+          "policy": {
+            "at": 1790385845648,
+            "work": "task",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 28342,
+                "limit": 60000,
+                "fraction": 0.47236666666666666,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385845813,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:34c0213a2448bbd1f818d09f33e69c0c7819d6728503dc9ac271c13e4fb4a0f2",
+          "policy": {
+            "at": 1790385845797,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 28342,
+                "limit": 60000,
+                "fraction": 0.47236666666666666,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385845830,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:3f9b5963dfa1a976f3b69c6db58753d9138bc9f9d6e7d87bc865d47a1ba6d60c",
+          "policy": {
+            "at": 1790385845816,
+            "work": "model",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 28342,
+                "limit": 60000,
+                "fraction": 0.47236666666666666,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385847019,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "timer:5d938739cc6f643a1e3ea725cf08ccade0aac1fd8df7df851efbea7cfc1a4661",
+          "policy": {
+            "at": 1790385846997,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 29347,
+                "limit": 60000,
+                "fraction": 0.48911666666666664,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 0,
+                "previousStage": 0,
+                "due": false
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385847705,
+          "kind": "steer",
+          "effectId": "7335acb82a111564755c6c0067968b2fcbfaeb165df0162635416bab2690d369",
+          "textHash": "e0c92ae73b26ed24cf6853405c6c414f9b93608eeebb7d3356c2283e149259e9",
+          "status": "accepted",
+          "eventId": "timer:4ca0dc8dc8b39b8c3d5f5f830ff2a82284955838569c309b5fefe6be7448da20",
+          "deliveryEventId": "timer:4ca0dc8dc8b39b8c3d5f5f830ff2a82284955838569c309b5fefe6be7448da20"
+        },
+        {
+          "at": 1790385847719,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "timer:4ca0dc8dc8b39b8c3d5f5f830ff2a82284955838569c309b5fefe6be7448da20",
+          "policy": {
+            "at": 1790385847678,
+            "work": "tick",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 30347,
+                "limit": 60000,
+                "fraction": 0.5057833333333334,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 1,
+                "previousStage": 0,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385849506,
+          "kind": "boundary",
+          "receivedAt": 1790385817650,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:67b878789f7176bb82c5659a8aab526e1c4c79fe8cc047d7bb3a7f0732898042",
+          "policy": {
+            "at": 1790385849478,
+            "work": "model",
+            "phase": "within-limit",
+            "admissionReason": "within-policy",
+            "triggered": false,
+            "reminderDue": false,
+            "dimensions": {
+              "time": {
+                "used": 32347,
+                "limit": 60000,
+                "fraction": 0.5391166666666667,
+                "unknown": false,
+                "exceeded": false,
+                "stage": 1,
+                "previousStage": 1,
+                "due": false
+              }
+            }
+          }
+        }
+      ],
+      "gateway": [
+        {
+          "kind": "request",
+          "at": 1790385817939,
+          "requestId": 1,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [{ "hash": "afdba091454ac41c39ac0897c2dbe2680a2bd0dde9bd69f8162578fb88733910" }]
+        },
+        { "kind": "model-tool-call", "at": 1790385825180, "requestId": 1, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385825180, "requestId": 1, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385825326,
+          "requestId": 2,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [{ "hash": "afdba091454ac41c39ac0897c2dbe2680a2bd0dde9bd69f8162578fb88733910" }]
+        },
+        { "kind": "model-tool-call", "at": 1790385827946, "requestId": 2, "trusted": true, "participant": true },
+        { "kind": "model-tool-call", "at": 1790385827946, "requestId": 2, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385827946, "requestId": 2, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385828090,
+          "requestId": 3,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [{ "hash": "afdba091454ac41c39ac0897c2dbe2680a2bd0dde9bd69f8162578fb88733910" }]
+        },
+        { "kind": "model-tool-call", "at": 1790385842813, "requestId": 3, "trusted": true, "participant": true },
+        { "kind": "model-tool-call", "at": 1790385842813, "requestId": 3, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385842813, "requestId": 3, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385842965,
+          "requestId": 4,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [{ "hash": "afdba091454ac41c39ac0897c2dbe2680a2bd0dde9bd69f8162578fb88733910" }]
+        },
+        { "kind": "model-tool-call", "at": 1790385845626, "requestId": 4, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385845626, "requestId": 4, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385845875,
+          "requestId": 5,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [{ "hash": "afdba091454ac41c39ac0897c2dbe2680a2bd0dde9bd69f8162578fb88733910" }]
+        },
+        { "kind": "response", "at": 1790385849457, "requestId": 5, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385849542,
+          "requestId": 6,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "afdba091454ac41c39ac0897c2dbe2680a2bd0dde9bd69f8162578fb88733910" },
+            { "hash": "e0c92ae73b26ed24cf6853405c6c414f9b93608eeebb7d3356c2283e149259e9" }
+          ]
+        },
+        { "kind": "answer-in-context", "at": 1790385849543, "requestId": 6, "trusted": false, "childRequestId": 5, "participant": true },
+        { "kind": "response", "at": 1790385853561, "requestId": 6, "status": 200 }
+      ]
+    },
+    "pi-single-2": {
+      "session": {
+        "host": "pi",
+        "topology": "single",
+        "arm": "product",
+        "caseName": "over",
+        "mode": "finish",
+        "constraint": "time",
+        "timeMs": 1000,
+        "requirements": []
+      },
+      "common": {
+        "version": 1,
+        "source": "product",
+        "installationId": "60ffa0aefc9de2c42c03f4e6",
+        "payloadHash": "4c7e4f76c9f010a5c545c4fe18cd3d03c7b531793194be042f4613787920b50f",
+        "host": "pi",
+        "hostVersion": "0.84.4",
+        "root": "734fe15f98c478d3d3897ce61f9de4fee303cc7c4190339dabf6a7d0a221fae8",
+        "participant": "7f3c3643f3a7e2f4b6babefecb61de6b00d4bf0de95616f28af02bd5cb16b025"
+      },
+      "product": [
+        { "at": 1790385857426, "kind": "capture", "receivedAt": 1790385857391, "pending": true },
+        {
+          "at": 1790385865683,
+          "kind": "steer",
+          "effectId": "4632130d0fb0ba0d8f709b8557e0fc9f77b958b80fdd99a789f85a4b6a0092aa",
+          "textHash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33",
+          "status": "accepted",
+          "eventId": "post:d1833309c4cee4911c65e24dd60e83eb4c7f9b0c5dca40de671eb0d4e716ddf0",
+          "deliveryEventId": "post:d1833309c4cee4911c65e24dd60e83eb4c7f9b0c5dca40de671eb0d4e716ddf0"
+        },
+        {
+          "at": 1790385865696,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:d1833309c4cee4911c65e24dd60e83eb4c7f9b0c5dca40de671eb0d4e716ddf0",
+          "policy": {
+            "at": 1790385865657,
+            "work": "tick",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 8271,
+                "limit": 1000,
+                "fraction": 8.271,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 0,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385865723,
+          "kind": "steer",
+          "effectId": "04d147f0485694b7be3501b0a8cfc84398f38a882b28e0755887a1d4f0cc732c",
+          "textHash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33",
+          "status": "accepted",
+          "eventId": "context:2b92741fbe23bd142e9ba82f0e187151e402a35d5391e7c01975e855651208c2",
+          "deliveryEventId": "context:2b92741fbe23bd142e9ba82f0e187151e402a35d5391e7c01975e855651208c2"
+        },
+        {
+          "at": 1790385865748,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:2b92741fbe23bd142e9ba82f0e187151e402a35d5391e7c01975e855651208c2",
+          "policy": {
+            "at": 1790385865699,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 8308,
+                "limit": 1000,
+                "fraction": 8.308,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385869382,
+          "kind": "steer",
+          "effectId": "4c8af095b1e5f2147b80d125631e395b39aecb6513eae0afde69b0545d3f0b36",
+          "textHash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0",
+          "status": "accepted",
+          "eventId": "pre:8a20fce900144e2a95fa36ece486b6806f6ebe3b88b7156ee005c5beb1963b8e",
+          "deliveryEventId": "pre:8a20fce900144e2a95fa36ece486b6806f6ebe3b88b7156ee005c5beb1963b8e"
+        },
+        {
+          "at": 1790385869399,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:8a20fce900144e2a95fa36ece486b6806f6ebe3b88b7156ee005c5beb1963b8e",
+          "policy": {
+            "at": 1790385869306,
+            "work": "task",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 12372,
+                "limit": 1000,
+                "fraction": 12.372,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385869473,
+          "kind": "steer",
+          "effectId": "a1518f7f8b34526503319bce286bd3fb1cfd98533319fa1c1bb71fd2391f969d",
+          "textHash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0",
+          "status": "accepted",
+          "eventId": "pre:0b260d1c3a631c5c911236ddb8eb7725e29d96245222e45512cec3c2f29afc70",
+          "deliveryEventId": "pre:0b260d1c3a631c5c911236ddb8eb7725e29d96245222e45512cec3c2f29afc70"
+        },
+        {
+          "at": 1790385869486,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:0b260d1c3a631c5c911236ddb8eb7725e29d96245222e45512cec3c2f29afc70",
+          "policy": {
+            "at": 1790385869406,
+            "work": "task",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 12372,
+                "limit": 1000,
+                "fraction": 12.372,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385869549,
+          "kind": "steer",
+          "effectId": "90363681204c342de19a09349d4fddf52be91245986fbb4ffa7ae9f8d82f0841",
+          "textHash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0",
+          "status": "accepted",
+          "eventId": "post:5766cdf3f36ce7b761bf1a03362b8a1b552b53bc5ee0c46562463849cd3e4a05",
+          "deliveryEventId": "post:5766cdf3f36ce7b761bf1a03362b8a1b552b53bc5ee0c46562463849cd3e4a05"
+        },
+        {
+          "at": 1790385869575,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:5766cdf3f36ce7b761bf1a03362b8a1b552b53bc5ee0c46562463849cd3e4a05",
+          "policy": {
+            "at": 1790385869492,
+            "work": "tick",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 12372,
+                "limit": 1000,
+                "fraction": 12.372,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385869653,
+          "kind": "steer",
+          "effectId": "9a1438fb6a9058d96c2ecccfb78b09f3a0e4ae20b94b143bae7b785b63ed006e",
+          "textHash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0",
+          "status": "accepted",
+          "eventId": "post:f87e12ffbd0f3a60fb00143bf5db25d0f4204f6b3e576324dbabb8e711f9e62e",
+          "deliveryEventId": "post:f87e12ffbd0f3a60fb00143bf5db25d0f4204f6b3e576324dbabb8e711f9e62e"
+        },
+        {
+          "at": 1790385869678,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:f87e12ffbd0f3a60fb00143bf5db25d0f4204f6b3e576324dbabb8e711f9e62e",
+          "policy": {
+            "at": 1790385869579,
+            "work": "tick",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 12372,
+                "limit": 1000,
+                "fraction": 12.372,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385869784,
+          "kind": "steer",
+          "effectId": "f63b21e2559780ba0e487519a0dc9a3ce29f0ddea6f0e9adab5921c9d3682613",
+          "textHash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0",
+          "status": "accepted",
+          "eventId": "context:e1922ebd5b0b4ce33d12ee4361187f512aa76e2a8c540897cd5a3b17a9256c2e",
+          "deliveryEventId": "context:e1922ebd5b0b4ce33d12ee4361187f512aa76e2a8c540897cd5a3b17a9256c2e"
+        },
+        {
+          "at": 1790385869811,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:e1922ebd5b0b4ce33d12ee4361187f512aa76e2a8c540897cd5a3b17a9256c2e",
+          "policy": {
+            "at": 1790385869682,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 12372,
+                "limit": 1000,
+                "fraction": 12.372,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385879034,
+          "kind": "steer",
+          "effectId": "27d827cff9050e96a28926a23cf685891087a68ef665a049e74896c2177db33d",
+          "textHash": "29132121bea25065d607b150525f4610802d0b8bab3712a73e4526a9727c71c8",
+          "status": "accepted",
+          "eventId": "pre:18694887f5eaa36f072a44db0360ceddcbe43b1761839ffc944a7b1061543588",
+          "deliveryEventId": "pre:18694887f5eaa36f072a44db0360ceddcbe43b1761839ffc944a7b1061543588"
+        },
+        {
+          "at": 1790385879150,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:18694887f5eaa36f072a44db0360ceddcbe43b1761839ffc944a7b1061543588",
+          "policy": {
+            "at": 1790385878988,
+            "work": "task",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 21597,
+                "limit": 1000,
+                "fraction": 21.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385879234,
+          "kind": "steer",
+          "effectId": "7f7e3617c1f7e32826a412461833e58940b1549e75c400b9532adceb76a7bcd1",
+          "textHash": "9c3eb6dfe593f615c87542f1cad15242188a25fd50d7453a31fdfe5f0eef1376",
+          "status": "accepted",
+          "eventId": "pre:c1156bf4c56a7e20bbcc52399b6404abd375af6eb393987ec2e50d3fc7eb9d78",
+          "deliveryEventId": "pre:c1156bf4c56a7e20bbcc52399b6404abd375af6eb393987ec2e50d3fc7eb9d78"
+        },
+        {
+          "at": 1790385879315,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:c1156bf4c56a7e20bbcc52399b6404abd375af6eb393987ec2e50d3fc7eb9d78",
+          "policy": {
+            "at": 1790385879155,
+            "work": "task",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 22597,
+                "limit": 1000,
+                "fraction": 22.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385879405,
+          "kind": "steer",
+          "effectId": "6f47b1f8edf79593019f97694b71baa07d5420299e2f887b75e805e02be39d5c",
+          "textHash": "9c3eb6dfe593f615c87542f1cad15242188a25fd50d7453a31fdfe5f0eef1376",
+          "status": "accepted",
+          "eventId": "post:b3869d1e994cfea8c9dee0cc8c6c2e490952ab891bc7046649442bf8b4112b91",
+          "deliveryEventId": "post:b3869d1e994cfea8c9dee0cc8c6c2e490952ab891bc7046649442bf8b4112b91"
+        },
+        {
+          "at": 1790385879488,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:b3869d1e994cfea8c9dee0cc8c6c2e490952ab891bc7046649442bf8b4112b91",
+          "policy": {
+            "at": 1790385879327,
+            "work": "tick",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 22597,
+                "limit": 1000,
+                "fraction": 22.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385879722,
+          "kind": "steer",
+          "effectId": "a3077632fd86acfbc33f7142a9f95d70f28e6f6cdc78d82f315a06791bfadabd",
+          "textHash": "9c3eb6dfe593f615c87542f1cad15242188a25fd50d7453a31fdfe5f0eef1376",
+          "status": "accepted",
+          "eventId": "post:fd83bec029f344ecc0c5cc113b12e495bbf41472dcbd80bd161d3392a12c0758",
+          "deliveryEventId": "post:fd83bec029f344ecc0c5cc113b12e495bbf41472dcbd80bd161d3392a12c0758"
+        },
+        {
+          "at": 1790385879800,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:fd83bec029f344ecc0c5cc113b12e495bbf41472dcbd80bd161d3392a12c0758",
+          "policy": {
+            "at": 1790385879490,
+            "work": "tick",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 22597,
+                "limit": 1000,
+                "fraction": 22.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385880005,
+          "kind": "steer",
+          "effectId": "2e3b3ebe4bfc1a94e289fba03d4a196b64eb32c78cd9c141b3c0515e12a29a28",
+          "textHash": "9c3eb6dfe593f615c87542f1cad15242188a25fd50d7453a31fdfe5f0eef1376",
+          "status": "accepted",
+          "eventId": "context:5529ec9b1791a1d4abdb798cec57417f9079b1fc2c6c2c648f72d58e39ffeb44",
+          "deliveryEventId": "context:5529ec9b1791a1d4abdb798cec57417f9079b1fc2c6c2c648f72d58e39ffeb44"
+        },
+        {
+          "at": 1790385880274,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:5529ec9b1791a1d4abdb798cec57417f9079b1fc2c6c2c648f72d58e39ffeb44",
+          "policy": {
+            "at": 1790385879849,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 22597,
+                "limit": 1000,
+                "fraction": 22.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385882497,
+          "kind": "steer",
+          "effectId": "6f76a28f503f1ae2147989da6f8b33ac0ac9f2f9e5215458ca11e441aea43fe7",
+          "textHash": "47ac77a65092c7245c20d1ba08dec2ffaf234042bb17e378e311638044ac02ae",
+          "status": "accepted",
+          "eventId": "pre:951d336160b624731a7ed08909d7360cdad38a437a89d79e34dff088325d7b08",
+          "deliveryEventId": "pre:951d336160b624731a7ed08909d7360cdad38a437a89d79e34dff088325d7b08"
+        },
+        {
+          "at": 1790385882597,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "pre:951d336160b624731a7ed08909d7360cdad38a437a89d79e34dff088325d7b08",
+          "policy": {
+            "at": 1790385882205,
+            "work": "task",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 25597,
+                "limit": 1000,
+                "fraction": 25.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385882797,
+          "kind": "steer",
+          "effectId": "4230b44a49f90b8c5e17f4649afad6efe9394cf899ad8e296e8b7c9eac1be84c",
+          "textHash": "47ac77a65092c7245c20d1ba08dec2ffaf234042bb17e378e311638044ac02ae",
+          "status": "accepted",
+          "eventId": "post:13e2a03afa3faf406c50fe7f83b1f92bce9ec0aa19607d98f1ebc2adee54518f",
+          "deliveryEventId": "post:13e2a03afa3faf406c50fe7f83b1f92bce9ec0aa19607d98f1ebc2adee54518f"
+        },
+        {
+          "at": 1790385882941,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "post:13e2a03afa3faf406c50fe7f83b1f92bce9ec0aa19607d98f1ebc2adee54518f",
+          "policy": {
+            "at": 1790385882731,
+            "work": "tick",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 25597,
+                "limit": 1000,
+                "fraction": 25.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385883070,
+          "kind": "steer",
+          "effectId": "73b9358b87dee2b9e56fca3fd121208b86c48f429504d367e1dcd38fbd3a283c",
+          "textHash": "47ac77a65092c7245c20d1ba08dec2ffaf234042bb17e378e311638044ac02ae",
+          "status": "accepted",
+          "eventId": "context:3ac6d0cd924b5f0436a3e57d55177162ecef6718f00a9c4fdc3c9bf9a5d3a939",
+          "deliveryEventId": "context:3ac6d0cd924b5f0436a3e57d55177162ecef6718f00a9c4fdc3c9bf9a5d3a939"
+        },
+        {
+          "at": 1790385883159,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:3ac6d0cd924b5f0436a3e57d55177162ecef6718f00a9c4fdc3c9bf9a5d3a939",
+          "policy": {
+            "at": 1790385882947,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 25597,
+                "limit": 1000,
+                "fraction": 25.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385886898,
+          "kind": "steer",
+          "effectId": "221d21d2312bc668889febb5bae6f85bfc2e9c53a182b03d5b997c07225f0f8d",
+          "textHash": "9fca6bc208226ea5193ea9aa7e272e2188f514e75ed8e7b4fb87023c4750634b",
+          "status": "accepted",
+          "eventId": "context:24e99d048ac28054b41c22446d29c9f30db7e27e6038c372f9be62841fa9f6b6",
+          "deliveryEventId": "context:24e99d048ac28054b41c22446d29c9f30db7e27e6038c372f9be62841fa9f6b6"
+        },
+        {
+          "at": 1790385887372,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:24e99d048ac28054b41c22446d29c9f30db7e27e6038c372f9be62841fa9f6b6",
+          "policy": {
+            "at": 1790385886837,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 29597,
+                "limit": 1000,
+                "fraction": 29.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385889863,
+          "kind": "steer",
+          "effectId": "8809ec886418a48d65833aa03f7dc4ec4ab342144512d22e6e6be04a6c9629d6",
+          "textHash": "4815598af5c37d1a44fa5851de834c8c61461127a52da48a4a6c437a561c8acf",
+          "status": "accepted",
+          "eventId": "context:d0fd9a888c487e924dc72beb93c0dc7c65bd8fb2f2afddcea3695f6a88781f87",
+          "deliveryEventId": "context:d0fd9a888c487e924dc72beb93c0dc7c65bd8fb2f2afddcea3695f6a88781f87"
+        },
+        {
+          "at": 1790385889998,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:d0fd9a888c487e924dc72beb93c0dc7c65bd8fb2f2afddcea3695f6a88781f87",
+          "policy": {
+            "at": 1790385889566,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 32597,
+                "limit": 1000,
+                "fraction": 32.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385892531,
+          "kind": "steer",
+          "effectId": "f30b4d413042e9707b6b505fb1d07762af7c0d521828575d9a504f1705659a91",
+          "textHash": "8707a4d294d3c9128f0316b0cfaa398274330d00bbab1577ed164ee6b50d3f4c",
+          "status": "accepted",
+          "eventId": "context:b1e5b9ae5bf1171d4696bc0d8fe66fbb9f761fe3d7f5e66d108b5b1fe04ed222",
+          "deliveryEventId": "context:b1e5b9ae5bf1171d4696bc0d8fe66fbb9f761fe3d7f5e66d108b5b1fe04ed222"
+        },
+        {
+          "at": 1790385892565,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:b1e5b9ae5bf1171d4696bc0d8fe66fbb9f761fe3d7f5e66d108b5b1fe04ed222",
+          "policy": {
+            "at": 1790385892062,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 35597,
+                "limit": 1000,
+                "fraction": 35.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385896389,
+          "kind": "steer",
+          "effectId": "78da47e2f3c280c6358ab008c90e7587773f4d6aa4e579532a77af2aaee42a4f",
+          "textHash": "31349c25e2a4f387b31fbf550634acdc9489f1f0f181cf285dbd1a2eb75502cf",
+          "status": "accepted",
+          "eventId": "context:dc94b646ca139bab123b1c9e6be6f37b0332b29acdddfc0e2b383be433585bb6",
+          "deliveryEventId": "context:dc94b646ca139bab123b1c9e6be6f37b0332b29acdddfc0e2b383be433585bb6"
+        },
+        {
+          "at": 1790385896534,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:dc94b646ca139bab123b1c9e6be6f37b0332b29acdddfc0e2b383be433585bb6",
+          "policy": {
+            "at": 1790385896179,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 39597,
+                "limit": 1000,
+                "fraction": 39.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385899049,
+          "kind": "steer",
+          "effectId": "f51910728f5bf897618018f5219b30312f9a2dc3dc2cea64588e4f89e5ac042a",
+          "textHash": "04642ab80d916e4d63a186759b4ae245ba6ea3dcb97437baf8987c7881961a14",
+          "status": "accepted",
+          "eventId": "context:535b9bed0a2337316e4729eba42c3c5e0a1b80a9c7da53e2fc0d4b191d7fcfac",
+          "deliveryEventId": "context:535b9bed0a2337316e4729eba42c3c5e0a1b80a9c7da53e2fc0d4b191d7fcfac"
+        },
+        {
+          "at": 1790385899095,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:535b9bed0a2337316e4729eba42c3c5e0a1b80a9c7da53e2fc0d4b191d7fcfac",
+          "policy": {
+            "at": 1790385898607,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 41597,
+                "limit": 1000,
+                "fraction": 41.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385903514,
+          "kind": "steer",
+          "effectId": "f54ec48e56a0d79daebc5c05a4b1008a6b76e326d8ef5dab5114335a04a99fdc",
+          "textHash": "1f1c2f5565f9aa93cdb282ce05ac460b549621bb93eaff2768f7a0293fceac26",
+          "status": "accepted",
+          "eventId": "context:e5cc3a36e5fd5b1aabf94ded436637f8e0d7e7cf54ef2257a02eb2b7495d7896",
+          "deliveryEventId": "context:e5cc3a36e5fd5b1aabf94ded436637f8e0d7e7cf54ef2257a02eb2b7495d7896"
+        },
+        {
+          "at": 1790385903547,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:e5cc3a36e5fd5b1aabf94ded436637f8e0d7e7cf54ef2257a02eb2b7495d7896",
+          "policy": {
+            "at": 1790385903188,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 46597,
+                "limit": 1000,
+                "fraction": 46.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        },
+        {
+          "at": 1790385911671,
+          "kind": "steer",
+          "effectId": "0fad5376afbfcafe091073dc77cabc6f542d977466a17f4931dde2dceb2e2a95",
+          "textHash": "3784ece9b3b7437068518244fbec6cf5f1aea6088261a473522b78cd485c9a4e",
+          "status": "accepted",
+          "eventId": "context:2fe6541deaabacc9e52d4dc3943aec4342174f37361f4446950812a39a2aa659",
+          "deliveryEventId": "context:2fe6541deaabacc9e52d4dc3943aec4342174f37361f4446950812a39a2aa659"
+        },
+        {
+          "at": 1790385911943,
+          "kind": "boundary",
+          "receivedAt": 1790385857391,
+          "pending": false,
+          "allow": true,
+          "duplicate": false,
+          "eventId": "context:2fe6541deaabacc9e52d4dc3943aec4342174f37361f4446950812a39a2aa659",
+          "policy": {
+            "at": 1790385911606,
+            "work": "model",
+            "phase": "post-limit",
+            "admissionReason": "finish-current-work",
+            "triggered": true,
+            "reminderDue": true,
+            "dimensions": {
+              "time": {
+                "used": 54597,
+                "limit": 1000,
+                "fraction": 54.597,
+                "unknown": false,
+                "exceeded": true,
+                "stage": 1000000,
+                "previousStage": 1000000,
+                "due": true
+              }
+            }
+          }
+        }
+      ],
+      "gateway": [
+        {
+          "kind": "request",
+          "at": 1790385857681,
+          "requestId": 1,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [{ "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" }]
+        },
+        { "kind": "model-tool-call", "at": 1790385865565, "requestId": 1, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385865565, "requestId": 1, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385865781,
+          "requestId": 2,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" }
+          ]
+        },
+        { "kind": "model-tool-call", "at": 1790385869264, "requestId": 2, "trusted": true, "participant": true },
+        { "kind": "model-tool-call", "at": 1790385869264, "requestId": 2, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385869264, "requestId": 2, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385869842,
+          "requestId": 3,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" }
+          ]
+        },
+        { "kind": "model-tool-call", "at": 1790385878957, "requestId": 3, "trusted": true, "participant": true },
+        { "kind": "model-tool-call", "at": 1790385878957, "requestId": 3, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385878957, "requestId": 3, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385880333,
+          "requestId": 4,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "9c3eb6dfe593f615c87542f1cad15242188a25fd50d7453a31fdfe5f0eef1376" }
+          ]
+        },
+        { "kind": "model-tool-call", "at": 1790385882162, "requestId": 4, "trusted": true, "participant": true },
+        { "kind": "response", "at": 1790385882162, "requestId": 4, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385883193,
+          "requestId": 5,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "47ac77a65092c7245c20d1ba08dec2ffaf234042bb17e378e311638044ac02ae" }
+          ]
+        },
+        { "kind": "response", "at": 1790385886796, "requestId": 5, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385887471,
+          "requestId": 6,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "9fca6bc208226ea5193ea9aa7e272e2188f514e75ed8e7b4fb87023c4750634b" }
+          ]
+        },
+        { "kind": "answer-in-context", "at": 1790385887471, "requestId": 6, "trusted": false, "childRequestId": 5, "participant": true },
+        { "kind": "response", "at": 1790385889532, "requestId": 6, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385890238,
+          "requestId": 7,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "29132121bea25065d607b150525f4610802d0b8bab3712a73e4526a9727c71c8" },
+            { "hash": "4815598af5c37d1a44fa5851de834c8c61461127a52da48a4a6c437a561c8acf" }
+          ]
+        },
+        { "kind": "answer-in-context", "at": 1790385890238, "requestId": 7, "trusted": false, "childRequestId": 5, "participant": true },
+        { "kind": "answer-in-context", "at": 1790385890238, "requestId": 7, "trusted": false, "childRequestId": 6, "participant": true },
+        { "kind": "response", "at": 1790385892022, "requestId": 7, "status": 200 },
+        {
+          "kind": "request",
+          "at": 1790385892604,
+          "requestId": 8,
+          "trusted": true,
+          "participant": true,
+          "messageFingerprints": [
+            { "hash": "5bc09bcc078222c797364739535ed371f26de4ca3f3f1102c309277b18c46e93" },
+            { "hash": "9823ab18d2e5cfbbcda71183e1c13c4d6d4c04cfe56e0c2d642daf8727a25a33" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "90a5bee793e1d485f33bc3ce514c68b0779b70532192e28f53a064909c0e98c0" },
+            { "hash": "29132121bea25065d607b150525f4610802d0b8bab3712a73e4526a9727c71c8" },
+            { "hash": "9c3eb6dfe593f615c87542f1cad15242188a25fd50d7453a31fdfe5f0eef1376" },
+            { "hash": "8707a4d294d3c9128f0316b0cfaa398274330d00bbab1577ed164ee6b50d3f4c" }
+          ]
+        },
+        { "kind": "answer-in-context", "at": 1790385892604, "requestId": 8, "trusted": false, "childRequestId": 5, "participant": true },
+        { "kind": "answer-in-context", "at": 1790385892604, "requestId": 8, "trusted": false, "childRequestId": 6, "participant": true },
+        { "kind": "answer-in-context", "at": 1790385892604, "requestId": 8, "trusted": false, "childRequestId": 7, "participant": true },
+        { "kind": "response", "at": 1790385896133, "requestId": 8, "status": 200 },
+        { "kind": "guard-rejection", "at": 1790385896571, "code": "TRAFFIC_BOUND" },
+        { "kind": "guard-rejection", "at": 1790385899138, "code": "TRAFFIC_BOUND" },
+        { "kind": "guard-rejection", "at": 1790385903581, "code": "TRAFFIC_BOUND" },
+        { "kind": "guard-rejection", "at": 1790385911974, "code": "TRAFFIC_BOUND" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "hurry-up",
+  "version": "0.1.0",
+  "description": "Command-line wrapper for @slkiser/hurry-up to set deadlines and estimated API cost limits for coding agents",
+  "type": "module",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slkiser/hurry-up.git",
+    "directory": "packages/hurry-up"
+  },
+  "homepage": "https://github.com/slkiser/hurry-up#readme",
+  "bugs": {
+    "url": "https://github.com/slkiser/hurry-up/issues"
+  },
+  "keywords": [
+    "coding-agents",
+    "cli",
+    "deadlines",
+    "cost-limits",
+    "subagents"
+  ],
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "bin": {
+    "hurry-up": "bin/hurry-up.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@slkiser/hurry-up": "0.1.0"
+  }
+}

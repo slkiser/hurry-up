@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "host": "antigravity",
+  "versions": ["1.2.16", "1.3.6", "1.4.7", "1.5.0", "1.5.30"],
+  "versionPattern": "^([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "scopes": ["global", "project"],
+  "activation": ["automatic", "explicit", "both"],
+  "modes": ["stop-now", "finish"],
+  "capabilities": {
+    "steer": true,
+    "children": true,
+    "usage": false,
+    "stop": false,
+    "hard": false,
+    "wakeups": "PreInvocation before each model call: the announcement and due reminders ride it as an ephemeral message",
+    "quota": false
+  },
+  "sources": [
+    "https://antigravity.google/docs/hooks",
+    "https://antigravity.google/docs/subagents",
+    "https://github.com/google-antigravity/antigravity-cli/releases/download/1.2.16/agy_cli_mac_arm64.tar.gz (archive sha256 97b03ea3e90916e0c8a49edea615406f8ec69047dde17228a478c1854445d32a, binary 7dca095cfc1df2c057a385ed88a76c7ba98dc103258a80be87a8f42e484cb3aa)",
+    "https://github.com/google-antigravity/antigravity-cli/releases/download/1.3.6/agy_cli_mac_arm64.tar.gz (archive sha256 44e2c5a5982f67994599c533625d81b7ed56f568452ec132388bd30c42ed7465, binary 827ba22b4aa33557614a57aac2cc13f386e17db6b802febd3932226906ac05ab)",
+    "https://github.com/google-antigravity/antigravity-cli/releases/download/1.4.7/agy_cli_mac_arm64.tar.gz (archive sha256 9fed7bfe90cb158ac00b5b2da64dd54af732f7c062259e68ebd060b827fd0d88, as in the release's asset digest; binary b7a13e53c9f49921692676ef8edc2e60ceb67064c00bc732d9a364ec3ad75b32)",
+    "https://github.com/google-antigravity/antigravity-cli/releases (1.4.0 to 1.4.7 release notes)",
+    "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.0/agy_cli_mac_arm64.tar.gz (archive sha256 105fb4f6181665f85cea79a9a26ef9e106ea0666b9a0904bb63a45e64951286b, matching the release asset digest; binary e61679b8ba54abae9a56534208e21f65e1dede6e4eb0144dbd64535f42d07724)",
+    "https://github.com/google-antigravity/antigravity-cli/releases (1.4.8 to 1.5.0 release notes)",
+    "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.22",
+    "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25",
+    "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30"
+  ],
+  "inspection": {
+    "date": "2026-12-15",
+    "level": "installed-cli",
+    "platform": "darwin-arm64",
+    "reproduction": "agy --version (1.2.16, 1.3.6 and 1.4.7, all signed by team EQHXZ8M8AV); each checked as a released binary by test/product-antigravity-native.test.mjs; 1.3.6 offers the model the same tools; its MCP alwaysLoad setting is not used. 1.4.7 renames file tools (read_file { Path }, write_file, edit_file; read_url_content is gone), takes one helper per invoke_subagent call (TypeName, Role, Prompt) and no toolSummary/toolAction arguments; the names Hurry Up classifies (invoke_subagent, send_message, schedule, manage_subagents) and run_command CommandLine are unchanged. 1.4.7 adds lastUserInput (the prompt text) to every hook input (not used: the transcript step also gives the turn its identity); the hook events, the other input keys, the transcript steps and where an ephemeral message reaches the model are as in 1.3.6. Its changelog (1.4.3) says a failing PostToolUse hook no longer replaces the tool output. Closed source. Loopback probe of the released binaries (modelProvider gemini, GOOGLE_GEMINI_BASE_URL to a local Gemini-API fake, GEMINI_API_KEY dummy, sandbox-exec, HOME redirected): hooks.json entries in ~/.gemini/config and a workspace's .agents fire SessionStart, PreInvocation, PostInvocation, PreToolUse, PostToolUse, Stop; the input never names its event and never carries the prompt; at PreInvocation invocationNum 0 the transcript_full.jsonl newest USER_EXPLICIT USER_INPUT step holds it (<USER_REQUEST> wrapper). injectSteps ephemeralMessage reaches that model call only. PreToolUse {decision:deny, reason} reaches the model as 'tool call denied by pre-tool hook: <reason>'; {}, a missing decision, malformed output, exit != 0 and a timeout also deny; empty output allows. A failing PostToolUse hook replaces the tool output (1.2.16, 1.3.6). invoke_subagent helpers are their own conversations; their transcript step 0 is a SYSTEM_MESSAGE with sender=<parent conversationId>; the parent's Stop has fullyIdle false while they run and the parent is woken at invocation 0 with the same user input. agy never runs ~/.claude/settings.json or ~/.gemini/settings.json hooks and never starts ~/.claude.json or .mcp.json servers. 1.5.0: archive release digest and binary signature verified; released binary runs the same loopback hook, helper, status and no-limit tests. PreInvocation adds terminationBehavior terminate and errorMessage.userMessage; these stop a turn before inference, not requests already running or descendant conversations. Failed tool calls now reach the model as errors; Hurry Up denies in PreToolUse and reads neither those results nor PostToolUse. The hook envelope, transcript identity, helper parent sender and ephemeral-message placement are unchanged. Headless -p waits for background tasks, and a print-timeout exits 3; finished_reason is an output field Hurry Up does not read. /btw may use tools; remote-agent and ACP modes are separate from the checked local headless conversation. A separate 1.5.0 loopback probe returns PreInvocation terminationBehavior terminate and observes zero agent model calls. 1.5.30: macOS arm64 release archive digest, binary signature and --version verified. Ran the five native loopback cases from test/product-antigravity-native.test.mjs with the binary under references, covering the announcement, helper, status, no limit and PreInvocation termination. The following hook changes are from the upstream release notes. 1.5.22 supplies rootConversationId in command hooks including subagents and result in PostToolUse. These are additive to the conversation and transcript identity used here. From 1.5.25 user and workspace PreToolUse execution errors (including missing binaries, timeouts, invalid JSON and unrecognized decisions) fail open. Exit 0 with an explicit deny still blocks. In 1.5.30 JSON without a decision, including {}, defaults to allow with normal permission checks. Explicit legacy denials and organization-required hooks remain fail-closed. Verified Antigravity 1.5.30 with antigravity acp --gemini-dir <profile> --app-data-dir antigravity-acp. Profile config/hooks.json and workspace .agents/hooks.json fire PreInvocation (injectSteps ephemeralMessage and terminationBehavior terminate with zero model calls), PreToolUse (decision deny with reason) and Stop (decision continue with reason). Each session/prompt resets invocationNum to zero. Profile config/mcp_config.json loads through T3 Code’s symlink."
+  },
+  "identity": "conversationId + step_index of the newest user input (read from the transcript at invocation 0); tool calls by conversationId + stepIdx; a helper is attached to the conversation its first transcript step names",
+  "actions": ["Restart Antigravity CLI."],
+  "limitations": [
+    "Antigravity reports no per-request usage a hook can read with the model that served it, so an estimated-cost limit cannot be enforced: a request that sets one is refused with that explanation; time limits work.",
+    "The announcement and reminders ride each model call as a transient message; they are not saved in the conversation and the user does not see them.",
+    "PreInvocation can terminate a turn before inference from 1.4.11, but exposes no acknowledged cancellation handle for an in-flight request and its descendants, so kill mode is not offered; stop-and-report refuses further tool work.",
+    "Antigravity's own side requests (the conversation title) are not seen by Hurry Up.",
+    "The Antigravity version is read only by hurry-up status.",
+    "The Antigravity IDE and Antigravity 2.0 read the same hooks.json files; their conversations (app folders antigravity-ide and antigravity) are ignored.",
+    "A turn whose Stop reports fullyIdle false stays open until a later fully idle Stop, also when only a background command (not a helper) was running, or until the conversation's next request ends it.",
+    "Seen once in a live run: a headless run (agy -p) whose model ended with no output after a refused permission sent no Stop. On macOS and Linux the agy process (the hook's parent) is recorded as each participant's host: once it exits, such a request no longer blocks uninstall or update, and hurry-up recover closes it.",
+    "Local CLI conversations and ACP on 1.5.30 have verified hooks. ACP uses <profile>/config under --gemini-dir. The /btw side question has unverified hook coverage. With --remote-agent the remote agent needs its own hooks.",
+    "From 1.5.25 a user or workspace PreToolUse hook that fails to run or returns invalid output can let work through. A refusal requires a successful hook with an explicit deny decision. From 1.5.30 a successful empty JSON object also leaves the normal permission checks in effect."
+  ]
+}

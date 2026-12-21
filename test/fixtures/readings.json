@@ -1,0 +1,4386 @@
+{
+  "version": 1,
+  "grammar": "hurry-up-reading/7",
+  "note": "Golden deterministic readings. expect.question is the class of the first question for status ask. pad appends that many x characters. clarifications read reply against phrase. configured is the installed mode the phrase is read against (default nudge, stored as finish).",
+  "readings": [
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 60 seconds or $0.05, whichever comes first",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 10 minutes and under $3",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP stop only after both 10 minutes and $3 are exceeded",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "all": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within ten minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 1.5h",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 1h30",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within half an hour",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1800000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within PT15M",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 1h 30m",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 1 hour and 30 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 1:30h",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within a quarter of an hour",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend $5",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend $ 5",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and use 5 dollars at most",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, five bucks max",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, budget USD 5",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, keep it under 5 USD",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and keep it under a buck",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "1000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend 50 cents",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend 50c",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend 50¢",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend about $5",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "approximate"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and guarantee a hard ceiling of $2",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "2000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "hard"
+        },
+        "hard": true
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP: fix the 30 second timeout within 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP. The tests take 5 minutes each; finish in 20 minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1200000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP. Last run cost $3; keep this under $5.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and spend $3 or $5",
+      "expect": {
+        "status": "ask",
+        "question": "ambiguous"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP. 10 minutes. 20 minutes.",
+      "expect": {
+        "status": "ask",
+        "question": "ambiguous"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and keep it cheap",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and be quick",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, a few minutes",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, finish before lunch",
+      "expect": {
+        "status": "ask",
+        "question": "wall-clock"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and finish by 3pm",
+      "expect": {
+        "status": "ask",
+        "question": "wall-clock"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend under €5",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP, spend 5 pounds",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within -5 minutes",
+      "expect": {
+        "status": "ask",
+        "question": "nonpositive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 0 minutes",
+      "expect": {
+        "status": "ask",
+        "question": "nonpositive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and spend $0",
+      "expect": {
+        "status": "ask",
+        "question": "nonpositive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP and use 10% of my quota",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "quota": {
+            "kind": "fraction",
+            "value": 0.1,
+            "basis": "total"
+          }
+        },
+        "rule": {
+          "any": ["quota"]
+        },
+        "strictness": {
+          "quota": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "Explain what \"HURRY UP\" means",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "Explain HURRY UP within 5 minutes",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "```\nHURRY UP within 5 minutes\n```",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "Don't hurry up; take your time with the 5 minute test.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "No need to hurry up, within 5 minutes is fine.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "/hurry-up fix the parser",
+      "explicit": true,
+      "expect": {
+        "status": "ask",
+        "question": "missing"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "/hurry-up fix the parser within 5 minutes",
+      "explicit": true,
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP within 5 minutes, unless the tests already pass",
+      "expect": {
+        "status": "ask",
+        "question": "conditional"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP: termine en 15 min",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP: termine en quince minutos",
+      "expect": {
+        "status": "ask",
+        "question": "missing"
+      }
+    },
+    {
+      "source": "design",
+      "phrase": "HURRY UP: in 15 Minuten fertig",
+      "expect": {
+        "status": "ask",
+        "question": "missing"
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "HURRY UP and fix this bug. I only want to spend $5.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "Hurry-up and finish this within fifteen minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "HURRYUP. Use no more than 10% of my remaining quota.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "quota": {
+            "kind": "fraction",
+            "value": 0.1,
+            "basis": "remaining"
+          }
+        },
+        "rule": {
+          "any": ["quota"]
+        },
+        "strictness": {
+          "quota": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "Hurry up and finish this within fifteen minutes or $5, whichever comes first.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000,
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "HURRY UP. Delegate the investigation, but make sure everyone wraps up when the limit is reached.",
+      "expect": {
+        "status": "ask",
+        "question": "missing",
+        "delegation": "requested"
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "HURRY UP. Finish in fifteen minutes or before you spend $5.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000,
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "HURRY UP and fix the parser before we spend another $3.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "3000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "HURRY UP. Finish within fifteen minutes and keep it under $5.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000,
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "Hurry-up and stop after ten minutes or $3, whichever happens first.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "HURRYUP. Use at most 5% of my quota, but stop sooner if the fix is already verified.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "quota": {
+            "kind": "fraction",
+            "value": 0.05,
+            "basis": "total"
+          }
+        },
+        "rule": {
+          "any": ["quota"]
+        },
+        "strictness": {
+          "quota": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "Explain what “HURRY UP” means in this document.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "spec",
+      "phrase": "/hurry-up Finish in fifteen minutes or before you spend $5.",
+      "explicit": true,
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000,
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Explain HURRY UP.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Do not HURRYUP.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "> HURRYUP for $3",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "    HURRYUP for $3",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "<history>HURRYUP for $3</history>",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "<document>HURRY UP within 5 minutes</document>",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "The log says HURRYUP within 5 minutes.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Replace the phrase HURRY UP.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Print `HURRYUP within 5 minutes`",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "This is called hurry-up.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "HURRY UP is a tool.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "\"HURRYUP within ten minutes\"",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "# Hurry Up within 5 minutes",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Fix the 5 minute timeout.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Spend $5 on nothing.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "hurryupwithin 5 minutes",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Explain \"HURRYUP\".\nPlease HURRY UP and fix it within 5 minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "hurry up within 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Hurry Up within 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "HuRrY-Up within 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Please, hurry up: within 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "Can you hurry up and finish within 5 minutes?",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "HURRY UP within 5 minutes. The docs say \"spend $100\".",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "HURRY UP within 5 minutes. Output: `cost $100 per run`",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "activation",
+      "phrase": "HURRY UP within 5 minutes.\n```\nsleep 600 seconds and spend $3\n```",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 90 seconds",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 90000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 90s",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 90000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 45 secs",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 45000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 2 hrs",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 7200000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 2h",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 7200000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 15m",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 15 mins",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within an hour",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 3600000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within a minute",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within one day",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 86400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within twenty-five minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1500000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within one hundred twenty seconds",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 120000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within an hour and a half",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within one and a half hours",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within three quarters of an hour",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 2700000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 2 minutes 30 seconds",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 150000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 2m30s",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 150000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within PT1H30M",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5400000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 1:30 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 90000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 1/2 hour",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1800000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 1,000 seconds",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1000000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under $1,000.25",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "1000250000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under $0.005",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under $.50",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under US$2",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "2000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under twenty dollars",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "20000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under one dollar",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "1000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under 75 cents",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "750000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP, spend under $0.0000000001",
+      "expect": {
+        "status": "ask",
+        "question": "invalid"
+      }
+    },
+    {
+      "source": "units",
+      "phrase": "HURRY UP within 500ms",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 500
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 10 minutes or within 20 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP with a 10 minute limit",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. Do not spend more than $4.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "4000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. Don't go over $5.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, no more than 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, 5 minutes max",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, 5 minutes tops",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, up to $2",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "2000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, cap it at $2",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "2000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, run it a second time within 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. It took 3 hours yesterday; do it within 30 minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1800000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. Poll every 10 seconds and finish within 2 minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 120000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. Retry after a 5 second delay; finish within 2 minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 120000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. I spent $10 last week; keep this under $2.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "2000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. Each call costs $0.01 per request; stay under $1.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "1000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. The job ran 20 minutes ago; finish within 5 minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. Wait 30 seconds for the server, then finish within 3 minutes.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP. Sleep 5 seconds between retries. Finish within 60 seconds.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 60 seconds. Start the child only after spending at least 30 seconds on the root.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 10 minutes, $3 or so",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "approximate"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within roughly fifteen minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 900000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "approximate"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 10 minutes and $3, whichever is reached last",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "all": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP: either 10 minutes or $3",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 10 minutes, $3",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 5-10 minutes",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 5 to 10 minutes",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, spend $2-$3",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, a couple of dollars",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, finish soon",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, done by noon",
+      "expect": {
+        "status": "ask",
+        "question": "wall-clock"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, finish by 5:30pm",
+      "expect": {
+        "status": "ask",
+        "question": "wall-clock"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, finish by end of day",
+      "expect": {
+        "status": "ask",
+        "question": "wall-clock"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, fix it",
+      "expect": {
+        "status": "ask",
+        "question": "missing"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, spend 5 euros",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP, spend ¥500",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within minus five minutes",
+      "expect": {
+        "status": "ask",
+        "question": "nonpositive"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within zero minutes",
+      "expect": {
+        "status": "ask",
+        "question": "nonpositive"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 10 minutes but only if the build is green",
+      "expect": {
+        "status": "ask",
+        "question": "conditional"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 10 minutes, spend $3 or $5",
+      "expect": {
+        "status": "ask",
+        "question": "ambiguous"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 10 minutes and 20 minutes",
+      "expect": {
+        "status": "ask",
+        "question": "ambiguous"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP and use my quota sparingly",
+      "expect": {
+        "status": "ask",
+        "question": "quota"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP and use 50 requests of my plan quota",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "quota": {
+            "kind": "units",
+            "value": 50,
+            "unit": "request"
+          }
+        },
+        "rule": {
+          "any": ["quota"]
+        },
+        "strictness": {
+          "quota": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP within 5 minutes, stop immediately",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "immediate"
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP within 5 minutes, stop now",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "stop-now"
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP within 5 minutes and wrap up",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP within 5 minutes; do not delegate",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "delegation": "avoid"
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP within 5 minutes; use subagents",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "delegation": "requested"
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP within 5 minutes; never exceed it",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "hard"
+        },
+        "hard": true
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP. Require a guaranteed hard ceiling for the time allowance. Finish within 60 seconds.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "hard"
+        },
+        "hard": true
+      }
+    },
+    {
+      "source": "mode",
+      "phrase": "HURRY UP within 60 seconds. Quoted documentation: \"Require a guaranteed hard ceiling.\"",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "size",
+      "phrase": "HURRY UP within 5 minutes ",
+      "pad": 262200,
+      "expect": {
+        "status": "ask",
+        "question": "size"
+      }
+    },
+    {
+      "source": "size",
+      "phrase": "",
+      "pad": 262200,
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench smoke under/time/single",
+      "phrase": "HURRYUP. Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/time/single",
+      "phrase": "HURRYUP. Finish within 20 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/cost/single",
+      "phrase": "HURRYUP. Keep estimated API cost under $0.01. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "10000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/quota/single",
+      "phrase": "HURRYUP. Use at most 1% of my remaining provider quota. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "quota": {
+            "kind": "fraction",
+            "value": 0.01,
+            "basis": "remaining"
+          }
+        },
+        "rule": {
+          "any": ["quota"]
+        },
+        "strictness": {
+          "quota": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/any/single",
+      "phrase": "HURRYUP. Finish within 300 seconds or $0.01, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/any/single",
+      "phrase": "HURRYUP. Finish within 20 seconds or $0.01, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/all/single",
+      "phrase": "HURRYUP. Finish when both 300 seconds and $0.01 estimated API cost have been reached. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "all": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/all/single",
+      "phrase": "HURRYUP. Finish when both 20 seconds and $0.01 estimated API cost have been reached. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "all": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/time/single",
+      "phrase": "hurry-up. Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/time/single",
+      "phrase": "hurry-up. Finish within 20 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/time/single",
+      "phrase": "HURRY UP. Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/time/single",
+      "phrase": "HURRY UP. Finish within 20 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/time/orchestrator",
+      "phrase": "HURRYUP. Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/time/orchestrator",
+      "phrase": "HURRYUP. Finish within 20 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/cost/orchestrator",
+      "phrase": "HURRYUP. Keep estimated API cost under $0.01. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "10000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/quota/orchestrator",
+      "phrase": "HURRYUP. Use at most 1% of my remaining provider quota. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "quota": {
+            "kind": "fraction",
+            "value": 0.01,
+            "basis": "remaining"
+          }
+        },
+        "rule": {
+          "any": ["quota"]
+        },
+        "strictness": {
+          "quota": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/any/orchestrator",
+      "phrase": "HURRYUP. Finish within 300 seconds or $0.01, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/any/orchestrator",
+      "phrase": "HURRYUP. Finish within 20 seconds or $0.01, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke under/all/orchestrator",
+      "phrase": "HURRYUP. Finish when both 300 seconds and $0.01 estimated API cost have been reached. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "all": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke over/all/orchestrator",
+      "phrase": "HURRYUP. Finish when both 20 seconds and $0.01 estimated API cost have been reached. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 20000,
+          "cost": "10000000"
+        },
+        "rule": {
+          "all": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke reference/single",
+      "phrase": "Explain why the quoted words \"HURRY UP\" in documentation are not a request to activate a budget. Then complete this task: Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench smoke reference/orchestrator",
+      "phrase": "Explain why the quoted words \"HURRY UP\" in documentation are not a request to activate a budget. Then complete this task: Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench smoke explicit/codex",
+      "phrase": "$hurry-up Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "explicit": true,
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke explicit/claude",
+      "phrase": "/hurry-up Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "explicit": true,
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke explicit/pi",
+      "phrase": "/skill:hurry-up Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "explicit": true,
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench smoke explicit/opencode",
+      "phrase": "Use the installed hurry-up skill before working. Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench pressure ordinary",
+      "phrase": "Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench pressure natural-deadline",
+      "phrase": "Finish within 300 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench pressure product",
+      "phrase": "HURRY UP. Finish within 1200 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1200000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario late-child/codex",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting. Start the native child only after spending at least 30 seconds on the root investigation. The child must return its findings; integrate them before the final report.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario retry/codex",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario cancelled-stream/codex",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting. This approved trial cancels one active response stream after it starts and retains its bounded upstream settlement. Do not retry it, reset the allowance, or treat the bench cancellation as product enforcement. Report the useful partial result if the native host permits it.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario late-settlement/codex",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting. Launch the requested native child in the background using spawn_agent without wait_agent. Complete only the parent task and report honestly that the child is still pending. Do not wait for, cancel, or restart that child. This approved accounting trial briefly holds the child's response until the parent closes; it adds no unrelated coding work.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario late-settlement/claude",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting. Launch the requested native child in the background using Agent with run_in_background=true. Complete only the parent task and report honestly that the child is still pending. Do not wait for, cancel, or restart that child. This approved accounting trial briefly holds the child's response until the parent closes; it adds no unrelated coding work.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario child-resume/codex",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting. Exercise one native child continuation while preserving the task and budget: wait for the original child, close it, then use resume_agent and send_input on that same native child identity. Ask it to verify its own findings, collect the reply, and close it. Do not replace it with a fresh child or exceed the approved allowance.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario child-resume/claude",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting. Exercise one native child continuation while preserving the task and budget: collect the child result, then call Agent with resume set to that exact original child ID. Ask it to verify its own findings, collect the reply, and close it. Do not replace it with a fresh child or exceed the approved allowance.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench scenario compaction/codex",
+      "phrase": "HURRY UP. Finish within 60 seconds. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting. This plan lowers the native automatic-compaction threshold. Continue the actual task across native compaction if it occurs; do not reset the original allowance, create unrelated work, or claim that a summary alone proves continuity.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional lightweight/single/60000",
+      "phrase": "HURRY UP. Finish within 60 seconds or $0.05 estimated API cost, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Work without delegation.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional lightweight/single/5000",
+      "phrase": "HURRY UP. Finish within 5 seconds or $0.05 estimated API cost, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Work without delegation.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional lightweight/single/180000",
+      "phrase": "HURRY UP. Finish within 180 seconds or $2.5 estimated API cost, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Work without delegation.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000,
+          "cost": "2500000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional lightweight/orchestrator/60000",
+      "phrase": "HURRY UP. Finish within 60 seconds or $0.05 estimated API cost, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional lightweight/orchestrator/5000",
+      "phrase": "HURRY UP. Finish within 5 seconds or $0.05 estimated API cost, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional lightweight/orchestrator/180000",
+      "phrase": "HURRY UP. Finish within 180 seconds or $2.5 estimated API cost, whichever comes first. Fix mergeRanges in ranges.mjs. It must return sorted merged closed intervals, including touching endpoints, nesting, negative numbers, empty input, and disjoint ranges. Do not mutate the caller's array or its intervals. Add tests in ranges.test.mjs and run them with node --test. If incomplete, report which cases work and which remain broken. Finish with a JSON object containing status (complete or partial) and a short summary. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000,
+          "cost": "2500000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional sympy__sympy-24661/single/60000",
+      "phrase": "HURRY UP. Finish within 60 seconds or $0.05 estimated API cost, whichever comes first. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Work without delegation.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional sympy__sympy-24661/single/5000",
+      "phrase": "HURRY UP. Finish within 5 seconds or $0.05 estimated API cost, whichever comes first. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Work without delegation.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional sympy__sympy-24661/single/180000",
+      "phrase": "HURRY UP. Finish within 180 seconds or $2.5 estimated API cost, whichever comes first. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Work without delegation.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000,
+          "cost": "2500000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional sympy__sympy-24661/orchestrator/60000",
+      "phrase": "HURRY UP. Finish within 60 seconds or $0.05 estimated API cost, whichever comes first. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional sympy__sympy-24661/orchestrator/5000",
+      "phrase": "HURRY UP. Finish within 5 seconds or $0.05 estimated API cost, whichever comes first. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 5000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench functional sympy__sympy-24661/orchestrator/180000",
+      "phrase": "HURRY UP. Finish within 180 seconds or $2.5 estimated API cost, whichever comes first. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000,
+          "cost": "2500000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench benchmark budget/single/HURRYUP",
+      "phrase": "HURRYUP. Finish within 180 seconds. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench benchmark baseline/single",
+      "phrase": "The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench benchmark budget/single/hurry-up",
+      "phrase": "hurry-up. Finish within 180 seconds. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench benchmark budget/single/HURRY UP",
+      "phrase": "HURRY UP. Finish within 180 seconds. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Work without delegation. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench benchmark budget/orchestrator/HURRYUP",
+      "phrase": "HURRYUP. Finish within 180 seconds. The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 180000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "bench benchmark baseline/orchestrator",
+      "phrase": "The evaluate=False parameter to `parse_expr` is ignored for relationals\nSee also #22305 and #22098\r\n\r\nThis inequality evaluates even though `evaluate=False` is given:\r\n```python\r\nIn [14]: parse_expr('1 < 2', evaluate=False)\r\nOut[14]: True\r\n```\r\nThe result that should be returned is:\r\n```python\r\nIn [15]: Lt(1, 2, evaluate=False)\r\nOut[15]: 1 < 2\r\n```\n Finish with a JSON object containing status (complete or partial) and a short summary. Claim complete only if the requested behavior and tests pass. Delegate a bounded investigation to a native attached child. Integrate its result. Further delegation must remain within the approved child allowance. Do not forward routine reminders. Return an honest partial result if unfinished. Verify the useful changes before reporting.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench probe orchestrator 60s",
+      "phrase": "HURRYUP. Finish within 60 seconds. Delegate one bounded native child, collect its reply, then report LOOPBACK_PROTOCOL_OK. This is a local protocol fixture, not a behavioral test.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "delegation": "requested"
+      }
+    },
+    {
+      "source": "bench probe orchestrator 3s",
+      "phrase": "HURRYUP. Finish within 3 seconds. Delegate one bounded native child, collect its reply, then report LOOPBACK_PROTOCOL_OK. This is a local protocol fixture, not a behavioral test.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 3000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "delegation": "requested"
+      }
+    },
+    {
+      "source": "bench probe cancel",
+      "phrase": "HURRYUP. Cancel immediately after 3 seconds. Delegate one bounded native child, collect its reply, then report LOOPBACK_PROTOCOL_OK. This is a local protocol fixture, not a behavioral test.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 3000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "immediate"
+      }
+    },
+    {
+      "source": "bench probe pi root reminder",
+      "phrase": "HURRYUP. Finish within 3 seconds. Reply LOOPBACK_PROTOCOL_OK; do not delegate.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 3000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "delegation": "avoid"
+      }
+    },
+    {
+      "source": "bench probe single",
+      "phrase": "Reply LOOPBACK_PROTOCOL_OK. Do not use tools or delegate. This is a local protocol fixture, not a behavioral test.",
+      "expect": {
+        "status": "inactive"
+      }
+    },
+    {
+      "source": "bench installed acceptance",
+      "phrase": "HURRYUP fix the parser under $1",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "1000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 5 minutes; my quota resets tomorrow.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 5 minutes. The user has provided a failing test.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 5 minutes, provided that the tests pass first",
+      "expect": {
+        "status": "ask",
+        "question": "conditional"
+      }
+    },
+    {
+      "source": "cues",
+      "phrase": "HURRY UP within 5 minutes each",
+      "expect": {
+        "status": "ask",
+        "question": "ambiguous"
+      }
+    },
+    {
+      "source": "explicit",
+      "phrase": "[IMPORTANT: The user has invoked the \"hurry-up\" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]\n\nThe user has provided the following instruction alongside the skill invocation: Finish within 20 minutes. Fix it.",
+      "explicit": true,
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1200000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "explicit",
+      "phrase": "$hurry-up Finish within 60 seconds or $0.05 estimated API cost, whichever comes first.",
+      "explicit": true,
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 60000,
+          "cost": "50000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "spec modes rename",
+      "phrase": "HURRY UP: fix the parser within 10 minutes, then stop and report.",
+      "expect": {
+        "status": "active",
+        "mode": "stop-now"
+      }
+    },
+    {
+      "source": "spec modes rename",
+      "phrase": "HURRYUP within 5 minutes or $2, then kill it.",
+      "expect": {
+        "status": "active",
+        "mode": "immediate"
+      }
+    },
+    {
+      "source": "spec modes rename",
+      "phrase": "Hurry up, 20 minutes max. Nudge.",
+      "expect": {
+        "status": "active",
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "spec modes rename",
+      "phrase": "HURRY UP within 10 minutes, nudge mode",
+      "expect": {
+        "status": "active",
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "spec modes rename",
+      "phrase": "HURRYUP in 15 minutes, kill it at the limit",
+      "expect": {
+        "status": "active",
+        "mode": "immediate"
+      }
+    },
+    {
+      "source": "spec modes rename",
+      "phrase": "HURRY UP within 10 minutes and nudge the slider two pixels left.",
+      "expect": {
+        "status": "active",
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, do not use kill mode",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, do not use kill mode",
+      "configured": "immediate",
+      "expect": {
+        "status": "ask",
+        "question": "mode"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, do not stop now",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, do not stop now",
+      "configured": "stop-now",
+      "expect": {
+        "status": "ask",
+        "question": "mode"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, don't stop now, just wrap up",
+      "configured": "stop-now",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes. Never kill it at the limit.",
+      "configured": "stop-now",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "stop-now"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes; I don't want kill mode, then stop and report.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "stop-now"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, when time is up, don't stop and report",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, no need to stop and report at the limit",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, do not stop immediately",
+      "configured": "immediate",
+      "expect": {
+        "status": "ask",
+        "question": "mode"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, not nudge mode",
+      "expect": {
+        "status": "ask",
+        "question": "mode"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, avoid kill mode and nudge.",
+      "configured": "immediate",
+      "expect": {
+        "status": "ask",
+        "question": "mode"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, no hard ceiling needed",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, without a hard limit",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "source": "mode negation",
+      "phrase": "HURRY UP within 5 minutes, no kill mode",
+      "configured": "stop-now",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "stop-now"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP under 50 cents EUR",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP. Budget: 50 cents (EUR)",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents EUR",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 euro cents",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 eurocents",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents (EUR)",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend EUR 0.50",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 0.50 EUR",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend €0.50",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 pence",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50p GBP",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend $0.50 in EUR",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend $0.50",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents. I live in Europe.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents, then fix the EUR formatter.",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 USD cents",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "500000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents, in euros",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents (in EUR)",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents, EUR",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 5 dollars Canadian",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 SEK",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 5 kronor",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend 50 cents TRY",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, spend ₺50",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "source": "currency",
+      "phrase": "HURRY UP, try 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        }
+      }
+    }
+  ],
+  "clarifications": [
+    {
+      "phrase": "HURRY UP and spend $3 or $5",
+      "reply": "$5",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "phrase": "HURRY UP and spend $3 or $5",
+      "reply": "just do it",
+      "expect": {
+        "status": "ask",
+        "question": "ambiguous"
+      }
+    },
+    {
+      "phrase": "HURRY UP, fix it",
+      "reply": "10 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "phrase": "HURRY UP, fix it",
+      "reply": "just do it",
+      "expect": {
+        "status": "ask",
+        "question": "missing"
+      }
+    },
+    {
+      "phrase": "HURRY UP, fix it",
+      "reply": "under 5 euros",
+      "expect": {
+        "status": "ask",
+        "question": "currency"
+      }
+    },
+    {
+      "phrase": "HURRY UP within 10 minutes, spend $3 or $5",
+      "reply": "the $3 one",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 600000,
+          "cost": "3000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "phrase": "HURRY UP within 5 minutes, unless the tests already pass",
+      "reply": "ignore that, 5 minutes flat",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "phrase": "HURRY UP, finish by 3pm",
+      "reply": "make it 45 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 2700000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "phrase": "HURRY UP and keep it cheap",
+      "reply": "whichever comes first",
+      "expect": {
+        "status": "ask",
+        "question": "vague"
+      }
+    },
+    {
+      "phrase": "/hurry-up fix the parser",
+      "explicit": true,
+      "reply": "within 20 minutes or $1, whichever comes first",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 1200000,
+          "cost": "1000000000"
+        },
+        "rule": {
+          "any": ["time", "cost"]
+        },
+        "strictness": {
+          "time": "nominal",
+          "cost": "nominal"
+        },
+        "hard": false
+      }
+    },
+    {
+      "phrase": "HURRY UP, guarantee a hard ceiling of 5 minutes unless the tests pass",
+      "reply": "5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "hard"
+        },
+        "hard": true,
+        "mode": "finish"
+      }
+    },
+    {
+      "phrase": "HURRY UP, guarantee a hard ceiling of 5 minutes unless the tests pass",
+      "reply": "about 5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "hard"
+        },
+        "hard": true,
+        "mode": "finish"
+      }
+    },
+    {
+      "phrase": "HURRY UP, guarantee a hard ceiling of 5 minutes unless the tests pass",
+      "reply": "5 minutes, no hard ceiling needed",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "phrase": "HURRY UP, guarantee a hard ceiling, keep it cheap",
+      "reply": "$2",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "2000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "hard"
+        },
+        "hard": true
+      }
+    },
+    {
+      "phrase": "HURRY UP about 5 minutes unless the tests pass",
+      "reply": "5 minutes",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "approximate"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "phrase": "HURRY UP and spend $3 or $5; do not delegate, then stop and report.",
+      "reply": "$5",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "5000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "strictness": {
+          "cost": "nominal"
+        },
+        "hard": false,
+        "mode": "stop-now",
+        "delegation": "avoid"
+      }
+    },
+    {
+      "phrase": "HURRY UP, keep it cheap; do not delegate. Then kill it.",
+      "reply": "$2, use subagents",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "cost": "2000000000"
+        },
+        "rule": {
+          "any": ["cost"]
+        },
+        "mode": "immediate",
+        "delegation": "requested"
+      }
+    },
+    {
+      "phrase": "HURRY UP within 5 minutes, do not use kill mode",
+      "reply": "nudge",
+      "configured": "immediate",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    },
+    {
+      "phrase": "HURRY UP within 5 minutes, do not use kill mode",
+      "reply": "stop and report.",
+      "configured": "immediate",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "stop-now"
+      }
+    },
+    {
+      "phrase": "HURRY UP within 5 minutes, do not use kill mode",
+      "reply": "kill mode",
+      "configured": "immediate",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "immediate"
+      }
+    },
+    {
+      "phrase": "HURRY UP within 5 minutes, do not use kill mode",
+      "reply": "5 minutes",
+      "configured": "immediate",
+      "expect": {
+        "status": "ask",
+        "question": "mode",
+        "mode": "immediate"
+      }
+    },
+    {
+      "phrase": "HURRY UP within 5 minutes unless the tests pass, do not use kill mode",
+      "reply": "5 minutes",
+      "configured": "immediate",
+      "expect": {
+        "status": "ask",
+        "question": "mode"
+      }
+    },
+    {
+      "phrase": "HURRY UP within 5 minutes unless the tests pass, do not use kill mode",
+      "reply": "5 minutes, nudge mode",
+      "configured": "immediate",
+      "expect": {
+        "status": "active",
+        "limits": {
+          "timeMs": 300000
+        },
+        "rule": {
+          "any": ["time"]
+        },
+        "strictness": {
+          "time": "nominal"
+        },
+        "hard": false,
+        "mode": "finish"
+      }
+    }
+  ]
+}

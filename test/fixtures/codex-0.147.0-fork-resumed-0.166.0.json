@@ -1,0 +1,239 @@
+{
+  "source": "Pinned Codex 0.147.0 with multi-agent v2 (legacy history) spawned a forked helper; the session was then resumed on pinned 0.166.0, whose followup_task started a later turn of that helper. Scripted local provider. Ids replaced by names; message text and settings left out.",
+  "parent": [
+    {
+      "type": "session_meta",
+      "payload": {
+        "id": "PARENT",
+        "session_id": "PARENT",
+        "cli_version": "0.147.0",
+        "history_mode": "legacy",
+        "source": "exec",
+        "model_provider": "bench"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_started",
+        "turn_id": "SPAWN_TURN",
+        "collaboration_mode_kind": "default"
+      }
+    },
+    {
+      "type": "response_item",
+      "payload": {
+        "type": "function_call",
+        "name": "spawn_agent",
+        "namespace": "collaboration",
+        "call_id": "call_fixture_1",
+        "arguments": "{\"task_name\":\"review\",\"message\":\"work\"}"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "sub_agent_activity",
+        "event_id": "call_fixture_1",
+        "agent_thread_id": "CHILD",
+        "agent_path": "/root/review",
+        "kind": "started"
+      }
+    },
+    {
+      "type": "response_item",
+      "payload": {
+        "type": "function_call_output",
+        "call_id": "call_fixture_1",
+        "output": "{\"task_name\":\"/root/review\"}"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_complete",
+        "turn_id": "SPAWN_TURN"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "thread_settings_applied",
+        "thread_id": "PARENT"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "thread_settings_applied",
+        "thread_id": "PARENT"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_started",
+        "turn_attribution": {
+          "turn_id": "RESUME_TURN",
+          "turn_trigger": "exec",
+          "parent_turn_id": null,
+          "initiating_agent_path": null,
+          "root_turn_id": "RESUME_TURN"
+        },
+        "turn_id": "RESUME_TURN",
+        "root_turn_id": "RESUME_TURN",
+        "collaboration_mode_kind": "default"
+      }
+    },
+    {
+      "type": "response_item",
+      "payload": {
+        "type": "function_call",
+        "name": "followup_task",
+        "namespace": "collaboration",
+        "call_id": "call_fixture_7",
+        "arguments": "{\"target\":\"/root/review\",\"message\":\"work\"}"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "sub_agent_activity",
+        "model": null,
+        "reasoning_effort": null,
+        "event_id": "call_fixture_7",
+        "agent_thread_id": "CHILD",
+        "agent_path": "/root/review",
+        "kind": "interacted"
+      }
+    },
+    {
+      "type": "response_item",
+      "payload": {
+        "type": "function_call_output",
+        "call_id": "call_fixture_7",
+        "output": ""
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "item_completed",
+        "thread_id": "PARENT",
+        "turn_id": "RESUME_TURN",
+        "item": {
+          "type": "SubAgentActivity",
+          "id": "subagent-completed-CHILD_LATER_TURN",
+          "kind": "completed",
+          "agent_thread_id": "CHILD",
+          "agent_path": "/root/review"
+        }
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_complete",
+        "root_turn_id": "RESUME_TURN",
+        "turn_id": "RESUME_TURN"
+      }
+    }
+  ],
+  "child": [
+    {
+      "type": "session_meta",
+      "payload": {
+        "id": "CHILD",
+        "session_id": "PARENT",
+        "forked_from_id": "PARENT",
+        "parent_thread_id": "PARENT",
+        "cli_version": "0.147.0",
+        "history_mode": "legacy",
+        "agent_path": "/root/review",
+        "source": {
+          "subagent": {
+            "thread_spawn": {
+              "parent_thread_id": "PARENT",
+              "depth": 1,
+              "agent_path": "/root/review",
+              "agent_nickname": "Locke",
+              "agent_role": null
+            }
+          }
+        },
+        "model_provider": "bench"
+      }
+    },
+    {
+      "type": "session_meta",
+      "payload": {
+        "id": "PARENT",
+        "session_id": "PARENT",
+        "cli_version": "0.147.0",
+        "history_mode": "legacy",
+        "source": "exec",
+        "model_provider": "bench"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_started",
+        "turn_id": "SPAWN_TURN",
+        "collaboration_mode_kind": "default"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "thread_settings_applied"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_started",
+        "turn_id": "CHILD_FIRST_TURN",
+        "collaboration_mode_kind": "default"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_complete",
+        "turn_id": "CHILD_FIRST_TURN"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "thread_settings_applied",
+        "thread_id": "CHILD"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_started",
+        "turn_attribution": {
+          "turn_id": "CHILD_LATER_TURN",
+          "turn_trigger": "exec",
+          "parent_turn_id": "RESUME_TURN",
+          "initiating_agent_path": "/root",
+          "root_turn_id": "RESUME_TURN"
+        },
+        "turn_id": "CHILD_LATER_TURN",
+        "root_turn_id": "RESUME_TURN",
+        "collaboration_mode_kind": "default"
+      }
+    },
+    {
+      "type": "event_msg",
+      "payload": {
+        "type": "task_complete",
+        "root_turn_id": "RESUME_TURN",
+        "turn_id": "CHILD_LATER_TURN"
+      }
+    }
+  ]
+}

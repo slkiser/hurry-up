@@ -1,0 +1,13 @@
+packages:
+  - packages/hurry-up
+linkWorkspacePackages: true
+allowBuilds:
+  esbuild: true
+  msgpackr-extract: true
+  protobufjs: false
+blockExoticSubdeps: true
+minimumReleaseAge: 1440
+minimumReleaseAgeIgnoreMissingTime: false
+minimumReleaseAgeStrict: true
+overrides:
+  vite@*: npm:@voidzero-dev/vite-plus-core@8.4.4001

@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "host": "claude",
+  "versions": ["2.1.222", "2.1.281", "2.1.301", "2.1.310", "2.1.316", "2.1.332", "2.1.346"],
+  "versionPattern": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "scopes": ["global", "project"],
+  "activation": ["automatic", "explicit", "both"],
+  "modes": ["stop-now", "finish"],
+  "capabilities": {
+    "steer": true,
+    "children": true,
+    "usage": true,
+    "stop": false,
+    "hard": false,
+    "wakeups": "boundary-only",
+    "quota": false
+  },
+  "sources": [
+    "https://code.claude.com/docs/en/hooks",
+    "https://code.claude.com/docs/en/sub-agents",
+    "https://code.claude.com/docs/en/sessions",
+    "https://code.claude.com/docs/en/statusline",
+    "https://code.claude.com/docs/en/monitoring-usage",
+    "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
+  ],
+  "inspection": {
+    "date": "2026-12-13",
+    "level": "installed-cli",
+    "platform": "darwin-arm64",
+    "reproduction": "claude --version; claude --help; hooks common input fields prompt_id since 2.1.196 and agent_id; inspect installed 2.1.222 transcript writer promptId/parentUuid/agentId and assistant message.id/model/usage; 2.1.281 re-check without inference: common hook builder rc (session_id, transcript_path, cwd, prompt_id, permission_mode, agent_id, agent_type, effort), UserPromptSubmit builder qje (prompt, session_title; caller origin unused), SubagentStart/SubagentStop/Stop/SessionEnd/PreToolUse/PostToolUse builders, hook output schema Xz, transcript writer promptId/parentUuid/isSidechain/agentId with JAn sessionId/version, eh(agentId) subagents/agent-<id>.jsonl; confined loopback probes single and orchestrator; deterministic version-specific reader tests; 2.1.301 installed and run live (installer and plugin): the transcript rows added in 2.1.300 (api-request, api-request-blob, api-request-shape) and cost-state carry no message usage; UserPromptSubmit runs before a slash command or skill is expanded (2.1.299), so a leading /hurry-up reads as the explicit request; 2.1.310 installed as a bench copy and run offline beside 2.1.301 against a scripted Anthropic model (settings hooks, plugin marketplace add and install, -p stream-json with hook events): hook events and their input fields unchanged, UserPromptSubmit still before skill expansion, hook additionalContext reaches the model as mid-conversation system messages (folded into user text where a gateway refuses them); a subagent's rows now carry its responses' final usage and stop reason (2.1.307); a fork subagent (on by default in -p and the Agent SDK since 2.1.302) writes the rows it was forked with (a fork-context-ref and a copy of the parent's response that called Agent, or copies of a forking helper's rows) before its <fork-boilerplate> directive; behind a custom ANTHROPIC_BASE_URL tool search is on (2.1.304), deferring TaskStop, SendMessage and MCP tools until ToolSearch loads them; 2.1.316 installed as the bench copy and run live through the gateway (functional cell, single and with a subagent: both passed) with the plugin from the packed archive: the hook event list and the common, UserPromptSubmit, SubagentStart and SubagentStop input builders are unchanged from 2.1.310, SubagentStop now runs once per finished subagent (2.1.311), the only new transcript row type is tools-used (a /branch copy of the tool names, no usage), and, per the changelog, hooks matching Bash also run on a Monitor call's shell commands (2.1.314), which Hurry Up already sees since its hooks have no matcher. 2.1.332: locally checked claude --version. A local loopback run with the installed CLI, disposable home, real Hurry Up hooks and scripted model confirmed the limit announcement, PreToolUse, PostToolUse and turn completion. 2.1.346: upstream changelog only. Since 2.1.319 a tool that finishes after a new message interrupts the turn can still run PostToolUse. 2.1.335 adds Interrupt and 2.1.345 adds model and context_window.context_window_size to tool, permission and Stop hooks. Synthetic installed-entry tests verify that a late result keeps its original prompt identity after interruption or Stop. A missing transcript has no file identity and supplies no usage."
+  },
+  "identity": "session_id + prompt_id; agent_id identifies child-local tool hooks; SubagentStart attaches native child",
+  "actions": ["Claude Code reloads hooks automatically. Approve project hooks when prompted."],
+  "limitations": [
+    "Live estimated token cost uses checked 2.1.222/2.1.281/2.1.301/2.1.310/2.1.316 native transcript response usage/model records, prompt ancestry and child identity. Async missing records, failed attempts and compaction use labeled approximate estimates until exact records replace them; unpriced categories and conflicts remain unknown and refuse more covered work. It is not a billing meter or pre-request hard ceiling.",
+    "Statusline is latest-request/session-wide and may skip requests; it is not used as an additive task ledger. OTel can expose additional auxiliary API activity but is not automatically reconfigured. Transcript-absent auxiliary activity is not certified as covered.",
+    "Claude Code's own side requests other than compaction (session title, prompt suggestions, memory extraction, /btw, WebFetch's summary, prompt and agent hooks, the auto-mode classifier) write no usage to the transcript, so they are not counted.",
+    "Task-attributed provider quota is unavailable in checked hook/transcript/statusline fields. Account/window percentage is not task-attributed units; quota requests refuse.",
+    "continue:false stops the current callback's participant but does not confirm all root/child sessions stopped. Immediate mode is not offered.",
+    "A hook timeout or host failure before the integration loads can fail open in Claude Code.",
+    "Hook output has no idempotent delivery acknowledgment.",
+    "What the user types while a turn runs arrives as UserPromptSubmit with the running prompt_id: more input to that request, never read for limits, except that while Hurry Up waits for the user's answer to its question it is that answer. While it waits, an AskUserQuestion call whose input already holds answers (the agent's own) is refused; the answers the user gives in the form are read. Hurry Up does not install the Interrupt hook added in 2.1.335: the request ends at the next prompt (a new prompt_id) or SessionEnd. A turn started by a finished background task (a <task-notification> prompt) continues the session's latest request under its limit; a cron prompt is read as a new request."
+  ]
+}
