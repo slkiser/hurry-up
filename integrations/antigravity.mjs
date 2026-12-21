@@ -11,8 +11,8 @@ import { check, hash } from '../src/value.mjs';
 // - No hook sees the user's prompt. PreInvocation runs before every model call (invocationNum restarts at 0 for each new
 //   input); at invocation 0 the transcript's newest USER_EXPLICIT USER_INPUT step holds the request, and its step_index is the
 //   turn's identity. A parent woken by its helper's result starts again at invocation 0 with the same user input: the same turn.
-// - PreInvocation injectSteps ephemeralMessage reaches that one model call: the announcement and every due reminder ride
-//   each call while the limit is active.
+// - PreInvocation injectSteps ephemeralMessage reaches only that model call. Each participant gets the announcement
+//   on its first attached call, then compact status on later calls, along with any due reminders.
 // - PreToolUse { decision: "deny", reason } refuses a tool; the model reads "tool call denied by pre-tool hook: <reason>".
 //   Older releases deny on {} or hook errors. 1.5.25 and 1.5.30 fail open on either, so refusals always carry
 //   an explicit decision and allowed calls produce no output (entry.mjs). There is no tool
@@ -198,10 +198,12 @@ export async function handle(c, input) {
       { id: `invocation:${hash(invocation)}`, work: 'model', billable: true },
       collectingDriver(texts, () => binding)
     );
-    const guidance =
-      input.invocationNum === 0 && !result.duplicate
-        ? c.guidance(binding)
-        : c.status(binding, undefined, CLOCK_NAME).replace(/^HURRYUP: active /, 'HURRYUP: Active limit ');
+    // A helper can attach after invocation 0, and a wake can reset the counter in the same turn.
+    const key = { announced: hash([binding.root, binding.agent, binding.turn, epoch ?? 0]) };
+    const first = !c.bindings.read(key) && c.bindings.transaction(key, previous => ({ value: true, result: !previous }));
+    const guidance = first
+      ? c.guidance(binding)
+      : c.status(binding, undefined, CLOCK_NAME).replace(/^HURRYUP: active /, 'HURRYUP: Active limit ');
     const text = [kept ? T3_KEPT : null, guidance, ...texts, ...(result.allow ? [] : [c.refusal(binding, result)])]
       .filter(Boolean)
       .join('\n');

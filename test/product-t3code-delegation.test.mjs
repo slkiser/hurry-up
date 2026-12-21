@@ -1587,7 +1587,7 @@ test('T3 unknown server re-verifies the target of a pending cross-profile start'
   assert.equal(found.kind, 'helper', found.block);
   assert.deepEqual(found.parent.root, f.b.root);
   writeFileSync(settings, '{}');
-  assert.match((await match()).block, /target profile/);
+  assert.equal((await match()).block, 'Check provider profiles in T3 Code settings before delegating.');
 });
 
 test('T3 missing worktree path and competing sibling cannot claim one launch', async t => {

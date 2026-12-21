@@ -134,8 +134,12 @@ test('Antigravity: the limit rides every model call; a lazy MCP status call is d
   ]);
   assert.deepEqual(await kid({ hook_event_name: 'PreToolUse', stepIdx: 2, toolCall: { name: 'view_file', args: {} } }), {});
   assert.equal(f.c.lookup(KID).parent, f.c.lookup(PARENT).agent, 'attached, not a request of its own');
-  const told = await kid({ hook_event_name: 'PreInvocation', invocationNum: 0, initialNumSteps: 3 });
+  const told = await kid({ hook_event_name: 'PreInvocation', invocationNum: 1, initialNumSteps: 0 });
   assert.match(told.injectSteps[0].ephemeralMessage, /You are a helper sharing/);
+  // A new input can reset the counter while the same helper is still working.
+  const follow = await kid({ hook_event_name: 'PreInvocation', invocationNum: 0, initialNumSteps: 3 });
+  assert.match(follow.injectSteps[0].ephemeralMessage, /^HURRYUP: Active limit .*left/s);
+  assert.doesNotMatch(follow.injectSteps[0].ephemeralMessage, /You are a helper sharing/);
   assert.equal(f.observations().filter(r => r.kind === 'capture').length, 1);
   // The parent waits for its helper (fullyIdle false): its turn goes on until it is fully idle.
   await call({ hook_event_name: 'Stop', fullyIdle: false });
