@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 import { resolve, isAbsolute } from 'node:path';
 import { targets } from './recipes.mjs';
 import { HOSTS, contract, discover } from '../integrations/registry.mjs';
-import { install, status, liveStatus, uninstall, recover, STRANDED_AFTER_MINUTES } from './lifecycle.mjs';
+import { install, status, liveStatus, uninstall, recover, installedProfiles, prune, STRANDED_AFTER_MINUTES } from './lifecycle.mjs';
 import { config } from '../src/core.mjs';
 import { commandArgs, takeCommand } from '../integrations/session-command.mjs';
 import { armIntent, modeOf, MODE_NAMES } from '../src/intent.mjs';
@@ -11,14 +11,20 @@ import { read } from '../src/store.mjs';
 
 const help = `Hurry Up 0.x development CLI
 Usage: hurry-up install|status|verify|uninstall|recover --host <id|all> --scope global|project [options]
+       hurry-up install --all [--scope global|project] --yes
+       hurry-up update [--host <id>] [--scope global|project] [--profile <alias or path>] [--dry-run|--yes]
+       hurry-up prune --dry-run | prune --yes
        hurry-up arm [--cap <duration> | --persist [duration] | --time <duration>] [--spend <USD>] [--mode stop-and-report|nudge|kill]
        hurry-up clock | status --current   (current verified host request only)
        hurry-up status --live [--json]   (one clock per active request across all hosts)
        hurry-up limits [--json]   (the requests with a limit running now, in every CLI)
+arm, clock and status --current are session-only commands. Run them inside a verified host request.
 Hosts: ${HOSTS.join(', ')}
 install detects compatible CLIs and T3 Code Stable/Nightly profiles. Defaults: global, stop-and-report, CLI only.
   --host all includes enabled T3 profiles at global scope. A failed profile does not prevent other installations.
   --mcp also registers the read-only clock and status server on hook hosts. Reinstall without it to remove that server.
+update keeps saved settings unless overridden. Use --no-mcp to remove a managed server during update.
+prune removes only validated unused payloads. The current and rollback generations are kept.
 Mutations require --yes outside an interactive terminal.
 Options: --activation automatic|explicit|both --mode nudge|stop-and-report|kill
   (nudge keeps reminding and lets current work finish; stop-and-report refuses task work and lets the agent report;
@@ -55,11 +61,31 @@ function describe(r, command) {
           : ' · MCP registration changed'
         : ' · CLI only'
       : '';
-  return `${r.host}: ${unsupported}${state}${channel} · ${r.t3 ? 'T3 Code · ' : ''}${r.root}\n${recovered}${r.actions.map(a => `  ${a}`).join('\n')}\n`;
+  const lines = [
+    `${r.host}: ${unsupported}${state}${channel} · ${r.t3 ? 'T3 Code · ' : ''}${r.root}${r.aliases?.length ? ' · ' + r.aliases.join(', ') : ''}`
+  ];
+  if (recovered) lines.push(recovered.trimEnd());
+  lines.push(...r.actions.map(a => '  ' + a));
+  if (r.outcome && (r.dryRun || command === 'update'))
+    lines.push('  ' + r.outcome + (r.approvalImpact ? ' · Codex approval ' + r.approvalImpact : ''));
+  if (['verify', 'status'].includes(command) && r.config) {
+    lines.push(
+      `  ${r.scope} · installed build ${r.installedBuildHash ?? 'unknown'} · current build ${r.productBuildHash}`,
+      `  Installed payload ${r.payload}`,
+      `  Current payload ${r.currentPayload}`
+    );
+    for (const conflict of r.conflicts) lines.push('  Conflict · ' + conflict.reason + (conflict.path ? ' · ' + conflict.path : ''));
+  }
+  if (command !== 'uninstall') for (const trust of r.approvals ?? []) lines.push(`  ${trust.state} · ${trust.command}`);
+  return lines.join('\n') + '\n';
 }
 function registrationLabel(result) {
+  if (result.disabled) return 'Hooks disabled';
+  if (result.approvals?.some(t => t.state.startsWith('approval required'))) return 'Needs approval';
+  const issue = result.approvals?.find(t => !t.state.startsWith('approved'));
+  if (issue) return issue.state;
   if (result.loaded) return 'Verified active';
-  return result.host === 'codex' ? 'Needs approval' : 'Installed';
+  return result.host === 'codex' ? 'Approved (awaiting first use)' : 'Installed';
 }
 
 async function choose(candidates, command, { scope, mode, mcp, activation }, discovery) {
@@ -101,6 +127,10 @@ export async function main(argv = process.argv.slice(2)) {
   let command = argv[0] ?? 'help',
     json = argv.includes('--json');
   try {
+    if (argv.includes('--help')) {
+      process.stdout.write(help + '\n');
+      return 0;
+    }
     if (command === 'arm' || command === 'clock' || (command === 'status' && argv.includes('--current'))) {
       const args = commandArgs(argv);
       argv = args.argv;
@@ -126,6 +156,7 @@ export async function main(argv = process.argv.slice(2)) {
           'mode',
           'project',
           'host-home',
+          'profile',
           'executable',
           'cadence',
           'interval',
@@ -136,7 +167,7 @@ export async function main(argv = process.argv.slice(2)) {
           'evidence',
           'older-than'
         ].map(k => [k, { type: 'string' }]),
-        ...['yes', 'json', 'live', 'dry-run', 'help', 'purge', 'mcp'].map(k => [k, { type: 'boolean' }])
+        ...['yes', 'json', 'live', 'dry-run', 'help', 'purge', 'mcp', 'no-mcp', 'all'].map(k => [k, { type: 'boolean' }])
       ])
     });
     if (v.help || command === 'help' || argv.length === 0) {
@@ -169,12 +200,38 @@ export async function main(argv = process.argv.slice(2)) {
       );
       return 0;
     }
+    if (command === 'prune') {
+      check(
+        positionals.length === 1 && Object.keys(v).every(k => ['yes', 'dry-run', 'json'].includes(k)),
+        'arguments',
+        'Use prune --dry-run or prune --yes, optionally with --json.'
+      );
+      const result = prune({ dryRun: v['dry-run'], yes: v.yes });
+      process.stdout.write(
+        json
+          ? JSON.stringify({ version: 1, command, ok: true, ...result }) + '\n'
+          : [`${result.dryRun ? 'Would remove' : 'Removed'} ${result.candidates.length} unused payload(s).`, ...result.candidates].join(
+              '\n'
+            ) + '\n'
+      );
+      return 0;
+    }
+    if (v.all) {
+      check(command === 'install' && (!v.host || v.host === 'all'), 'arguments', 'Use install --all without a single --host.');
+      v.host = 'all';
+      v.scope ??= 'global';
+    }
     check(
-      positionals.length === 1 && ['install', 'status', 'verify', 'uninstall', 'recover'].includes(command),
+      !v.profile || ['status', 'verify', 'recover', 'update'].includes(command),
       'arguments',
-      'Use install, status, verify, uninstall, recover, or limits.'
+      '--profile selects an installed profile.'
     );
-    const mutate = ['install', 'uninstall', 'recover'].includes(command);
+    check(
+      positionals.length === 1 && ['install', 'update', 'status', 'verify', 'uninstall', 'recover'].includes(command),
+      'arguments',
+      'Use install, update, status, verify, uninstall, recover, prune, or limits.'
+    );
+    const mutate = ['install', 'update', 'uninstall', 'recover'].includes(command);
     check(
       !v['older-than'] || (/^\d{1,6}$/.test(v['older-than']) && Number(v['older-than']) >= 1),
       'arguments',
@@ -190,18 +247,25 @@ export async function main(argv = process.argv.slice(2)) {
     check(!v.evidence || !mutate, 'arguments', '--evidence is read-only and applies only to status or verify.');
     const evidenceAPI = v.evidence ? await import('./evidence.mjs') : null;
     const evidence = evidenceAPI?.loadEvidence(resolve(v.evidence));
-    const interactive = mutate && command !== 'recover' && !v.yes && !v['dry-run'] && process.stdin.isTTY && !json;
+    const interactive = ['install', 'uninstall'].includes(command) && !v.yes && !v['dry-run'] && process.stdin.isTTY && !json;
     check(
-      !mutate || interactive || v['dry-run'] || (v.yes && v.host && v.scope),
+      !mutate || interactive || v['dry-run'] || (v.yes && (command === 'update' || (v.host && v.scope))),
       'arguments',
-      'Noninteractive changes require --host, --scope, and --yes.'
+      command === 'update'
+        ? 'Use update --dry-run to preview changes or update --yes to apply them.'
+        : 'Noninteractive changes require --host, --scope, and --yes.'
     );
-    check(!v.mcp || command === 'install', 'arguments', '--mcp applies only to install.');
+    check(!v.mcp || ['install', 'update'].includes(command), 'arguments', '--mcp applies only to install and update.');
+    check(!v['no-mcp'] || (command === 'update' && !v.mcp), 'arguments', 'Use --no-mcp only with update and without --mcp.');
     const host = v.host ?? 'all',
-      scope = v.scope ?? 'global';
+      scope = v.scope ?? (v.project ? 'project' : 'global');
     check(host === 'all' || HOSTS.includes(host), 'arguments', 'Unknown CLI host.');
     check(['global', 'project'].includes(scope), 'arguments', 'Scope must be global or project.');
-    check(host !== 'all' || (!v['host-home'] && !v.executable), 'arguments', '--host-home and --executable require a single host.');
+    check(
+      host !== 'all' || ((!v['host-home'] || command === 'update') && !v.executable),
+      'arguments',
+      '--host-home and --executable require a single host.'
+    );
     for (const k of ['host-home', 'executable']) if (v[k]) check(isAbsolute(v[k]), 'arguments', `${k} must be an absolute path.`);
     const activation = v.activation ?? 'both',
       mode = modeOf(v.mode ?? 'stop-and-report');
@@ -233,9 +297,9 @@ export async function main(argv = process.argv.slice(2)) {
       }
     }
     check(
-      !v['price-as'] || (command === 'install' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(v['price-as'])),
+      !v['price-as'] || (['install', 'update'].includes(command) && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(v['price-as'])),
       'arguments',
-      '--price-as takes a models.dev provider id (such as anthropic or openai) and applies only to install.'
+      '--price-as takes a models.dev provider id (such as anthropic or openai) and applies only to install and update.'
     );
     const results = [],
       skipped = [],
@@ -252,19 +316,49 @@ export async function main(argv = process.argv.slice(2)) {
       return cache.get(key);
     };
     if (v.project) overrides.project = resolve(v.project);
-    const candidates = targets(host, scope, overrides);
+    const update = command === 'update';
+    const selectedScope = v.scope ?? (v.project ? 'project' : undefined);
+    const useReceipts = update || (command !== 'install' && command !== 'uninstall' && (host === 'all' || v.profile || v['host-home']));
+    const installed = useReceipts
+      ? installedProfiles({ host, scope: selectedScope, project: overrides.project, hostHome: overrides.hostHome, profile: v.profile })
+      : [];
+    const fromDiscovery = update || v.profile || (command === 'recover' && installed.length) ? [] : targets(host, scope, overrides);
+    const candidates = [...installed];
+    for (const found of fromDiscovery) {
+      const match = installed.find(
+        item => item.options.host === found.options.host && item.root === found.root && item.options.scope === scope
+      );
+      if (match && !found.error) {
+        if (found.options.runtimeHomes) match.options.runtimeHomes = found.options.runtimeHomes;
+        match.t3 ||= found.t3;
+      } else candidates.push(found);
+    }
     const chosen = interactive ? await choose(candidates, command, { scope, mode, mcp: v.mcp, activation }, discovery) : candidates;
-    for (const { options, t3, root, error } of chosen) {
+    const blocked = [];
+    const multi = host === 'all' || update || chosen.length > 1;
+    for (const { options, t3, root, error, installed: stored } of chosen) {
       const selected = options.host;
-      const o = {
-        ...options,
-        scope,
-        project: resolve(v.project ?? process.cwd()),
-        activation,
-        mode,
-        runtimeConfig: settings,
-        mcp: v.mcp === true
-      };
+      const o = stored
+        ? { ...options }
+        : {
+            ...options,
+            scope,
+            project: resolve(v.project ?? process.cwd()),
+            activation,
+            mode,
+            runtimeConfig: settings,
+            mcp: v.mcp === true
+          };
+      if (update && stored) {
+        if (v.activation) o.activation = activation;
+        if (v.mode) o.mode = mode;
+        if (v.executable && o.runtimeHomes) o.runtimeHomes = o.runtimeHomes.map(h => ({ ...h, executable: v.executable }));
+        if (v.mcp || v['no-mcp']) o.mcp = Boolean(v.mcp);
+        const runtime = { ...settings };
+        if (!v.mode) delete runtime.mode;
+        o.runtimeConfig = { ...o.runtimeConfig, ...runtime };
+      }
+      if (v.executable) o.executable = v.executable;
       if (pricingMap) o.pricingMap = pricingMap;
       if (v['price-as']) o.priceAs = v['price-as'];
       if (v['dry-run']) o.dryRun = true;
@@ -272,21 +366,26 @@ export async function main(argv = process.argv.slice(2)) {
       let result;
       try {
         if (error) throw error;
-        result =
-          command === 'recover' || command === 'status' || command === 'verify'
-            ? { status, verify: status, recover }[command](o, { records, discovery })
-            : { install, uninstall }[command](o, { discovery });
+        result = { status, verify: status, recover, install, update: install, uninstall }[command](o, { records, discovery });
         if (result.skipped) {
-          skipped.push({ host: selected, root, code: result.skipped, message: result.warning });
-          lines.push(`${selected}: skipped; ${result.warning}\n`);
+          (update ? blocked : skipped).push({ host: selected, root, code: result.skipped, message: result.warning });
+          lines.push(`${selected}: ${update ? 'blocked' : 'skipped'}; ${result.warning}\n`);
           continue;
         }
         if (t3) result.t3 = true;
+        if (evidence) {
+          result.evidence = evidenceAPI.matchEvidence(evidence, result);
+          result.nativeVerified = result.evidence.nativeVerified;
+        }
+        results.push(result);
+        lines.push(describe(result, command));
       } catch (e) {
-        if (!all) throw e;
-        if (!['host-unavailable', 'capability'].includes(e.code)) {
-          failed.push({ host: selected, root, code: e.code ?? 'failure', message: safeError(e) });
-          lines.push(`${selected}: failed; ${failed.at(-1).message}${t3 ? ' · ' + root : ''}\n`);
+        if (!multi) throw e;
+        if (!all || !['host-unavailable', 'capability'].includes(e.code)) {
+          const isBlocked = update && ['conflict', 'active', 'locked', 'capability', 'host-unavailable', 'update'].includes(e.code);
+          const issue = { host: selected, root, code: e.code ?? 'failure', message: safeError(e) };
+          (isBlocked ? blocked : failed).push(issue);
+          lines.push(`${selected}: ${isBlocked ? 'blocked' : 'failed'}; ${issue.message} · ${root}\n`);
           continue;
         }
         const why =
@@ -299,20 +398,44 @@ export async function main(argv = process.argv.slice(2)) {
                 : safeError(e);
         skipped.push({ host: selected, root, code: e.code, message: why });
         lines.push(`${selected}: skipped; ${why}${t3 ? ' · ' + root : ''}\n`);
-        continue;
       }
-      if (evidence) {
-        result.evidence = evidenceAPI.matchEvidence(evidence, result);
-        result.nativeVerified = result.evidence.nativeVerified;
-      }
-      results.push(result);
-      lines.push(describe(result, command));
+    }
+    const broken =
+      command === 'verify' &&
+      (!results.length ||
+        results.some(
+          r =>
+            (host !== 'all' || r.config || r.recoveryRequired) &&
+            (!r.registered ||
+              r.hostAvailable === false ||
+              r.disabled ||
+              r.recoveryRequired ||
+              r.approvals?.some(a => !a.state.startsWith('approved')))
+        ));
+    if (update) {
+      const counts = {
+        updated: results.filter(r => r.outcome === 'updated').length,
+        unchanged: results.filter(r => r.outcome === 'unchanged').length,
+        blocked: blocked.length,
+        failed: failed.length
+      };
+      lines.push(
+        `${v['dry-run'] ? 'Preview · ' : ''}${counts.updated} updated, ${counts.unchanged} unchanged, ${counts.blocked} blocked, ${counts.failed} failed.\n`
+      );
+      const ok = !failed.length && !blocked.length;
+      process.stdout.write(
+        json
+          ? JSON.stringify({ version: 1, command, ok, results, counts, blocked, failed, dryRun: Boolean(v['dry-run']) }) + '\n'
+          : lines.join('')
+      );
+      return ok ? 0 : 4;
     }
     // What --host all did for each CLI comes with its error too.
     const stop = (code, message) => {
       throw Object.assign(new GuardError(code, message), { partial: { results, skipped, failed }, partialText: lines.join('') });
     };
-    if (failed.length) stop(failed[0].code, `Installation failed for ${failed.map(f => f.host).join(', ')}.`);
+    if (failed.length) stop(failed[0].code, `${all ? 'Installation' : command} failed for ${failed.map(f => f.host).join(', ')}.`);
+    if (broken) stop('integrity', 'One or more selected installations need repair or hook approval.');
     if (all && !results.length && !skipped.some(s => s.code === 'plugin')) {
       if (skipped.some(s => s.code === 'capability')) stop('capability', `None of the CLIs found here can take these settings.`);
       stop(

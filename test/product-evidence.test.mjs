@@ -1171,3 +1171,22 @@ test('packaged status hashes separate build/configuration from local load and ex
   assert.ok(drifted.conflicts.some(c => c.reason === 'installed configuration changed'));
   assert.equal(matchEvidence(loadEvidence(f.file), drifted).nativeVerified, false);
 });
+
+test('configuration evidence distinguishes price fallback and canonical route mappings', () => {
+  const opts = { host: 'codex', scope: 'global', activation: 'both' };
+  const first = { provider: 'one', model: 'a' },
+    second = { provider: 'two', model: 'b' };
+  const mapped = pricingMap => productConfigHash({ ...opts, pricingMap });
+  assert.notEqual(productConfigHash(opts), productConfigHash({ ...opts, priceAs: 'one' }));
+  assert.notEqual(mapped({ 'r/a': first }), mapped({ 'r/a': second }));
+  assert.equal(mapped({ 'r/a': first, 'r/b': second }), mapped({ 'r/b': second, 'r/a': first }));
+});
+
+test('a saved evidence digest cannot certify changed pricing settings', t => {
+  const f = fixture(t);
+  assert.equal(f.read().nativeVerified, true);
+  f.target.config.priceAs = 'openai';
+  const result = f.read();
+  assert.equal(result.nativeVerified, false);
+  assert.ok(result.sessions[0].reasons.includes('configuration-mismatch'));
+});

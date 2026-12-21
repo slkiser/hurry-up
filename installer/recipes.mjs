@@ -12,7 +12,8 @@ import { locations, profilePaths, hookEdits, quote } from '../integrations/regis
 export { locations, quote };
 const canonicalRoot = root => (existsSync(root) ? realpathSync(root) : resolve(root));
 export function targets(host, scope, options = {}, env = process.env) {
-  const profiles = host === 'all' && scope === 'global' ? t3Profiles(env) : [];
+  const errors = [];
+  const profiles = host === 'all' && scope === 'global' ? t3Profiles(env, errors) : [];
   const found = new Map();
   for (const h of host === 'all' ? HOSTS : [host]) {
     for (const candidate of [{ host: h, ...options }, ...profiles.filter(p => p.host === h)]) {
@@ -27,17 +28,41 @@ export function targets(host, scope, options = {}, env = process.env) {
         found.set(h + '-error-' + raw, { root: raw, t3, options: candidate, error });
         continue;
       }
+      // Several app-servers can read the same physical hooks through distinct
+      // runtime homes. Keep their approval paths, executables and aliases.
+      const runtime = profilePaths(profile, env).root;
+      const homes =
+        h === 'codex' && scope === 'global'
+          ? [...new Set([runtime, candidate.shadowHomePath].filter(Boolean))].map(home => ({
+              home,
+              executable: candidate.executable || 'codex'
+            }))
+          : [];
       const prior = found.get(key);
       if (prior) {
         prior.t3 ||= t3;
+        if (candidate.alias) prior.options.aliases = [...new Set([...(prior.options.aliases ?? []), candidate.alias])];
+        for (const item of homes)
+          if (!prior.options.runtimeHomes.some(p => p.home === item.home && p.executable === item.executable))
+            prior.options.runtimeHomes.push(item);
         // CLAUDE_CONFIG_DIR changes the MCP location even when it names the default hooks directory.
-        if (h === 'claude' && candidate.hostHome && !prior.options.hostHome && !env.CLAUDE_CONFIG_DIR)
-          prior.options.includeProfileMcp = true;
+        if (h === 'claude') {
+          const userMcp = prior.options.userMcp || (!prior.options.hostHome && !env.CLAUDE_CONFIG_DIR);
+          if (Boolean(userMcp) !== Boolean(candidate.userMcp)) {
+            prior.options.userMcp = true;
+            prior.options.includeProfileMcp = true;
+          }
+        }
         if (candidate.executable) prior.options.executable ??= candidate.executable;
-      } else found.set(key, { root, t3, options: candidate });
+      } else {
+        const { alias, ...selected } = candidate;
+        if (alias) selected.aliases = [alias];
+        if (homes.length) selected.runtimeHomes = homes;
+        found.set(key, { root, t3, options: selected });
+      }
     }
   }
-  return [...found.values()];
+  return [...found.values(), ...errors];
 }
 
 // Recognize a legacy installation before adding a second set of hooks. Claude Code lists a plugin
@@ -83,14 +108,14 @@ const file = (file, content) => ({ kind: 'file', file, content });
 const json = (file, path, value) => ({ kind: 'json', file, path, value });
 const psQuote = value => `'${value.replaceAll("'", "''")}'`;
 
-export function recipe(o, install, payload, env = process.env) {
+export function recipe(o, install, payload, env = process.env, node = process.execPath) {
   const { root, user, project } = locations(o, env),
     edits = [];
   const source = name => pathToFileURL(join(payload, 'integrations', name)).href;
   const configFile = join(install, 'installation.json');
   const cfg = JSON.stringify(configFile);
   if (['codex', 'claude'].includes(o.host)) {
-    edits.push(...hookEdits(o.host, root, payload, configFile));
+    edits.push(...hookEdits(o.host, root, payload, configFile, node, o.host === 'codex'));
     if (o.mcp) {
       const server = { command: process.execPath, args: [join(payload, 'integrations', 'control.mjs'), configFile] };
       if (o.host === 'codex') {
@@ -100,7 +125,7 @@ export function recipe(o, install, payload, env = process.env) {
         const mcp =
           o.scope === 'project'
             ? join(project, '.mcp.json')
-            : o.hostHome || env.CLAUDE_CONFIG_DIR
+            : !o.userMcp && (o.hostHome || env.CLAUDE_CONFIG_DIR)
               ? join(root, '.claude.json')
               : join(user, '.claude.json');
         const files = new Set([mcp]);
@@ -145,7 +170,7 @@ export function recipe(o, install, payload, env = process.env) {
       edits.push({ kind: 'toml', file: join(root, 'config.toml'), path: ['mcp_servers', 'hurryup-grok'], value: server, block });
     }
   } else if (o.host === 'antigravity') {
-    edits.push(...hookEdits(o.host, root, payload, configFile));
+    edits.push(...hookEdits(o.host, root, payload, configFile, node, o.host === 'codex'));
     if (o.mcp) {
       const server = { command: process.execPath, args: [join(payload, 'integrations', 'control.mjs'), '--static'] };
       const mcp = sharedFilePath(join(root, 'mcp_config.json'));

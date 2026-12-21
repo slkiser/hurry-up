@@ -390,3 +390,38 @@ test('recover clears abandoned questions even after Stop, preserving live questi
   }
   assert.equal(run(false).recovered.records.length, 0);
 });
+
+test('recover makes an active root terminal and clears stale shared routing and command locks', async t => {
+  const f = fixture(t);
+  const c = await strand(f, { wall: Date.now() - 2 * HOUR });
+  const root = c.require('abandoned').root;
+  const before = c.runtime.receipt(root);
+  const shared = [join(f.env.HURRYUP_HOME, 'command-results'), join(f.env.HURRYUP_HOME, 't3', 'a'.repeat(64))];
+  for (const directory of shared) {
+    mkdirSync(join(directory, '.lock'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(directory, '.lock', 'owner.json'), JSON.stringify({ ...clock(), pid: 2147483647, nonce: 'exited' }));
+  }
+  const result = recover(f.options, { ...f.deps, records: { processes: () => false } });
+  assert.deepEqual(result.recovered.locks.sort(), shared.sort());
+  const after = c.runtime.receipt(root);
+  for (const field of ['recovered', 'closed', 'recoveredTerminal']) assert.equal(after[field], true, field);
+  assert.deepEqual(after.state.intent, before.state.intent);
+  assert.deepEqual(after.state.totals, before.state.totals);
+  for (const field of ['ledger', 'expected', 'events', 'elapsed']) {
+    assert.notEqual(before.state[field], undefined);
+    assert.deepEqual(after.state[field], before.state[field], field);
+  }
+});
+
+test('repair and recovery commands quote custom profile and project paths and retain the chosen threshold', t => {
+  const { options, deps, dir } = installerHome(t, 'claude', 'hurryup-repair-');
+  const project = join(dir, "work 'one"),
+    hostHome = join(project, ".custom 'profile");
+  const selected = { ...options, scope: 'project', project, hostHome };
+  installWithPayload(selected, deps);
+  const s = status(selected, { ...deps, records: { olderThanMinutes: 12 } });
+  const quote = path => "'" + path.replaceAll("'", "'\\''") + "'";
+  const target = '--host claude --scope project --yes --host-home ' + quote(hostHome) + ' --project ' + quote(project);
+  assert.equal(s.recoverCommand, 'hurry-up recover ' + target + ' --older-than 12');
+  assert.equal(s.repairCommand, 'hurry-up update ' + target);
+});

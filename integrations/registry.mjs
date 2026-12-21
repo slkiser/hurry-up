@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, win32, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { check } from '../src/value.mjs';
+import { check, GuardError } from '../src/value.mjs';
 
 export const executables = Object.freeze({
   codex: 'codex',
@@ -73,25 +73,64 @@ export function t3Profile(state, id, instance, env = process.env) {
   const variable = host === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME';
   const environment = instance.environment;
   const override = Array.isArray(environment) ? environment.find(e => e?.name === variable)?.value : environment?.[variable];
+  const configured = instance.config?.homePath || override;
   const hostHome =
     host === 'antigravity'
       ? join(state, 'providers', 'antigravity', createHash('sha256').update(id).digest('hex'), 'config')
-      : (path(instance.config?.homePath) ?? path(override) ?? path(env[variable]));
+      : configured
+        ? path(configured)
+        : join(env.HOME || env.USERPROFILE || homedir(), '.' + host);
   const executable = path(instance.config?.binaryPath);
-  return { host, ...(hostHome ? { hostHome } : {}), ...(executable ? { executable } : {}) };
+  const shadowHomePath = host === 'codex' && path(instance.config?.shadowHomePath);
+  check(
+    hostHome && (host !== 'codex' || !instance.config?.shadowHomePath || shadowHomePath),
+    'profile',
+    'Invalid T3 profile home. Use an absolute path in T3 Code settings.'
+  );
+  const name = instance.displayName ?? instance.name ?? id;
+  const alias =
+    typeof name === 'string' && /^[\p{L}\p{N}_. -]{1,64}$/u.test(name) && !/(?:sk-|token|secret|password|[a-f0-9]{24})/i.test(name)
+      ? name
+      : null;
+  return {
+    host,
+    hostHome,
+    ...(host === 'claude' && !configured ? { userMcp: true } : {}),
+    ...(alias ? { alias } : {}),
+    ...(shadowHomePath ? { shadowHomePath } : {}),
+    ...(executable ? { executable } : {})
+  };
 }
-export function t3Profiles(env = process.env) {
+export function t3Profiles(env = process.env, errors = []) {
   const profiles = [];
   for (const state of t3States(env)) {
+    const file = join(state, 'settings.json');
     let instances;
     try {
-      instances = JSON.parse(readFileSync(join(state, 'settings.json'), 'utf8'))?.providerInstances;
-    } catch {
+      const data = JSON.parse(readFileSync(file, 'utf8'));
+      instances = data?.providerInstances ?? {};
+      check(
+        data && typeof data === 'object' && !Array.isArray(data) && typeof instances === 'object' && !Array.isArray(instances),
+        'profile',
+        'Invalid T3 settings.'
+      );
+    } catch (error) {
+      if (error.code !== 'ENOENT')
+        errors.push({
+          root: file,
+          options: { host: 't3' },
+          t3: true,
+          error: new GuardError('profile', `Cannot read T3 Code profiles in ${file}. Check the file and its permissions.`)
+        });
       continue;
     }
-    for (const [id, instance] of Object.entries(instances ?? {})) {
-      const profile = t3Profile(state, id, instance, env);
-      if (profile) profiles.push(profile);
+    for (const [id, instance] of Object.entries(instances)) {
+      try {
+        const profile = t3Profile(state, id, instance, env);
+        if (profile) profiles.push(profile);
+      } catch (error) {
+        errors.push({ root: file, options: { host: 't3' }, t3: true, error });
+      }
     }
   }
   return profiles;

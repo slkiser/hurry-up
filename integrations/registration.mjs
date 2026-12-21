@@ -1,7 +1,8 @@
 import { join, resolve, dirname, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { lstatSync } from 'node:fs';
-import { sharedFilePath, read } from '../src/store.mjs';
+import { sharedFilePath } from '../src/store.mjs';
+import { verifyPayload } from './codex-generation.mjs';
 import { hash } from '../src/value.mjs';
 
 export function profilePaths(o, env) {
@@ -41,16 +42,15 @@ export function identity(o, env) {
 }
 
 export function checkPayload(receipt) {
-  const entries = [];
-  for (const file of receipt.payloadFiles) {
-    const content = read(join(receipt.payload, file.name));
-    if (content === null || hash(content) !== file.hash) return false;
-    entries.push({ name: file.name, content });
+  try {
+    verifyPayload(receipt.payload, receipt.payloadFiles, receipt.payloadHash);
+    return true;
+  } catch {
+    return false;
   }
-  return hash(entries) === receipt.payloadHash;
 }
 export const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
-export function hookEdits(host, root, payload, configFile, node = process.execPath) {
+export function hookEdits(host, root, payload, configFile, node = process.execPath, bootstrap = false) {
   const edits = [];
   if (host === 'antigravity') {
     // Antigravity CLI reads every hooks.json entry under its own name: ~/.gemini/config/hooks.json, or a workspace's
@@ -73,8 +73,9 @@ export function hookEdits(host, root, payload, configFile, node = process.execPa
     });
   } else {
     const entry = join(payload, 'integrations', 'entry.mjs');
-    const command = `${quote(node)} ${quote(entry)} ${quote(configFile)}`;
-    const commandWindows = `"${node}" "${entry}" "${configFile}"`;
+    const args = host === 'codex' && bootstrap ? [node, join(dirname(configFile), 'codex-hook.mjs')] : [node, entry, configFile];
+    const command = args.map(quote).join(' ');
+    const commandWindows = args.map(arg => `"${arg}"`).join(' ');
     const hooksPath = join(root, host === 'codex' ? 'hooks.json' : 'settings.json');
     for (const name of [
       'UserPromptSubmit',

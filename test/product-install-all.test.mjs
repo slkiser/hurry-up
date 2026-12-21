@@ -197,12 +197,14 @@ test(
     const r = run('install', '--mcp', '--json');
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const { results } = JSON.parse(r.stdout);
-    assert.equal(results.length, 8);
+    // A default T3 account ignores the standalone CLAUDE_CONFIG_DIR.
+    assert.equal(results.length, 9);
     const account = name => join(home, 'userdata', 'providers', 'antigravity', createHash('sha256').update(name).digest('hex'), 'config');
     const expected = [
       f.env.CODEX_HOME,
       shared,
       f.env.CLAUDE_CONFIG_DIR,
+      join(f.dir, '.claude'),
       claude,
       join(f.dir, 'nightly'),
       join(f.dir, '.gemini', 'config'),
@@ -212,8 +214,14 @@ test(
     assert.deepEqual(results.map(r => r.root).sort(), expected.sort());
     assert.ok(results.every(r => r.mcp && r.registered && r.config.mcp));
     assert.match(run('verify').stdout, /Needs approval.*\n.*CODEX_HOME='[^']+shared codex' codex.*\/hooks/);
-    for (const folder of [account('one'), account('two'), shared])
-      assert.match(readFileSync(join(folder, 'hooks.json'), 'utf8'), /entry.mjs/);
+    const codex = results.find(r => r.root === shared);
+    assert.deepEqual(
+      codex.approvals.map(a => a.home),
+      [shared, shadow]
+    );
+    assert.match(readFileSync(join(shared, 'hooks.json'), 'utf8'), /codex-hook\.mjs/);
+    assert.match(readFileSync(join(f.env.HURRYUP_HOME, 'installations', codex.installationId, 'codex-hook.mjs'), 'utf8'), /entry\.mjs/);
+    for (const folder of [account('one'), account('two')]) assert.match(readFileSync(join(folder, 'hooks.json'), 'utf8'), /entry.mjs/);
     assert.equal(run('uninstall').status, 0);
     for (const name of ['hooks.json', 'config.toml']) assert.ok(lstatSync(join(shadow, name)).isSymbolicLink());
     stable();
@@ -286,8 +294,10 @@ test('T3 Claude with explicit default home shares hooks but registers and verifi
     })
   );
   const run = (command, ...args) => {
-    const r = f.cli([command, '--host', 'all', '--scope', 'global', '--yes', '--json', ...args]);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const broken = command === 'verify-broken';
+    const r = f.cli([broken ? 'verify' : command, '--host', 'all', '--scope', 'global', '--yes', '--json', ...args]);
+    assert.equal(r.status, broken ? 4 : 0, r.stdout + r.stderr);
+    assert.equal(JSON.parse(r.stdout).ok, !broken);
     return JSON.parse(r.stdout).results.filter(r => r.host === 'claude');
   };
   const results = run('install', '--mcp');
@@ -300,7 +310,7 @@ test('T3 Claude with explicit default home shares hooks but registers and verifi
   assert.deepEqual(JSON.parse(readFileSync(profile, 'utf8')), JSON.parse(original));
   for (const path of [standalone, profile]) {
     writeFileSync(path, '{}');
-    assert.equal(run('verify')[0].mcpVerified, false);
+    assert.equal(run('verify-broken')[0].mcpVerified, false);
     writeFileSync(path, original);
   }
   assert.equal(run('verify')[0].mcpVerified, true);
@@ -384,3 +394,144 @@ test(
     assert.equal(existsSync(launcher), false);
   }
 );
+
+test('session-only command help works outside a session', t => {
+  const f = fixture(t, []);
+  for (const name of ['clock', 'arm']) {
+    const result = f.cli([name, '--help']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /session/i);
+    assert.match(result.stdout, new RegExp('hurry-up ' + name));
+  }
+});
+
+test('update uses saved profile settings, isolates damaged receipts and honors explicit overrides and filters', { skip: WINDOWS }, t => {
+  const f = fixture(t, ['codex', 'claude']);
+  const run = (...args) => {
+    const result = f.cli([...args, '--json']);
+    return { exit: result.status, ...JSON.parse(result.stdout) };
+  };
+  const first = run(
+    'install',
+    '--all',
+    '--yes',
+    '--mode',
+    'nudge',
+    '--price-as',
+    'openai',
+    '--cadence',
+    'fixed',
+    '--interval',
+    '31',
+    '--mcp'
+  );
+  assert.equal(first.exit, 0, first.error?.message);
+  assert.equal(first.results.length, 2);
+  const [codex, claude] = first.results;
+  const path = profile => join(f.env.HURRYUP_HOME, 'installations', profile.installationId, 'receipt.json');
+  const original = readFileSync(path(codex), 'utf8');
+  const preview = run('update', '--dry-run', '--activation', 'automatic', '--host', 'codex');
+  assert.equal(preview.counts.updated, 1);
+  assert.equal(preview.results[0].approvalImpact, 'preserved');
+  assert.equal(readFileSync(path(codex), 'utf8'), original);
+  const changed = run('update', '--yes', '--activation', 'automatic', '--host-home', codex.root, '--host', 'codex');
+  assert.equal(changed.exit, 0);
+  assert.equal(changed.results[0].config.activation, 'automatic');
+  assert.equal(changed.results[0].config.mcp, true);
+  assert.equal(changed.results[0].config.mode, 'finish');
+  assert.equal(changed.results[0].config.priceAs, 'openai');
+  assert.equal(changed.results[0].config.runtimeConfig.intervalMs, 31000);
+  assert.equal(JSON.parse(readFileSync(path(claude))).options.activation, 'both');
+  assert.equal(run('update', '--yes').counts.unchanged, 2);
+  writeFileSync(path(codex), '{"secret":"do-not-print"');
+  for (const args of [['status'], ['verify'], ['recover', '--host', 'all', '--scope', 'global', '--dry-run'], ['update', '--yes']]) {
+    const out = run(...args);
+    assert.ok(
+      out.results.some(item => item.host === 'claude' && item.registered),
+      args.join(' ')
+    );
+    assert.ok(out.failed.length);
+    assert.doesNotMatch(JSON.stringify(out), /do-not-print/);
+    if (args[0] === 'verify') assert.notEqual(out.exit, 0);
+    if (args[0] === 'update') assert.equal(out.counts.failed, 1);
+  }
+  writeFileSync(path(codex), 'null');
+  const partial = run('update', '--yes', '--activation', 'automatic');
+  assert.equal(partial.counts.updated, 1, 'a malformed peer must not break shared ownership lookup');
+  assert.equal(partial.counts.failed, 1);
+  assert.equal(partial.results[0].host, 'claude');
+  const healthy = JSON.parse(readFileSync(path(claude)));
+  assert.ok(healthy.shared.some(e => e.launcher));
+  assert.ok(!healthy.edits.some(e => e.launcher));
+});
+
+test('prune deletes only verified unreferenced payloads and stops on incomplete state', { skip: WINDOWS }, t => {
+  const f = fixture(t, ['codex']);
+  const scope = ['--host', 'codex', '--scope', 'global', '--yes', '--json'];
+  const first = JSON.parse(f.cli(['install', ...scope]).stdout).results[0];
+  const directory = join(f.env.HURRYUP_HOME, 'installations', first.installationId);
+  const prune = flag => JSON.parse(f.cli(['prune', flag, '--json']).stdout);
+  assert.equal(f.cli(['prune']).status, 64);
+  assert.deepEqual(prune('--dry-run').candidates, []);
+  const receipt = join(directory, 'receipt.json'),
+    original = readFileSync(receipt);
+  writeFileSync(receipt, 'broken');
+  assert.equal(prune('--yes').ok, false);
+  assert.ok(existsSync(first.payload));
+  writeFileSync(receipt, original);
+  assert.equal(f.cli(['uninstall', ...scope]).status, 0);
+  const journal = join(directory, 'journal.json');
+  writeFileSync(journal, '{}');
+  assert.equal(prune('--yes').ok, false);
+  assert.ok(existsSync(first.payload));
+  rmSync(journal);
+  assert.deepEqual(prune('--dry-run').candidates, [first.payload]);
+  assert.ok(existsSync(first.payload));
+  assert.deepEqual(prune('--yes').removed, [first.payload]);
+  assert.equal(existsSync(first.payload), false);
+});
+
+test('bad T3 settings stay private and do not hide usable CLI profiles', { skip: WINDOWS }, t => {
+  const f = fixture(t, ['pi']);
+  const state = join(f.dir, '.t3', 'userdata');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'settings.json'), '{"providerInstances":{"secret":"do-not-print"');
+  const result = f.cli(['install', '--all', '--yes', '--json']);
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout + result.stderr, /do-not-print/);
+  const out = JSON.parse(result.stdout);
+  assert.ok(out.results.some(item => item.host === 'pi' && item.registered));
+  assert.match(out.failed[0].message, /T3 Code profiles/);
+});
+
+test('update selects disabled T3 profiles by saved name and project installs by their own path', { skip: WINDOWS }, t => {
+  const f = fixture(t, ['codex']);
+  const state = join(f.dir, '.t3', 'userdata'),
+    custom = join(f.dir, 'custom'),
+    project = join(f.dir, 'project');
+  mkdirSync(state, { recursive: true });
+  mkdirSync(project);
+  const settings = join(state, 'settings.json');
+  const profile = { driver: 'codex', displayName: 'Work account', config: { homePath: custom } };
+  writeFileSync(settings, JSON.stringify({ providerInstances: { work: profile } }));
+  const run = (...args) => {
+    const r = f.cli([...args, '--yes', '--json']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal(run('install', '--all').results.length, 2);
+  run('install', '--scope', 'project', '--project', project, '--host', 'codex');
+  writeFileSync(settings, JSON.stringify({ providerInstances: { work: { ...profile, enabled: false } } }));
+  const account = run('update', '--profile', 'Work account', '--price-as', 'openai');
+  assert.deepEqual(
+    account.results.map(r => r.root),
+    [custom]
+  );
+  assert.equal(account.counts.updated, 1);
+  const updated = run('update', '--project', project, '--mode', 'nudge');
+  assert.equal(updated.results.length, 1);
+  assert.equal(updated.results[0].project, project);
+  assert.equal(updated.results[0].config.priceAs, undefined);
+  assert.equal(updated.results[0].config.mode, 'finish');
+  assert.equal(run('update', '--dry-run').counts.unchanged, 3);
+});

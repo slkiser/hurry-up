@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from 'node:path';
 import { read } from '../src/store.mjs';
 import { check, hash } from '../src/value.mjs';
+import { productConfigHash } from './identity.mjs';
 import { HOSTS } from '../integrations/registry.mjs';
 // Only the bench's pure readers/evaluators are reused. No run, gateway,
 // process, preparation or inference module is invoked by evidence import.
@@ -416,6 +417,11 @@ function fixtureProvenance(value) {
 
 export function matchEvidence(bundle, target, { now = Date.now(), currentPlatform = platform() } = {}) {
   const matching = bundle.sessions.filter(s => s.result.host === target.host);
+  // Some readers supply only mode and activation alongside an attested digest.
+  // When local pricing is present it must be covered by that same digest.
+  const pricingMismatch =
+    (target.config?.priceAs !== undefined || target.config?.pricingMap !== undefined) &&
+    productConfigHash({ ...target.config, host: target.host, scope: target.scope }) !== target.productConfigHash;
   const sessions = matching.map(({ result: r, proof, proofHash }) => {
     const reasons = [];
     if (!scenarioMatches(r, bundle.plannedSessions?.get(r.id))) reasons.push('scenario-plan-mismatch');
@@ -433,7 +439,7 @@ export function matchEvidence(bundle, target, { now = Date.now(), currentPlatfor
       target.installedBuildHash !== target.productBuildHash
     )
       reasons.push('build-mismatch');
-    if (!hex(r.productConfigHash) || r.productConfigHash !== target.productConfigHash || r.scope !== target.scope)
+    if (!hex(r.productConfigHash) || r.productConfigHash !== target.productConfigHash || pricingMismatch || r.scope !== target.scope)
       reasons.push('configuration-mismatch');
     if (
       !Number.isSafeInteger(r.startedAt) ||

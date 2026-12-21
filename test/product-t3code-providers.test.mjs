@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, truncateSync, existsSync, unlinkSync, mkdirSync, symlinkSync, copyFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { install, uninstall, recover, liveStatus } from '../installer/lifecycle.mjs';
+import { install, uninstall, recover, status, liveStatus } from '../installer/lifecycle.mjs';
 import { contract, t3Profile } from '../integrations/registry.mjs';
 import { Controller, emptyTokens, exclusiveTokens } from '../integrations/common.mjs';
 import { syncTranscript } from '../integrations/transcript.mjs';
@@ -238,6 +238,10 @@ test('T3 notes are scoped to target installation, reconcile once across profiles
   f.record(child);
   t3Reconcile(child.c, h);
   assert.deepEqual(f.pending(p), []);
+  const helper = status(child.options, f.deps);
+  assert.equal(helper.active, true);
+  assert.equal(helper.foreignClaims, true);
+  assert.ok(helper.actions.some(a => /helper request/.test(a)));
   assert.throws(() => uninstall(child.options, f.deps), { code: 'active' });
   p.c.finish(b, 'finished');
   assert.throws(() => uninstall(child.options, f.deps), { code: 'active' });
@@ -335,6 +339,7 @@ test('T3 refuses ambiguous, remote, disabled, mismatched and unsupported targets
   denied();
   const child = f.add('codex', { approve: false });
   denied();
+  assert.equal(f.call(p, b, 'delegate_task', { task, target, isolation: 'worktree' }).unjoinable, true);
   const config = trust(child.home),
     clean = readFileSync(config, 'utf8');
   assert.equal(f.admit(p, b, target).unjoinable, undefined);
@@ -347,7 +352,12 @@ test('T3 refuses ambiguous, remote, disabled, mismatched and unsupported targets
     { providerInstanceId: 'other' }
   ])
     denied(to);
+  // A trusted global account still cannot delegate into a checkout that disables hooks.
+  mkdirSync(join(f.cwd, '.codex'), { recursive: true });
+  const checkout = join(f.cwd, '.codex', 'config.toml');
+  writeFileSync(checkout, '[features]\ncodex_hooks = false\n');
   assert.equal(f.call(p, b, 'delegate_task', { task, target, isolation: 'worktree' }).unjoinable, true);
+  unlinkSync(checkout);
   for (const bad of [
     clean.replace('true', 'false'),
     clean.replace('sha256:', 'sha256:bad'),
@@ -712,4 +722,106 @@ test('T3 verifies the installed target Node executable and every recorded hook i
   settings.hooks.Stop = [];
   write(file, settings);
   assert.equal(f.admit(p, b, target).unjoinable, true);
+});
+
+test('worktree targets require a verified global profile and respect checkout overrides even for the caller', async t => {
+  const { targetFor } = await import('../integrations/t3-target.mjs');
+  const f = server(t),
+    p = f.add('ag'),
+    b = f.start(p);
+  const find = (instance, caller = p, binding = b) =>
+    targetFor(caller.c, binding, { providerInstanceId: instance }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+  f.add('claude', { scope: 'project' });
+  assert.match(find('claude').issue, /global/);
+  f.add('claude');
+  assert.equal(find('claude').installations.length, 1);
+  write(join(f.cwd, '.claude', 'settings.local.json'), { disableAllHooks: true });
+  assert.match(find('claude').issue, /disabled/);
+  const codex = f.add('codex', { approve: false });
+  assert.ok(find('codex').issue.includes('CODEX_HOME='));
+  assert.ok(find('codex').issue.includes(codex.home));
+  trust(codex.home);
+  assert.equal(find('codex').installations[0].scope, 'global');
+  mkdirSync(join(f.cwd, '.codex'), { recursive: true });
+  writeFileSync(join(f.cwd, '.codex', 'config.toml'), '[features]\nhooks = false\n');
+  assert.match(find('codex').issue, /disabled/);
+  writeFileSync(join(codex.dir, 'codex-hook.mjs'), 'changed');
+  assert.match(find('codex').issue, /bootstrap/);
+  writeFileSync(join(p.dir, 'journal.json'), '{}');
+  assert.match(find('ag').issue, /journal/);
+});
+
+test(
+  'Codex sharing one hooks file checks the shadow home approval and binary independently',
+  { skip: process.platform === 'win32' },
+  async t => {
+    const { targetFor } = await import('../integrations/t3-target.mjs');
+    const f = server(t),
+      p = f.add('ag'),
+      b = f.start(p);
+    const child = f.add('codex');
+    const shadow = join(f.cwd, "shadow 'home"),
+      executable = join(f.cwd, 'custom codex');
+    mkdirSync(shadow);
+    symlinkSync(join(child.home, 'hooks.json'), join(shadow, 'hooks.json'));
+    f.instances.codex.config.shadowHomePath = shadow;
+    f.instances.codex.config.binaryPath = executable;
+    write(f.settings, { providerInstances: f.instances });
+    const check = () => targetFor(p.c, b, { providerInstanceId: 'codex' }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+    assert.ok(check().issue.includes(executable));
+    assert.match(check().issue, /shadow .*home/);
+    const options = { ...child.options, shadowHomePath: shadow, executable };
+    install(options, f.deps);
+    const states = () => status(child.options, f.deps).approvals.map(a => a.state);
+    assert.deepEqual(states(), ['approved (awaiting first use)', 'approval required (0/7)']);
+    const config = trust(shadow);
+    assert.equal(check().installations.length, 1);
+    assert.deepEqual(states(), ['approved (awaiting first use)', 'approved (awaiting first use)']);
+    const original = readFileSync(config, 'utf8');
+    writeFileSync(config, original.replace('trusted_hash', 'enabled = false\ntrusted_hash'));
+    assert.equal(states()[1], 'disabled');
+    assert.match(check().issue, /disabled/);
+    writeFileSync(config, '[broken');
+    assert.equal(states()[1], 'cannot verify');
+    assert.match(check().issue, /cannot verify/);
+  }
+);
+
+test('legacy direct Codex hooks verify before migrating in place with unrelated hooks on both sides', async t => {
+  const { hookEdits } = await import('../integrations/registration.mjs');
+  const { targetFor } = await import('../integrations/t3-target.mjs');
+  const f = server(t),
+    p = f.add('ag'),
+    b = f.start(p);
+  const child = f.add('codex');
+  const receiptPath = join(child.dir, 'receipt.json'),
+    receipt = json(receiptPath);
+  const direct = hookEdits('codex', child.home, receipt.payload, join(child.dir, 'installation.json'));
+  const file = join(child.home, 'hooks.json'),
+    hooks = json(file).hooks;
+  for (const edit of direct) hooks[edit.path[1]] = [edit.value];
+  write(file, { hooks });
+  receipt.edits = [...direct, ...receipt.edits.filter(e => e.kind !== 'json-array')];
+  delete receipt.bootstrapHash;
+  write(receiptPath, receipt);
+  for (const name of ['current.json', 'codex-hook.mjs']) unlinkSync(join(child.dir, name));
+  trust(child.home);
+  const find = () => targetFor(p.c, b, { providerInstanceId: 'codex' }, f.cwd, T3_DRIVERS, { requireGlobal: true });
+  assert.equal(find().installations.length, 1);
+  for (const group of Object.values(hooks)) {
+    group.unshift({ hooks: [{ command: 'before' }] });
+    group.push({ hooks: [{ command: 'after' }] });
+  }
+  write(file, { hooks });
+  const before = readFileSync(join(child.home, 'config.toml'), 'utf8');
+  assert.equal(install({ ...child.options, dryRun: true }, f.deps).approvalImpact, 'approval required');
+  install(child.options, f.deps);
+  for (const group of Object.values(json(file).hooks)) {
+    assert.equal(group.length, 3);
+    assert.equal(group[0].hooks[0].command, 'before');
+    assert.match(group[1].hooks[0].command, /codex-hook\.mjs/);
+    assert.equal(group[2].hooks[0].command, 'after');
+  }
+  assert.equal(readFileSync(join(child.home, 'config.toml'), 'utf8'), before);
+  assert.match(find().issue, /approval required/);
 });

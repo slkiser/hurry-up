@@ -5,7 +5,7 @@ import * as grok from './grok.mjs';
 import * as antigravity from './antigravity.mjs';
 import * as copilot from './copilot.mjs';
 import { read, setDeadline, HOOK_BUDGET_MS, OUT_OF_TIME } from '../src/store.mjs';
-import { check, GuardError } from '../src/value.mjs';
+import { check, hash, GuardError } from '../src/value.mjs';
 
 // Hosts with a custom hook envelope provide both the normal response and the failure response.
 const adapters = { grok, cursor: grok, antigravity, copilot };
@@ -53,7 +53,12 @@ const watchdog = setTimeout(
 );
 watchdog.unref();
 try {
-  install = JSON.parse(read(process.argv[2]));
+  // The Codex bootstrap pins the immutable configuration selected at startup.
+  // Direct registrations still supply the config file as the first argument.
+  const config = read(process.argv[2]);
+  const expected = new URL(import.meta.url).searchParams.get('configHash');
+  if (expected) check(config !== null && hash(config) === expected, 'integrity', 'The selected hook configuration changed.');
+  install = JSON.parse(config);
   const limit = 2 * 1024 * 1024;
   let size = 0,
     chunks = [];

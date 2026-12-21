@@ -8,7 +8,7 @@ import { locations, recipe, pluginEnabled } from '../installer/recipes.mjs';
 import { MAX_LINKS, safePath } from '../src/store.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { install, status, uninstall } from '../installer/lifecycle.mjs';
+import { install, status, uninstall, prune } from '../installer/lifecycle.mjs';
 import { HOSTS, contract, versionCommand, discover } from '../integrations/registry.mjs';
 import { change, matches } from '../installer/settings.mjs';
 import { installerHome } from './product-install.mjs';
@@ -479,6 +479,8 @@ if (process.platform !== 'win32') {
       assert.notEqual(updated.payloadHash, first.payloadHash);
       assert.equal(readFileSync(file, 'utf8'), initial);
     }
+    assert.deepEqual(prune({ yes: true }, deps).removed, []);
+    assert.ok(existsSync(first.payload), 'the shared MCP command still uses the first build');
     uninstall(owner, deps);
     assert.ok(status(profile, deps).registered);
     uninstall(profile, deps);
@@ -742,3 +744,112 @@ test(
     assert.equal(existsSync(skill), false);
   }
 );
+
+test('Codex approval survives a real payload change, preserves the interpreter, command and every hook index', t => {
+  const { dir, options, deps } = fixture(t, 'codex');
+  const node = join(dir, process.platform === 'win32' ? 'my node.exe' : "my node's path");
+  cpSync(process.execPath, node);
+  const originalNode = process.execPath;
+  let first;
+  try {
+    process.execPath = node;
+    first = install(options, deps);
+  } finally {
+    process.execPath = originalNode;
+  }
+  const directory = join(deps.env.HURRYUP_HOME, 'installations', first.installationId);
+  const hooks = join(first.root, 'hooks.json');
+  const settings = JSON.parse(readFileSync(hooks));
+  const approval = [];
+  for (const [event, groups] of Object.entries(settings.hooks)) {
+    const handler = groups[0].hooks[0];
+    assert.match(handler.command, /codex-hook\.mjs/);
+    assert.doesNotMatch(handler.command, /payloads/);
+    assert.ok(handler.commandWindows.startsWith('"' + node + '" '));
+    groups.unshift({ hooks: [{ command: 'earlier' }] });
+    groups.push({ hooks: [{ command: 'later' }] });
+    const event_name = event.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+    const command = process.platform === 'win32' ? handler.commandWindows : handler.command;
+    const digest = hash({ event_name, hooks: [{ async: false, type: 'command', command, timeout: event === 'SessionEnd' ? 3 : 10 }] });
+    approval.push('[hooks.state.' + JSON.stringify(hooks + ':' + event_name + ':1:0') + ']\ntrusted_hash = "sha256:' + digest + '"\n');
+  }
+  assert.equal(approval.length, 7);
+  const text = JSON.stringify(settings, null, 4);
+  writeFileSync(hooks, text);
+  const inode = lstatSync(hooks).ino;
+  const config = join(first.root, 'config.toml');
+  writeFileSync(config, approval.join(''));
+  const source = join(dir, 'second-build');
+  for (const name of ['src', 'integrations', 'installer', 'bin', 'skills', 'bench', 'package.json'])
+    cpSync(new URL('../' + name, import.meta.url), join(source, name), { recursive: true });
+  writeFileSync(join(source, 'integrations', 'build.txt'), 'new build');
+  const preview = install({ ...options, dryRun: true }, { ...deps, source });
+  assert.equal(preview.approvalImpact, 'preserved');
+  const updated = install(options, { ...deps, source });
+  assert.notEqual(updated.payloadHash, first.payloadHash);
+  assert.equal(updated.approvals[0].approved, 7);
+  assert.equal(updated.approvals[0].state, 'approved (awaiting first use)');
+  assert.equal(lstatSync(hooks).ino, inode);
+  assert.equal(readFileSync(hooks, 'utf8'), text);
+  assert.equal(readFileSync(config, 'utf8'), approval.join(''));
+  const pointer = join(directory, 'current.json');
+  const current = JSON.parse(readFileSync(pointer));
+  assert.equal(current.previous.payloadHash, first.payloadHash);
+  assert.deepEqual(prune({ yes: true }, deps).removed, []);
+  assert.ok(existsSync(first.payload));
+  const damaged = { ...current, previous: { ...current.previous, generation: 'invalid' } };
+  writeFileSync(pointer, JSON.stringify(damaged));
+  assert.throws(() => prune({ yes: true }, deps), { code: 'integrity' });
+  writeFileSync(pointer, JSON.stringify(current));
+  const run = () =>
+    spawnSync(
+      process.platform === 'win32' ? node : '/bin/sh',
+      process.platform === 'win32' ? [join(directory, 'codex-hook.mjs')] : ['-c', settings.hooks.UserPromptSubmit[1].hooks[0].command],
+      {
+        env: deps.env,
+        encoding: 'utf8',
+        input: JSON.stringify({
+          hook_event_name: 'UserPromptSubmit',
+          turn_id: 'turn',
+          session_id: 'test',
+          prompt: 'HURRY UP 5m\nFix the parser.',
+          cwd: dir
+        })
+      }
+    );
+  const actual = run();
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.match(actual.stdout, /Active limit: 5m/);
+  assert.equal(status(options, deps).loaded, true);
+  writeFileSync(pointer, JSON.stringify({ ...current, payloadHash: '../outside' }));
+  assert.equal(run().status, 2);
+  assert.equal(status(options, deps).registered, false);
+});
+
+test('a replacement interrupted after writing the receipt resumes without a removing marker or an uninstall gap', t => {
+  const { options, deps } = fixture(t, 'codex');
+  const initial = install(options, deps);
+  const dir = join(deps.env.HURRYUP_HOME, 'installations', initial.installationId);
+  const marker = join(dir, 'runtime', 'turns', 'removing');
+  const next = { ...options, priceAs: 'openai' };
+  assert.throws(
+    () =>
+      install(next, {
+        ...deps,
+        checkpoint(stage) {
+          assert.ok(existsSync(join(dir, 'receipt.json')));
+          assert.ok(existsSync(join(initial.root, 'hooks.json')));
+          if (stage === 'receipt') throw new Error('power loss');
+        }
+      }),
+    /power loss/
+  );
+  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+  writeFileSync(marker, 'removing');
+  assert.equal(install(next, deps).recoveryRequired, false);
+  assert.equal(existsSync(marker), false);
+  writeFileSync(marker, 'removing');
+  assert.equal(status(next, deps).recoveryRequired, true);
+  assert.equal(install(next, deps).registered, true);
+  assert.equal(existsSync(marker), false);
+});
