@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, symlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { cpSync, linkSync, lstatSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { copyProduct } from './copy-product.mjs';
 import { locations, recipe, pluginEnabled } from '../installer/recipes.mjs';
 import { MAX_LINKS, safePath } from '../src/store.mjs';
 import { tmpdir } from 'node:os';
@@ -470,8 +471,7 @@ if (process.platform !== 'win32') {
     mkdirSync(profile.hostHome);
     symlinkSync(file, join(profile.hostHome, 'mcp_config.json'));
     install(profile, deps);
-    for (const name of ['src', 'integrations', 'installer', 'bin', 'skills', 'bench', 'package.json'])
-      cpSync(new URL('../' + name, import.meta.url), join(source, name), { recursive: true });
+    copyProduct(source);
     writeFileSync(join(source, 'integrations', 'build.txt'), 'next build');
     for (const o of [owner, profile]) {
       const updated = install(o, { ...deps, source });
@@ -780,8 +780,7 @@ test('Codex approval survives a real payload change, preserves the interpreter, 
   const config = join(first.root, 'config.toml');
   writeFileSync(config, approval.join(''));
   const source = join(dir, 'second-build');
-  for (const name of ['src', 'integrations', 'installer', 'bin', 'skills', 'bench', 'package.json'])
-    cpSync(new URL('../' + name, import.meta.url), join(source, name), { recursive: true });
+  copyProduct(source);
   writeFileSync(join(source, 'integrations', 'build.txt'), 'new build');
   const preview = install({ ...options, dryRun: true }, { ...deps, source });
   assert.equal(preview.approvalImpact, 'preserved');
