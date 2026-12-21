@@ -43,7 +43,7 @@ import {
   clearCodexTerminals,
   TERMINAL_OPEN_ISSUE
 } from './codex-lifecycle.mjs';
-import { t3Turn, t3Work, t3Delegating, t3Joined, t3Reconcile, t3Housekeeping, T3_KEPT } from './t3.mjs';
+import { t3Turn, t3Work, t3Sending, t3Delegating, t3Joined, t3Reconcile, t3Housekeeping, T3_KEPT } from './t3.mjs';
 import { delegationRefusal, clockSnapshot, PRICE_UNAVAILABLE } from '../src/core.mjs';
 
 function codexConfirmation(receipt) {
@@ -214,7 +214,7 @@ async function commandHook(c, input) {
     c.noteHost(host === 'claude' ? transcriptVersion(input.transcript_path) : (c.runningVersion() ?? codexVersion(input)));
     // Inside T3 Code a root turn is read from T3's records (t3.mjs): the user's own message is read for limits; a turn T3
     // starts to continue the request (a delegated task's result, a notice, a resume) continues it; a delegated task's first
-    // turn joins the request it was started in; an agent's message is new work never read for limits; anything Hurry Up
+    // turn joins the request it was started in; a verified relay can arm an unarmed root; anything Hurry Up
     // cannot match refuses a limit. Validate a T3 helper again on each follow-up.
     const existingHelper = c.lookup(participant);
     const t3 = input.agent_id || (existingHelper?.parent && !existingHelper.t3) ? null : await t3Turn(c, input, participant);
@@ -260,6 +260,7 @@ async function commandHook(c, input) {
           received,
           cwd: input.cwd,
           userInput: t3.kind === 'user' || Boolean(t3.issue && !notified),
+          relayOnly: t3.relayOnly,
           steer: true,
           ...((t3.issue ?? issue) ? { issue: t3.issue ?? issue } : {}),
           ...(t3.t3 ? { t3: t3.t3 } : {}),
@@ -274,6 +275,7 @@ async function commandHook(c, input) {
           ...(issue ? { issue } : {}),
           ...(host === 'codex' && input.agent_id ? { revive: false } : {})
         });
+    if (t3?.relay && !issue) await c.armRelay(binding, t3);
     await c.select(binding, () => hostModel(host, input, c.t3()?.args) ?? c.selectedModel(binding), namedModel(host, input));
     await syncTranscript(c, binding, input);
     // A helper may have booted through the reserve or the deadline. Give it the current
@@ -472,7 +474,9 @@ async function commandHook(c, input) {
   const unnoted =
     executing && result.allow && t3?.work === 'delegate' && !t3.unjoinable
       ? t3Delegating(c, binding, input.tool_name, input.tool_input, input.cwd)
-      : null;
+      : executing && result.allow && t3?.unjoinable
+        ? t3Sending(c, binding, input.tool_name, input.tool_input, input.tool_use_id)
+        : null;
   if (unnoted)
     return {
       hookSpecificOutput: {

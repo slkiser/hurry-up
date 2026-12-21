@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { CLOCK_NAME, STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingDriver } from './common.mjs';
-import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Delegating, T3_KEPT } from './t3.mjs';
+import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Sending, t3Delegating, T3_KEPT } from './t3.mjs';
 import { check, hash } from '../src/value.mjs';
 import { recoveryIssue } from '../src/runtime.mjs';
 
@@ -169,6 +169,7 @@ export async function handle(c, input) {
               received,
               cwd,
               userInput: t3.kind === 'user' || Boolean(t3.issue),
+              relayOnly: t3.relayOnly,
               steer: true,
               issue: t3.issue,
               t3: t3.t3,
@@ -177,6 +178,7 @@ export async function handle(c, input) {
             })
           : c.receive(conversation, turn, prompt, { received, cwd });
       }
+      if (t3?.relay) await c.armRelay(binding, t3);
     }
     binding ??= participant(c, input);
     if (!binding) return {};
@@ -241,7 +243,10 @@ export async function handle(c, input) {
     tracked = c.tracking(binding, receipt);
   if (tracked) t3Reconcile(c, binding);
   if (await c.command(binding, tool, toolArgs, { cwd, tracked })) return {};
-  if ((!tracked || !receipt.state) && !recoveryIssue(receipt)) return {};
+  if ((!tracked || !receipt.state) && !recoveryIssue(receipt)) {
+    const issue = t3Sending(c, binding, tool, toolArgs, input.stepIdx);
+    return issue ? { decision: 'deny', reason: 'HURRYUP: ' + issue } : {};
+  }
   const status = statusTool(tool);
   if (status || controlTool(tool)) {
     // The MCP tool list is static. Every call is answered here, as the denial text the model reads; the MCP server never runs.

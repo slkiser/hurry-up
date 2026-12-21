@@ -2,7 +2,7 @@ import { ownerTurns, installationId } from './ownership.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionCommand, shellTool, toolCommand } from './shell.mjs';
 import { checkShellOwner, prepareCommand } from './session-command.mjs';
-import { armIntent, firstLine, invocation } from '../src/intent.mjs';
+import { armIntent, firstLine, invocation, read as readLimits } from '../src/intent.mjs';
 import { join, dirname, basename, isAbsolute, resolve } from 'node:path';
 import { appendFileSync, statSync, existsSync, renameSync, unlinkSync, realpathSync, readFileSync } from 'node:fs';
 import { contract, discover } from './registry.mjs';
@@ -817,12 +817,17 @@ export class Controller {
     const pinnedProject = this.install.projectDir ?? this.install.project;
     const projectDir = typeof pinnedProject === 'string' && isAbsolute(pinnedProject) ? pinnedProject : findProjectConfigDir(options.cwd);
     const { config: userConfig, note: configNote } = safeUserConfig(projectDir);
-    const disabled = options.userInput !== false && isPathDisabled([options.cwd, projectDir], userConfig.disabledPaths);
-    const armable = options.userInput !== false && !disabled;
-    const enabled = armable && (this.install.activation !== 'explicit' || explicit || userConfig.defaultCap?.alwaysOn === true);
+    // Keep accounting for a possible later verified steer without giving the
+    // agent a session command, default cap, or human clarification authority.
+    const armableInput = options.userInput !== false || options.relayOnly;
+    const disabled = armableInput && isPathDisabled([options.cwd, projectDir], userConfig.disabledPaths);
+    const armable = Boolean(armableInput && !disabled);
+    const enabled =
+      armable && !options.relayOnly && (this.install.activation !== 'explicit' || explicit || userConfig.defaultCap?.alwaysOn === true);
     const receipt = this.runtime.prepare(root, prompt, {
       explicit,
       armable,
+      relayOnly: options.relayOnly,
       enabled,
       config: { ...this.install.config, ...toCoreOptions(userConfig) },
       defaultCap: userConfig.defaultCap,
@@ -1012,6 +1017,39 @@ export class Controller {
     const summary = formatClock(state);
     return tool === CLOCK_NAME ? summary : `${summary}\n${report(state, result)}`;
   }
+  async armPrices(receipt, intent, model) {
+    const prices = new Map();
+    let pricingFailure;
+    if (receipt.baseline && intent.limits.cost !== undefined) {
+      for (const item of [model, ...Object.values(receipt.baseline.ledger).map(e => e.observation)]) {
+        if (!item?.provider || !item.model) continue;
+        const key = hash([item.provider, item.model]);
+        if (!prices.has(key))
+          prices.set(
+            key,
+            await this.price(item.provider, item.model, reason => {
+              pricingFailure ??= reason;
+            })
+          );
+      }
+    }
+    return { prices, pricingFailure };
+  }
+  async armRelay(binding, turn) {
+    if (!turn?.relay || binding.parent || binding.t3?.run !== turn.t3.run) return;
+    const runtime = this.runtimeFor(binding),
+      receipt = runtime.receipt(binding.root);
+    if (!receipt.baseline || !this.tracking(binding, receipt)) return;
+    const intent = readLimits(turn.relay, { mode: receipt.config.mode });
+    if (binding.serving)
+      check(intent.limits.cost === undefined || this.install.capabilities.usage, 'spend', 'This provider cannot track spend.');
+    const armed = runtime.arm(binding, [], {
+      relay: turn.relay,
+      current: () => hash(this.lookup(binding.session)) === hash(binding) && !this.replaced(binding),
+      ...(await this.armPrices(receipt, intent))
+    });
+    if (!armed.duplicate) this.activation(binding, armed.receipt, { path: 'arm' });
+  }
   // A hook owns the transition. The CLI can only collect the answer for that host's shell.
   async command(
     binding,
@@ -1073,25 +1111,9 @@ export class Controller {
       const intent = armIntent(args, { mode: receipt.config.mode });
       if (binding.serving)
         check(intent.limits.cost === undefined || this.install.capabilities.usage, 'spend', 'This provider cannot track spend.');
-      const prices = new Map();
-      let pricingFailure;
-      if (receipt.baseline && intent.limits.cost !== undefined) {
-        for (const item of [model, ...Object.values(receipt.baseline.ledger).map(e => e.observation)]) {
-          if (!item?.provider || !item.model) continue;
-          const key = hash([item.provider, item.model]);
-          if (!prices.has(key))
-            prices.set(
-              key,
-              await this.price(item.provider, item.model, reason => {
-                pricingFailure ??= reason;
-              })
-            );
-        }
-      }
       const armed = this.runtimeFor(binding).arm(binding, args, {
         current,
-        prices,
-        pricingFailure,
+        ...(await this.armPrices(receipt, intent, model)),
         model,
         expectation: expectation && this.activityFor(binding, expectation),
         beforeCommit: () => {

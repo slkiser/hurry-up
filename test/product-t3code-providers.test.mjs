@@ -840,3 +840,39 @@ test('legacy direct Codex hooks verify before migrating in place with unrelated 
   assert.equal(readFileSync(join(child.home, 'config.toml'), 'utf8'), before);
   assert.match(find().issue, /approval required/);
 });
+
+test('A verified local relay crosses installed Claude and Codex profiles on one T3 server', async t => {
+  const f = server(t),
+    lead = f.add('claude'),
+    target = f.add('codex');
+  const top = { lineage: { parentThreadId: null, relationshipToParent: null } };
+  f.db.thread('thread-a', top);
+  f.db.thread('thread-b', top);
+  f.start(lead, 'Start a review.');
+  const text = 'HURRY UP 5m\nCheck the changes.';
+  await hook(lead.c, {
+    hook_event_name: 'PreToolUse',
+    session_id: 'session-a',
+    prompt_id: 'p1',
+    cwd: f.cwd,
+    tool_name: 'mcp__t3-code__t3_thread_launch',
+    tool_use_id: 'launch',
+    tool_input: { message: text }
+  });
+  turn(f.db, {
+    thread: 'thread-b',
+    native: 'session-b',
+    run: 'run-b',
+    instance: target.instance,
+    driver: target.driver,
+    text,
+    createdBy: 'agent',
+    creationSource: 'mcp',
+    senderThreadId: 'thread-a'
+  });
+  const input = { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', turn_id: 'b', cwd: f.cwd, prompt: text };
+  const result = await hook(target.c, input);
+  assert.match(result.systemMessage, /5m/);
+  assert.equal(target.c.runtime.read(target.c.lookup('session-b').root).intent.limits.timeMs, 300000);
+  assert.equal(lead.c.runtime.read(lead.c.lookup('session-a').root), null);
+});

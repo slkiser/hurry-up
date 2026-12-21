@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { targetFor, UNVERIFIED, SPEND } from './t3-target.mjs';
+import { authorizeRelay, consumeRelay, directMessage, relayId, shortcut } from './t3-relay.mjs';
 import { indexedStarts, indexStart, pendingKey, pendingLive, PENDING_MS, protectTarget, targets, worktreeKey } from './ownership.mjs';
 import { readFileSync, openSync, readSync, closeSync, fstatSync, statSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,8 +19,8 @@ import { canWithdraw, limited, recoveryIssue } from '../src/runtime.mjs';
 // (<state>/statev2.sqlite). The prompt the CLI receives is not always what the user typed: T3 puts context from an earlier
 // CLI before a message ("<context>\n\nUser message:\n<text>"), rewrites context links into notes, and starts turns of its
 // own (a delegated task's result, a background task's notice, a resume after a usage limit, a message one agent sends
-// another). Inside T3 Hurry Up therefore reads limits only from T3's record of what the user typed, and treats every other
-// turn by who wrote it. The database is opened read-only for each lookup, and no message text is logged. A request's text is
+// another). Inside T3 Hurry Up reads limits from the user's recorded input or a verified relay of an explicit shortcut.
+// The database is opened read-only for each lookup, and no message text is logged. A request's text is
 // kept as any prompt is (in full only when it uses Hurry Up), and so is the task of a helper started under a limit, in its note.
 const T3 = JSON.parse(readFileSync(new URL('./contracts/t3code.json', import.meta.url), 'utf8'));
 export const T3_DRIVERS = Object.freeze(T3.drivers);
@@ -352,6 +353,30 @@ export class T3Records {
       .map(r => json(r.payload_json))
       .filter(p => source(p) === 'user');
   }
+  // Steers need not replace run.userMessageId. Never search back through old
+  // messages for text matching a new prompt. Without insertion order, skip relays.
+  latestInput(db, thread, run) {
+    const row = db
+      .prepare(`SELECT rowid AS pos, message_id AS id, payload_json FROM ${P}messages
+      WHERE thread_id = ? AND run_id = ? AND role = 'user' ORDER BY rowid DESC LIMIT 1`)
+      .get(thread, run);
+    const p = json(row?.payload_json);
+    return p && p.id === row.id && p.threadId === thread && p.runId === run ? { message: p, pos: row.pos } : null;
+  }
+  // An undelivered tool call must not authorize another run on the sender.
+  // Look immediately before delivery, so the sender can finish or move on
+  // while the receiving hook is waiting for its native session.
+  localDelivery(db, { message: p, pos }, run) {
+    if (!this.independent(db, p.senderThreadId)) return null;
+    const prior = db.prepare(`SELECT run_id AS run, payload_json FROM ${P}messages
+      WHERE thread_id = ? AND role = 'user' AND rowid < ? ORDER BY rowid DESC LIMIT 1`);
+    const sender = prior.get(p.senderThreadId, pos);
+    const origin = json(sender?.payload_json);
+    if (source(origin) !== 'user' || !directMessage(origin) || origin.runId !== sender.run || origin.threadId !== p.senderThreadId)
+      return null;
+    const launch = run.ordinal === 1 && p.id === run.payload.userMessageId && !prior.get(p.threadId, pos);
+    return { senderRunId: sender.run, launch };
+  }
   // Explicit links can skip intervening unrelated requests. Follow only strictly earlier runs
   // in this thread. Older implicit deliveries fall back to the preceding run, in bounded pages.
   request(db, thread, ordinal) {
@@ -427,7 +452,24 @@ export class T3Records {
     if (!row) return null;
     const payload = json(row.payload_json);
     check(payload, 'predecessor', T3_ISSUES.lineage);
-    return { project: row.project, path: payload.worktreePath, lineage: payload.lineage, fork: payload.forkedFrom };
+    return {
+      project: row.project,
+      path: payload.worktreePath,
+      lineage: payload.lineage,
+      fork: payload.forkedFrom,
+      delegatedFrom: payload.delegatedFrom
+    };
+  }
+  // Top-level linked threads may have linkOrigin. A remote helper also has
+  // delegatedFrom, even when there is no local subagent row or parent lineage.
+  independent(db, thread) {
+    const w = this.workspace(db, thread);
+    return (
+      w?.lineage?.parentThreadId === null &&
+      w.lineage.relationshipToParent === null &&
+      w.delegatedFrom == null &&
+      this.delegated(db, thread) === null
+    );
   }
   // null means independent. An unresolved child must never be handled as a new root.
   delegated(db, child, task = null) {
@@ -530,6 +572,7 @@ export function source(p) {
     by === 'user' &&
     (from === 'web' || from === 'mobile') &&
     p.senderThreadId === undefined &&
+    p.linkedSender == null &&
     p.delegatedCompletion === undefined &&
     p.notification === undefined
   )
@@ -575,7 +618,7 @@ const MENTION =
   /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s|$)/gu;
 const WRAP = '\n\nUser message:\n';
 const AGENT_PREFIX = '[T3 Code: the agent in T3 thread "';
-const AGENT_SENDER = /^\[T3 Code: the agent in T3 thread "([a-zA-Z0-9:_-]+)" sent this message, not the user\.\]\n\n/;
+const AGENT_SENDER = /^\[T3 Code: the agent in T3 thread "([^"\s\p{Cc}]{1,512})" sent this message, not the user\.\]\n\n/u;
 const escape = text => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
 const INVOKED = '(?: \\[The user invoked this skill\\. Follow the instructions at: [^\\n]*?\\])?';
 const literal = text => {
@@ -1204,7 +1247,8 @@ export function t3Reconcile(c, binding) {
  *                                 run); from: that request's binding, where Hurry Up holds the request T3's records name;
  *  { kind: 'helper', parent, t3, task? } a delegated task's first turn in a native session: it joins the request its parent
  *                                 started it in (task: the text of the thread's first message, its task);
- *  { kind: 'agent', t3 }          an agent's message to this thread: new work, never read for limits (nor an answer).
+ *  { kind: 'agent', t3 }          an agent's message is never an answer. Only a verified relay on an agent turn or
+ *                                 continuation can arm an unarmed root.
  */
 // A user message's T3 id, which identifies it as an answer however T3 delivers it (in the running turn, or again in a new one).
 const replyOf = p => (typeof p?.id === 'string' && p.id && p.id.length <= 256 ? { reply: p.id } : {});
@@ -1243,6 +1287,48 @@ function helperOf(c, records, thread, child, input) {
     t3: { thread: thread.thread, instance: thread.instance, helperOf: child.parent, ...(checkout ? { checkout } : {}) },
     ...(!child.followup && source(first) === 'agent' && typeof first.text === 'string' ? { task: first.text } : {})
   };
+}
+
+// A sender wrapper can be present in the saved text or added only in the
+// provider prompt. Check both against the structured sender, never vice versa.
+function relayBody(p) {
+  if (source(p) !== 'agent' || typeof p.text !== 'string') return null;
+  const senderThreadId = p.linkedSender?.threadId ?? p.senderThreadId;
+  if (!relayId(senderThreadId) || (p.senderThreadId != null && p.senderThreadId !== senderThreadId)) return null;
+  const text = p.text.replaceAll('\r\n', '\n');
+  const prefix = AGENT_SENDER.exec(text);
+  if (prefix && prefix[1] !== senderThreadId) return null;
+  return { ...p, senderThreadId, text: prefix ? text.slice(prefix[0].length) : text };
+}
+function relayInput(c, records, found, prompt) {
+  const {
+    thread: { thread },
+    run,
+    child,
+    latest
+  } = found;
+  if (child || !latest || !relayId(thread)) return {};
+  const p = latest.message,
+    body = relayBody(p);
+  if (!body || !directMessage(p) || !relayId(p.id) || body.senderThreadId === thread || !sameText(prompt, body)) return {};
+  try {
+    if (!records.read(db => records.independent(db, thread))) return {};
+    const eligible = { relayOnly: true };
+    const request = shortcut(body.text);
+    if (!request) return eligible;
+    if (p.linkedSender != null) {
+      const local = localEnvironment(c),
+        remote = p.linkedSender.environmentId;
+      if (!local || !relayId(remote) || remote === local || !relayId(p.linkedSender.threadId)) return eligible;
+    } else {
+      const delivery = records.read(db => records.localDelivery(db, latest, run));
+      if (!delivery || !consumeRelay(c, request, p, latest.pos, delivery)) return eligible;
+    }
+    return { ...eligible, relay: request.line };
+  } catch {
+    // Older records and an unavailable authorization store grant no authority.
+    return {};
+  }
 }
 export async function t3Turn(c, input, participant, options) {
   const turn = await classify(c, input, participant, options);
@@ -1325,9 +1411,18 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
       found = records.read(db => {
         const thread = records.thread(db, [...new Set([participant, input.session_id])], driver);
         const now = thread && records.running(db, thread);
+        let latest;
+        if (now && typeof input.prompt === 'string') {
+          try {
+            latest = records.latestInput(db, thread.thread, now.run.id);
+          } catch {
+            // Optional relay capability. Keep existing request and helper handling.
+          }
+        }
         return now
           ? {
               ...now,
+              latest,
               child: records.delegated(db, thread.thread, now.run.payload?.delegatedTaskId),
               request: records.request(db, thread.thread, now.run.ordinal),
               kind: predecessor(now.message, now.run.payload) !== undefined ? 'continue' : source(now.message),
@@ -1367,16 +1462,22 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
       return { block: T3_ISSUES.helper };
     }
   }
+  const agentInput = source(found.latest?.message) === 'agent';
+  const relay = () => relayInput(c, records, found, input.prompt);
   if (current?.t3?.run === run.id && !receipt?.hostIssue) {
-    const typed = found.typed.find(
-      p =>
-        typeof p.text === 'string' &&
-        hash(p.text) !== current.captureHash &&
-        (receipt.awaiting || canWithdraw(receipt, p.text)) &&
-        sameText(input.prompt, p)
-    );
+    const typed =
+      !agentInput &&
+      found.typed.find(
+        p =>
+          typeof p.text === 'string' &&
+          hash(p.text) !== current.captureHash &&
+          (receipt.awaiting || canWithdraw(receipt, p.text)) &&
+          sameText(input.prompt, p)
+      );
     const live = { ...current.t3, instance: thread.instance };
-    return typed ? { kind: 'user', text: typed.text, t3: live, ...replyOf(typed) } : { kind: 'continue', t3: live, from: current };
+    return typed
+      ? { kind: 'user', text: typed.text, t3: live, ...replyOf(typed) }
+      : { kind: 'continue', t3: live, from: current, ...relay() };
   }
   // T3 restarts a running run in another native session when the user's steer moves it to another provider instance: the run
   // keeps its id and is started again by the steer (and T3 may deliver a run again in a session of its own). That session
@@ -1386,6 +1487,7 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   if (holder && !holder.parent && holder.t3?.request && !c.runtimeFor(holder).receipt(holder.root).hostIssue) {
     const held = { ...t3, request: holder.t3.request };
     const answer =
+      !agentInput &&
       source(message) === 'user' &&
       (c.question(holder) || canWithdraw(c.runtimeFor(holder).receipt(holder.root), message.text)) &&
       typeof message.text === 'string' &&
@@ -1393,7 +1495,7 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
       sameText(input.prompt, message);
     return answer
       ? { kind: 'user', text: message.text, t3: held, ...replyOf(message), from: holder }
-      : { kind: 'continue', t3: held, from: holder };
+      : { kind: 'continue', t3: held, from: holder, ...relay() };
   }
   // A continuing turn is not read, and T3 may send it differently (a restart sends only its note, or nothing). T3 runs it in a
   // new native session when it cannot resume the one the thread ran in, or in one that ran an earlier request of the thread
@@ -1409,7 +1511,8 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
     const helper = pendingHelper(c, input, message);
     if (helper) return helper;
   }
-  if (!sameText(input.prompt, message)) return { issue: T3_ISSUES.message, ...(kind ? { recorded: true, t3 } : {}) };
+  if (!sameText(input.prompt, message) && !sameText(input.prompt, relayBody(message)))
+    return { issue: T3_ISSUES.message, ...(kind ? { recorded: true, t3 } : {}) };
   // The user's answer to Hurry Up's question may come in another native session than the request's, as a continuing turn may:
   // from names the thread's request before this message (receive reads the message as its answer when it waits for one), or
   // is null when Hurry Up holds none (a run on a CLI it does not check), never an earlier request the session ran.
@@ -1419,8 +1522,9 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
   }
   if (kind === 'agent') {
     const held = found.previous && c.t3Root(thread.thread, found.previous);
-    if (held && !held.parent && c.question(held)) return { kind, t3: { ...t3, request: held.t3.request }, from: held };
-    return { kind, t3 };
+    const verified = found.latest?.message.id === message.id ? relay() : {};
+    if (held && !held.parent && (c.question(held) || c.active(held))) return { kind, t3: { ...t3, request: held.t3.request }, from: held };
+    return { kind, t3, ...verified };
   }
   return { issue: T3_ISSUES.message };
 }
@@ -1537,6 +1641,7 @@ function t3Args(args) {
 // id when this server's cannot be read. A read, or a change to how a thread is listed, does the same on any machine, so only
 // the tools below are checked for it.
 const ENVIRONMENT_TOOLS = new Set([
+  't3_thread_launch',
   't3_thread_send_attachments',
   'delegate_task',
   't3_thread_send',
@@ -1565,6 +1670,77 @@ function elsewhere(c, name, args) {
   if (named === undefined || named === null) return false;
   const local = localEnvironment(c);
   return typeof named !== 'string' || local === null || named !== local;
+}
+
+// Called only for an admitted, executing pre-tool hook. Sender authority comes
+// from the verified human start of this very run, never its current prompt alone.
+export function t3Sending(c, binding, tool, raw, callId) {
+  const call = t3Unwrap(tool, raw);
+  if (!['t3_thread_launch', 't3_thread_send'].includes(call?.called)) return;
+  const t3 = binding.t3;
+  const helperIssue = 'A helper cannot launch or message an independent T3 thread.';
+  if (binding.parent || t3?.helperOf) return helperIssue;
+  if (!t3?.thread) return;
+  try {
+    const { records } = checked(c);
+    if (!records) return;
+    // An unlimited helper on another profile or server may have no local
+    // parent binding. It is still a helper, even without a shared ledger.
+    if (records.read(db => records.delegated(db, t3.thread) || records.workspace(db, t3.thread)?.delegatedFrom)) return helperIssue;
+    if (!relayId(t3.run) || t3.request !== t3.run || binding.keptTurn === binding.turn) return;
+    const args = t3Args(call.raw);
+    if (!args || args.delegatedFrom != null || elsewhere(c, call.called, args)) return;
+    const request = shortcut(args.message ?? args.prompt);
+    const targetThreadId = call.called === 't3_thread_send' ? args.threadId : null;
+    if (!request || (targetThreadId !== null && !relayId(targetThreadId)) || targetThreadId === t3.thread) return;
+    const receipt = c.runtimeFor(binding).receipt(binding.root);
+    if (
+      !receipt.baseline ||
+      receipt.relayOnly ||
+      receipt.state ||
+      receipt.closed ||
+      receipt.awaiting ||
+      receipt.hostIssue ||
+      receipt.commandIssue ||
+      recoveryIssue(receipt) ||
+      !c.tracking(binding, receipt) ||
+      hash(c.lookup(binding.session)) !== hash(binding) ||
+      hash(c.t3Run(t3.thread, t3.run)?.root) !== hash(binding.root) ||
+      c.replaced(binding)
+    )
+      return;
+    const after = records.read(db => {
+      const thread = records.thread(db, [t3.native ?? binding.session], T3_DRIVERS[c.install.host]);
+      const now = thread?.thread === t3.thread && records.running(db, thread);
+      if (!now || now.run.id !== t3.run || now.thread.instance !== t3.instance || !records.independent(db, t3.thread)) return;
+      const p = now.message,
+        run = now.run.payload,
+        latest = records.latestInput(db, t3.thread, t3.run)?.message;
+      if (
+        source(p) !== 'user' ||
+        !directMessage(p) ||
+        p.id !== run.userMessageId ||
+        p.threadId !== t3.thread ||
+        p.runId !== t3.run ||
+        source(latest) !== 'user' ||
+        !directMessage(latest) ||
+        !directMessage(run) ||
+        run.delegatedTaskId != null ||
+        run.usageLimitContinuationOfRunId != null ||
+        run.restartContinuationOfRunId != null ||
+        run.manualContinuationOfRunId != null ||
+        typeof p.text !== 'string' ||
+        hash(p.text) !== receipt.promptHash
+      )
+        return;
+      return db.prepare(`SELECT MAX(rowid) AS pos FROM ${P}messages`).get().pos;
+    });
+    if (!Number.isSafeInteger(after)) return;
+    const callKey = hash([binding.root, t3.run, binding.turn, callId]);
+    authorizeRelay(c, callKey, request, { senderThreadId: t3.thread, senderRunId: t3.run, targetThreadId, after });
+  } catch {
+    // No proof, no grant. An unconstrained ordinary tool call remains available.
+  }
 }
 const limitedBy = (c, binding) => {
   try {

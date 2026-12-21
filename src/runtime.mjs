@@ -195,6 +195,7 @@ export class Runtime {
         awaiting: !hostIssue && r.status === 'ask',
         state,
         ...(baseline ? { baseline, promptLength: prompt.length } : {}),
+        ...(baseline && options.relayOnly ? { relayOnly: true } : {}),
         effects: {},
         clarifications: [],
         ...(hostIssue ? { hostIssue } : {}),
@@ -210,16 +211,24 @@ export class Runtime {
   }
   // Prices are looked up outside the transaction. A concurrently observed usage without a price
   // stays unknown until priced, never silently free. The choice and all accounting commit together.
-  arm(binding, args, { prices = new Map(), pricingFailure, model, current, expectation, beforeCommit } = {}) {
+  arm(binding, args, { prices = new Map(), pricingFailure, model, current, expectation, beforeCommit, relay } = {}) {
     const { root, agent } = binding;
     const authorize = old => {
       checkContinuation(old);
       check(
-        !binding.parent && agent === root.agent && current() && !old.closed && (old.baseline ?? old.state)?.people[agent]?.active,
+        !binding.parent &&
+          agent === root.agent &&
+          current() &&
+          !old.closed &&
+          (!old.relayOnly || relay) &&
+          (old.baseline ?? old.state)?.people[agent]?.active,
         'arm-root',
         'Only the current verified root request may arm a limit. Helpers inherit the root limit.'
       );
-      return armIntent(args, { mode: old.config.mode });
+      if (!relay) return armIntent(args, { mode: old.config.mode });
+      const reading = readLimits(relay, { mode: old.config.mode });
+      check(reading.status === 'active', 'relay', 'A relay requires an explicit limit.');
+      return intentOf(reading, relay);
     };
     const duplicate = (old, intent) => {
       // Order in the shortcut is immaterial. An all-of rule must never match first-of.
@@ -237,9 +246,13 @@ export class Runtime {
       return { receipt: old, duplicate: true };
     };
     const existing = this.receipt(root);
-    if (existing.state) return duplicate(existing, authorize(existing));
+    if (existing.state && !relay) return duplicate(existing, authorize(existing));
     return this.store.transaction(root, prior => {
       const old = validReceipt(prior, root);
+      // The receipt may have changed since the delivery was verified. An agent
+      // can only make the first activation, never answer, revise or reopen it.
+      if (relay && (!old.baseline || old.state || old.closed || old.awaiting || old.hostIssue || old.commandIssue))
+        return { value: old, result: { receipt: old, duplicate: true } };
       const intent = authorize(old);
       if (old.state) return { value: old, result: duplicate(old, intent) };
       const key = hash([intent.limits, intent.persistent === true, intent.mode]);
