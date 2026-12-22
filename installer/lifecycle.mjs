@@ -3,18 +3,7 @@ import { createRequire } from 'node:module';
 import { bootstrapSource, generation, verifyPayload } from '../integrations/codex-generation.mjs';
 import { codexTrust, recordedNode, registeredHooks, validGeneration } from '../integrations/codex-trust.mjs';
 import { identity, profilePaths, checkPayload } from '../integrations/registration.mjs';
-import {
-  readdirSync,
-  mkdirSync,
-  unlinkSync,
-  rmdirSync,
-  rmSync,
-  existsSync,
-  lstatSync,
-  statSync,
-  realpathSync,
-  readFileSync
-} from 'node:fs';
+import { readdirSync, mkdirSync, unlinkSync, rmdirSync, rmSync, existsSync, lstatSync, statSync } from 'node:fs';
 import { join, dirname, resolve, sep, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hash, canonical, check, GuardError, restarted } from '../src/value.mjs';
@@ -295,29 +284,11 @@ function fileIdentity(path) {
   const s = lstatSync(path);
   return { dev: String(s.dev), ino: String(s.ino), birthtimeMs: s.birthtimeMs };
 }
-// Both skills can also come from the skills CLI (`pnpm dlx skills add slkiser/hurry-up`). It keeps one master copy in
-// ~/.agents/skills (or <project>/.agents/skills) and links each agent's skills folder to it (or copies it with --copy). The
-// content at a skill path, read through such links only to compare it: null when nothing is there, undefined when it cannot be
-// read as a small regular file.
-function skillText(path) {
-  let real;
-  try {
-    real = realpathSync(path);
-  } catch (e) {
-    if (e.code !== 'ENOENT') return undefined;
-    try {
-      lstatSync(path);
-      return undefined;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const s = statSync(real);
-    return s.isFile() && s.size <= 1024 * 1024 ? readFileSync(real, 'utf8') : undefined;
-  } catch {
-    return undefined;
-  }
+// A replacement can have the same bytes. Never update, hand off or remove it as our own.
+function replacedSkill(receipt, edit) {
+  if (!edit.skill) return false;
+  const recorded = receipt.createdFiles.find(f => f.path === edit.file)?.identity;
+  return recorded && canonical(fileIdentity(edit.file)) !== canonical(recorded);
 }
 // A shared MCP server can point at a different immutable payload when accounts update independently.
 // Trust a different value only while another Antigravity receipt owns that exact registration.
@@ -357,7 +328,7 @@ function skillOwner(state, file, content) {
   for (const { receipt, path } of receipts(state)) {
     const edit = receipt.edits.find(e => e.skill && e.file === file && e.content === content);
     const created = receipt.createdFiles.find(f => f.path === file);
-    if (edit && created?.identity && created.hash === hash(content) && !skillTakenOver(receipt, edit)) return path;
+    if (edit && created?.identity && created.hash === hash(content) && !replacedSkill(receipt, edit)) return path;
   }
 }
 // Replayable under the installer lock. Keep ownership with the existing profile
@@ -391,8 +362,7 @@ function refreshSkill(state, { file, content, previous, owner }) {
     write(path, canonical(peer), read(path));
   }
 }
-// A skill file that already holds exactly this content is used as it is and never owned: install does not write it and uninstall
-// does not remove it. Any other file there is refused with how to resolve it; the owned-file protection is otherwise unchanged.
+// Share skills only when a Hurry Up receipt proves ownership.
 function adoptRegistrations(edits, state, previous) {
   const owned = [],
     shared = [],
@@ -423,41 +393,24 @@ function adoptRegistrations(edits, state, previous) {
         continue;
       }
     }
-    const found = edit.skill ? skillText(edit.file) : null;
-    if (found === edit.content) {
-      shared.push({ path: edit.file, hash: hash(edit.content) });
-      continue;
-    }
-    const owner = typeof found === 'string' && skillOwner(state, edit.file, found);
-    if (owner) {
-      shared.push({ path: edit.file, hash: hash(edit.content) });
-      skillUpdates.push({ file: edit.file, content: edit.content, previous: hash(found), owner });
-      continue;
-    }
-    if (found !== null) {
-      const skill = basename(dirname(edit.file));
-      check(
-        false,
-        'conflict',
-        `A different ${skill} skill already exists at ${edit.file}, perhaps from \`pnpm dlx skills add slkiser/hurry-up\` of another Hurry Up version. Hurry Up will not replace it. Update it with \`pnpm dlx skills update ${skill}\`, or remove it with \`pnpm dlx skills remove ${skill}\` (or delete the folder if you made it yourself), then install again.`
-      );
+    if (edit.skill) {
+      const found = read(edit.file);
+      if (found !== null) {
+        const owner = skillOwner(state, edit.file, found);
+        const skill = basename(dirname(edit.file));
+        check(
+          owner,
+          'conflict',
+          `A ${found === edit.content ? 'matching' : 'different'} ${skill} skill already exists at ${edit.file}. Move it aside before installing Hurry Up.`
+        );
+        shared.push({ path: edit.file, hash: hash(edit.content) });
+        if (found !== edit.content) skillUpdates.push({ file: edit.file, content: edit.content, previous: hash(found), owner });
+        continue;
+      }
     }
     owned.push(edit);
   }
   return { edits: owned, shared, skillUpdates };
-}
-// An owned skill that another installer later replaced with the same content (the skills CLI links or re-copies it): it is no
-// longer Hurry Up's, so it is not a conflict and uninstall leaves it. Only receipts that recorded the file's identity can tell.
-function skillTakenOver(receipt, edit) {
-  if (!edit.skill || skillText(edit.file) !== edit.content) return false;
-  const recorded = receipt.createdFiles?.find(f => f.path === edit.file)?.identity;
-  let current;
-  try {
-    current = fileIdentity(edit.file);
-  } catch {
-    return true;
-  } // Now reached through a link.
-  return Boolean(recorded) && canonical(current) !== canonical(recorded);
 }
 const isAntigravityMcp = (receipt, edit) =>
   Boolean(edit.sharedMcp) ||
@@ -477,9 +430,9 @@ function heirs(state, id, receipt) {
       !edit.sharedMcp &&
       !(
         (edit.skill || edit.launcher) &&
-        !skillTakenOver(receipt, edit) &&
+        !replacedSkill(receipt, edit) &&
         receipt.createdFiles.some(f => f.path === edit.file) &&
-        skillText(edit.file) === edit.content
+        read(edit.file) === edit.content
       )
     )
       continue;
@@ -684,12 +637,6 @@ export function status(o, { env = process.env, discovery = discover, records = {
     .map(({ path, state, pid, createdAt }) => ({ path, state, pid: pid ?? null, createdAt: createdAt ?? null }));
   for (const edit of receipt.edits)
     try {
-      if (skillTakenOver(receipt, edit)) {
-        result.actions.push(
-          `The ${basename(dirname(edit.file))} skill at ${edit.file} was replaced by another installer (such as \`pnpm dlx skills add\`) with the same content. Hurry Up no longer manages it and uninstall leaves it.`
-        );
-        continue;
-      }
       if (isAntigravityMcp(receipt, edit)) {
         const mcpLink = join(key.root, 'mcp_config.json');
         if (sharedFilePath(mcpLink) !== edit.file) {
@@ -698,6 +645,10 @@ export function status(o, { env = process.env, discovery = discover, records = {
         }
       }
       if (!matches(read(edit.file), edit)) result.conflicts.push({ path: edit.file, reason: 'owned registration changed' });
+      else if (replacedSkill(receipt, edit)) {
+        result.skillsVerified = false;
+        result.actions.push(`The skill at ${edit.file} was replaced. Uninstall will leave it in place.`);
+      }
     } catch {
       result.conflicts.push({ path: edit.file, reason: 'unreadable or invalid registration' });
     }
@@ -726,13 +677,16 @@ export function status(o, { env = process.env, discovery = discover, records = {
       continue;
     }
     const skill = basename(dirname(shared.path));
-    const text = skillText(shared.path);
-    if (typeof text !== 'string' || hash(text) !== shared.hash) {
-      result.skillsVerified = false;
-      result.actions.push(
-        `The ${skill} skill at ${shared.path} is not managed by Hurry Up (it was already there, for example from \`pnpm dlx skills add\`) and is now ${typeof text === 'string' ? 'different from this Hurry Up version' : 'missing'}, so calling the skill may not work as described. Run \`pnpm dlx skills update ${skill}\`, or remove it and install Hurry Up again.`
-      );
+    let reason;
+    try {
+      const text = read(shared.path);
+      if (text !== null && hash(text) === shared.hash) continue;
+      reason = text === null ? 'missing' : 'changed';
+    } catch {
+      reason = 'unreadable';
     }
+    result.skillsVerified = false;
+    result.actions.push(`The shared ${skill} skill at ${shared.path} is ${reason}. Check the profile that installed it.`);
   }
   if (receipt.edits.some(e => e.skill && result.conflicts.some(c => c.path === e.file))) result.skillsVerified = false;
   if (result.mcp)
@@ -869,7 +823,7 @@ function applyPlan(text, plan) {
   return text;
 }
 function planRegistrations(previous, desired, state) {
-  const old = previous?.edits.filter(e => !skillTakenOver(previous, e)) ?? [];
+  const old = previous?.edits.filter(e => !replacedSkill(previous, e)) ?? [];
   const held = previous ? heirs(state, previous.id, previous) : [];
   const retained = [],
     additions = [],
@@ -1290,7 +1244,7 @@ export function uninstall(o, { env = process.env, checkpoint = () => {}, discove
         check(!current.conflicts.length, 'conflict', 'Owned settings or payload changed. Uninstall did not remove anything.');
         const handed = heirs(state, key.id, receipt);
         const kept = new Set([
-          ...receipt.edits.filter(edit => skillTakenOver(receipt, edit)).map(edit => edit.file),
+          ...receipt.edits.filter(edit => replacedSkill(receipt, edit)).map(edit => edit.file),
           ...handed.map(h => h.edit.file)
         ]);
         const removeFiles = receipt.createdFiles.filter(f => !kept.has(f.path) && hash(read(f.path)) === f.hash).map(f => f.path);
@@ -1524,7 +1478,7 @@ export function prune({ dryRun = false, yes = false } = {}, { env = process.env 
         }
         for (const edit of [...receipt.edits, ...(receipt.shared ?? [])]) {
           if (edit.skill || edit.launcher || (!edit.kind && edit.path)) {
-            const text = skillText(edit.file ?? edit.path);
+            const text = read(edit.file ?? edit.path);
             check(typeof text === 'string' && hash(text) === (edit.hash ?? hash(edit.content)), 'integrity', 'Changed shared file.');
             continue;
           }

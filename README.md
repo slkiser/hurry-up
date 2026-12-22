@@ -24,14 +24,6 @@ The installer detects your coding agents and T3 Code profiles (Claude Code, Code
 
 In Codex, run `/hooks` after installing to approve Hurry Up's hooks, then start a fresh session.
 
-**Install via `skills.sh`:**
-
-```sh
-pnpm dlx skills add slkiser/hurry-up
-```
-
-This installs both skills (`hurry-up` and `persist`). Skills alone cannot enforce limits, so on your first run the agent notices hooks are missing, offers the exact install command for your setup, and runs it after you say yes.
-
 <details>
 <summary>Non-interactive install, opt-in MCP tools, global CLI, and uninstall</summary>
 
