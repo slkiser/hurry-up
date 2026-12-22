@@ -15,7 +15,7 @@ import { dirname, relative, isAbsolute } from 'node:path';
 import { check, hash } from '../src/value.mjs';
 import { reserveText, revisionText } from '../src/semantic.mjs';
 import { limited } from '../src/runtime.mjs';
-import { timeLeft, setDeadline, DEADLINE_RESERVE_MS } from '../src/store.mjs';
+import { withinHook } from '../src/store.mjs';
 import { toolKey, syncTranscript, claudeProvider, transcriptVersion, namedModel, readCodexHelper } from './transcript.mjs';
 import {
   metadata,
@@ -43,7 +43,8 @@ import {
   clearCodexTerminals,
   TERMINAL_OPEN_ISSUE
 } from './codex-lifecycle.mjs';
-import { t3Turn, t3Work, t3Sending, t3Delegating, t3Joined, t3Reconcile, t3Housekeeping, T3_KEPT } from './t3.mjs';
+import { admitTurn } from './t3-admission.mjs';
+import { t3Turn, planTool, settleLaunch, t3Reconcile, t3Housekeeping } from './t3.mjs';
 import { delegationRefusal, clockSnapshot, PRICE_UNAVAILABLE } from '../src/core.mjs';
 
 function codexConfirmation(receipt) {
@@ -145,17 +146,8 @@ export function grokInstalled(install, cwd) {
 
 /** Native command-hook handler shared only where the two hosts publish matching fields. */
 export async function hook(c, input) {
-  if (c.install.host !== 'codex' || input.hook_event_name !== 'SessionEnd') return commandHook(c, input);
-  // Codex caps this one hook at three seconds, including Node startup. The
-  // standalone entry's deadline is relative to process start. Preserve tighter limits.
-  const now = performance.now(),
-    prior = now + timeLeft(Infinity) + DEADLINE_RESERVE_MS;
-  setDeadline(Math.min(prior, Number.isFinite(prior) ? 2700 : now + 2700));
-  try {
-    return await commandHook(c, input);
-  } finally {
-    setDeadline(prior);
-  }
+  const short = c.install.host === 'codex' && input.hook_event_name === 'SessionEnd';
+  return withinHook(() => commandHook(c, input), short ? 2700 : undefined);
 }
 async function commandHook(c, input) {
   const host = c.install.host,
@@ -173,6 +165,8 @@ async function commandHook(c, input) {
     if (input.agent_id) return {};
     const binding = c.lookup(host === 'codex' ? codexParticipant(input) : input.session_id);
     if (!binding || (binding.parent && !binding.t3)) return {};
+    const turn = host === 'codex' ? input.turn_id : input.prompt_id;
+    if (!c.ownsExit(binding, turn)) return {};
     // A native session T3 Code has since continued the request in another (t3.mjs) ends neither the request nor its helpers.
     if (c.replaced(binding)) {
       await syncTranscript(c, binding, input);
@@ -188,7 +182,7 @@ async function commandHook(c, input) {
     if (host === 'codex') c.finish(binding, identity);
     if (host === 'codex' && ends) await endCodexHelpers(c, binding, identity);
     if (ends) await c.endHelpers(binding, identity);
-    if (host === 'codex' && ends) clearCodexTerminals(c, input.session_id);
+    if (host === 'codex' && ends && c.ownsExit(binding)) clearCodexTerminals(c, input.session_id);
     await syncTranscript(c, binding, input);
     if (host !== 'codex') c.finish(binding, identity);
     return {};
@@ -234,28 +228,6 @@ async function commandHook(c, input) {
             [input.source, input.prompt_source, input.role, input.createdBy].some(origin => origin && origin !== 'user')))) &&
       !t3?.recorded &&
       !(t3?.kind && t3.kind !== 'continue');
-    // A turn Hurry Up cannot match to T3's records may continue the request: one already under a limit, or waiting for the
-    // user's answer, keeps it (never ended, and never answered, by text Hurry Up could not match).
-    const kept = Boolean(t3?.issue && !notified && c.limiting(participant));
-    // An agent's message never answers Hurry Up's question: while it waits, that run continues the request, still asking.
-    const asked =
-      t3?.kind === 'agent' &&
-      Boolean(t3.from || (c.lookup(participant) && !c.lookup(participant).parent && c.question(c.lookup(participant))));
-    // T3 may continue a request in a native session of its own, or in one that ran another request of the thread (t3.mjs): from
-    // names the request, and that other request is over.
-    const from = t3?.from,
-      before = from && c.lookup(participant);
-    if (before && hash(before.root) !== hash(from.root)) await c.supersede(participant, turn);
-    if (notified || kept) binding = c.continueRoot(participant, turn, from, t3?.t3 ?? null, { kept });
-    else if (t3?.kind === 'continue' || asked) binding = c.continueRoot(participant, turn, from, t3.t3);
-    else if (t3?.kind === 'helper') {
-      binding = c.attach(t3.parent, participant, turn, { t3: t3.t3 });
-      // A helper T3's records showed joined: the note its parent left for it is done with (t3.mjs).
-      if (t3.t3.thread) t3Joined(c, input, binding, t3.task);
-    }
-    // A new turn identity means the session's earlier turn is over, even without its Stop (the user interrupted it: neither
-    // CLI reports that). What the user types while a turn runs keeps that turn's identity (steer).
-    else if (!input.agent_id) await c.supersede(participant, turn, t3?.reply ? `t3:${t3.reply}` : undefined, t3 ? t3.text : input.prompt);
     // A new Codex request whose session still has a terminal-reading shell open cannot be enforced (codex-lifecycle.mjs): the
     // limit is refused, as T3's unsupported setups are, until the user exits the shell. A T3 issue, if any, comes first.
     const issue = host === 'codex' && !input.agent_id && codexTerminalOpen(c, session) ? TERMINAL_OPEN_ISSUE : null;
@@ -266,36 +238,15 @@ async function commandHook(c, input) {
     const onRevision = record => {
       revision = record;
     };
-    binding ??= t3
-      ? c.receive(participant, turn, t3.text ?? ((t3.issue ?? issue) ? input.prompt : ''), {
-          onRevision,
-          received,
-          cwd: input.cwd,
-          userInput: t3.kind === 'user' || Boolean(t3.issue && !notified),
-          relayOnly: t3.relayOnly,
-          steer: true,
-          ...((t3.issue ?? issue) ? { issue: t3.issue ?? issue } : {}),
-          ...(t3.t3 ? { t3: t3.t3 } : {}),
-          ...(t3.reply ? { reply: `t3:${t3.reply}` } : {}),
-          ...(t3.from !== undefined ? { from: t3.from } : {})
-        })
-      : c.receive(participant, turn, input.prompt, {
-          onRevision,
-          received,
-          cwd: input.cwd,
-          userInput: !notified && !input.agent_id,
-          steer: true,
-          ...(issue ? { issue } : {}),
-          ...(host === 'codex' && input.agent_id ? { revive: false } : {})
-        });
-    if (t3?.relay && !issue) await c.armRelay(binding, t3);
+    const admission = binding ? { binding } : await admitTurn(c, input, participant, turn, t3, { notified, received, issue, onRevision });
+    binding = admission.binding;
     await c.select(binding, () => hostModel(host, input, c.t3()?.args) ?? c.selectedModel(binding), namedModel(host, input));
     await syncTranscript(c, binding, input);
     // A helper may have booted through the reserve or the deadline. Give it the current
     // policy before its first model request, including a stop instruction when due.
     if (t3?.kind === 'helper' && binding.owner && limited(c.runtimeFor(binding).receipt(binding.root)))
       await c.boundary(binding, { id: 't3-start:' + hash([binding.agent, binding.turn]), work: 'tick' }, driver);
-    const guidance = [kept ? T3_KEPT : null, c.guidance(binding), ...texts].filter(Boolean).join('\n');
+    const guidance = [admission.notice, c.guidance(binding), ...texts].filter(Boolean).join('\n');
     let systemMessage;
     if (guidance && !binding.parent) {
       if (host === 'claude') systemMessage = guidance;
@@ -303,7 +254,7 @@ async function commandHook(c, input) {
         const receipt = c.runtimeFor(binding).receipt(binding.root);
         if (receipt.closed?.reason === 'clarification-cap') systemMessage = guidance;
         else if (revision && receipt.revisions?.at(-1)?.turn === revision.turn) systemMessage = revisionText(receipt);
-        else if (confirm) systemMessage = codexConfirmation(receipt);
+        else if (confirm && !admission.continued) systemMessage = codexConfirmation(receipt);
       }
     }
     return guidance
@@ -385,10 +336,8 @@ async function commandHook(c, input) {
   // but only a call that can actually run may claim a T3 request or leave a helper note.
   const preview = name === 'PreToolUse' && host === 'codex' && input.review_only === true;
   const executing = name === 'PreToolUse' && !preview;
-  const t3 = t3Work(c, binding, input.tool_name, input.tool_input, {
-    claim: executing && binding.keptTurn === binding.turn,
-    cwd: input.cwd
-  });
+  if (name !== 'PreToolUse') settleLaunch(c, binding, input);
+  const { work: t3, admit } = planTool(c, binding, input.tool_name, input.tool_input, input.cwd, input.tool_use_id, executing);
   // A question form the agent opens while Hurry Up waits for the user's answer asks the user, as the agent was told to (and
   // stays that once answered). The user's answer in it answers Hurry Up's question before this boundary, so what the agent is
   // told follows from the answer: the limit, a limit already reached, or another question.
@@ -504,14 +453,7 @@ async function commandHook(c, input) {
   // A terminal-reading shell Codex is allowed to open (no limit refused it) keeps running: record it so a limit set later in
   // this session, which cannot see what write_stdin types into it, is refused until it is closed (codex-lifecycle.mjs).
   if (host === 'codex' && executing && result.allow && typed) openCodexTerminal(c, input);
-  // A T3 helper started under a limit is noted, so that it joins the limit even if T3's records cannot be read then (t3.mjs);
-  // one that cannot be noted is refused.
-  const unnoted =
-    executing && result.allow && t3?.work === 'delegate' && !t3.unjoinable
-      ? t3Delegating(c, binding, input.tool_name, input.tool_input, input.cwd)
-      : executing && result.allow && t3?.unjoinable
-        ? t3Sending(c, binding, input.tool_name, input.tool_input, input.tool_use_id)
-        : null;
+  const unnoted = result.allow && admit();
   if (unnoted)
     return {
       hookSpecificOutput: {

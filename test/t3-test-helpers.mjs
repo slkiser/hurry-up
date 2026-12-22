@@ -11,6 +11,7 @@ import { isolateConfig } from './product-harness.mjs';
 
 // A T3 Code state folder built from the checked build's own table definitions and migration list (fixtures/t3code-schema.json).
 const SCHEMA = JSON.parse(readFileSync(new URL('./fixtures/t3code-schema.json', import.meta.url), 'utf8'));
+const CURRENT_SCHEMA = JSON.parse(readFileSync(new URL('./fixtures/t3code-schema-0.1.16.json', import.meta.url), 'utf8'));
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
 const databases = new Map();
 function temp(t) {
@@ -25,13 +26,13 @@ function temp(t) {
   });
   return dir;
 }
-function t3(dir, { migrations = SCHEMA.migrations, renamed = [] } = {}) {
+function t3(dir, { schema = SCHEMA, migrations = schema.migrations, renamed = [] } = {}) {
   const stateDir = join(dir, 't3', 'userdata');
   mkdirSync(stateDir, { recursive: true });
   const db = new DatabaseSync(join(stateDir, 'statev2.sqlite'));
   databases.set(dir, db);
   db.exec('BEGIN');
-  for (const sql of SCHEMA.ddl) db.exec(sql);
+  for (const sql of schema.ddl) db.exec(sql);
   for (const [id, name] of migrations) db.prepare('INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)').run(id, name);
   for (const [table, column, to] of renamed) db.exec(`ALTER TABLE ${table} RENAME COLUMN ${column} TO ${to}`);
   db.exec('COMMIT');
@@ -298,6 +299,7 @@ export {
   stop,
   limited,
   SCHEMA,
+  CURRENT_SCHEMA,
   BUILD,
   nextCall,
   hold,

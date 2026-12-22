@@ -1,3 +1,4 @@
+import { resolveRoute } from './routing.mjs';
 import { ownerTurns } from './ownership.mjs';
 import { randomBytes } from 'node:crypto';
 import { basename, join, dirname } from 'node:path';
@@ -15,15 +16,24 @@ const fresh = answer => answer && Date.now() >= answer.at && Date.now() - answer
 function current(answer) {
   if (!fresh(answer)) return false;
   const bindings = new Store(join(answer.directory, 'bindings'));
-  const binding = bindings.read({ session: answer.session });
-  if (!binding || hash(binding) !== answer.owner) return false;
+  const record = bindings.read({ session: answer.session });
+  if (record?.pending) return false;
+  const binding = record?.current ?? record;
+  if (!binding) return false;
   const { root, agent, t3 } = binding;
   if (!binding.parent && t3?.request) {
     const route = { t3: String(t3.thread), request: String(t3.request) };
-    const latest = (answer.routes && new Store(answer.routes).read(route)) ?? bindings.read(route);
+    const latest = (answer.routes && resolveRoute(new Store(answer.routes), route)) ?? resolveRoute(bindings, route);
     if (latest && (latest.session !== binding.session || latest.serving !== binding.serving)) return false;
   }
   const receipt = new Store(binding.owner ? ownerTurns(dirname(answer.directory), binding) : join(answer.directory, 'turns')).read(root);
+  const state = receipt?.state ?? receipt?.baseline;
+  if (
+    !state ||
+    (state.people[agent]?.epoch ?? 0) !== (binding.epoch ?? 0) ||
+    hash({ ...binding, controlGeneration: state.controlGeneration ?? 0 }) !== answer.owner
+  )
+    return false;
   return (
     receipt && hash(receipt.binding) === answer.receipt && !receipt.closed && (receipt.state ?? receipt.baseline)?.people[agent]?.active
   );
@@ -83,6 +93,9 @@ export function prepareCommand(pid, cwd, argv, directory, binding, receipt, { in
     });
   save(null);
   return text => {
+    // Arming can cross the limit while replaying the current transcript.
+    // Publish only the generation that produced this answer.
+    scope.owner = hash(binding);
     save(text);
     if (grant) authorize(input, grant);
   };

@@ -6,7 +6,7 @@ import { cpSync, linkSync, lstatSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { copyProduct } from './copy-product.mjs';
 import { locations, recipe, pluginEnabled } from '../installer/recipes.mjs';
-import { MAX_LINKS, safePath } from '../src/store.mjs';
+import { clock, MAX_LINKS, safePath } from '../src/store.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { install, status, uninstall, prune } from '../installer/lifecycle.mjs';
@@ -225,10 +225,16 @@ test('installer retains explicit pricing mappings and refuses removal with unset
   const configuration = JSON.parse(readFileSync(join(directory, 'installation.json'), 'utf8'));
   assert.deepEqual(configuration.pricingMap, options.pricingMap);
   const { Controller } = await import('../integrations/common.mjs');
-  const c = new Controller(configuration);
+  const time = clock();
+  const c = new Controller(configuration, { now: () => ({ ...time }) });
   const b = c.receive('session', 'turn', 'HURRYUP 1s');
-  c.event(b, { id: 'request', type: 'expect', activity: 'request', pending: true, price: null });
+  // macOS can report a whole second of uptime across a single millisecond of wall time.
+  time.wall += 1;
+  time.mono += 1000;
+  const expected = c.event(b, { id: 'request', type: 'expect', activity: 'request', pending: true, price: null });
+  assert.equal(expected.advancedControl, b.controlGeneration + 1);
   c.finish(b, 'done');
+  assert.equal(c.active(b), false);
   assert.equal(status(options, deps).active, true);
   assert.throws(() => uninstall(options, deps), /active|settled/i);
   c.event(b, { id: 'ended', type: 'attempt-end', activity: 'request' });

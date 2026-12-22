@@ -487,10 +487,13 @@ test('immediate mode requests only root and attached children and requires indiv
   let r = reduce(session('HURRYUP 1m kill'), event('attach', 1, { type: 'attach', child: 'child', parent: 'root' }));
   r = reduce(r.state, event('limit', 60000));
   assert.deepEqual(r.stops.sort(), ['child', 'root']);
-  r = reduce(r.state, event('confirm', 60001, { type: 'stop-result', confirmed: true }));
+  r = reduce(r.state, event('confirm', 60001, { type: 'stop-result', epoch: 0, controlGeneration: 1, confirmed: true }));
   assert.equal(r.state.people.root.active, false);
   assert.equal(r.state.people.child.active, true);
-  r = reduce(r.state, event('unconfirmed', 60002, { agent: 'child', type: 'stop-result', confirmed: false }));
+  r = reduce(
+    r.state,
+    event('unconfirmed', 60002, { agent: 'child', type: 'stop-result', epoch: 0, controlGeneration: 1, confirmed: false })
+  );
   assert.notEqual(r.state.people.child.stop, 'confirmed');
 });
 test('stop-now closes expansion but permits close/report; finish permits current useful work', () => {
@@ -577,7 +580,7 @@ test('unknown quota blocks early and unrequested dimensions do not appear in nor
 });
 test('late child usage survives root finishing and is provisional while a child remains active', () => {
   let r = reduce(session(), event('attach', 0, { type: 'attach', child: 'child', parent: 'root' }));
-  r = reduce(r.state, event('end', 1, { type: 'finish' }));
+  r = reduce(r.state, event('end', 1, { type: 'finish', epoch: 0, controlGeneration: 0 }));
   r = reduce(r.state, event('usage', 2, { agent: 'child', type: 'usage', observation: usage('a', { participant: 'child' }) }));
   assert.match(report(r.state), /\$2.00.*still settling/);
 });

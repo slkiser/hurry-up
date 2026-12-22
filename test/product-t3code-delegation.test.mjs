@@ -4,7 +4,7 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { install } from '../installer/lifecycle.mjs';
 import { isolateConfig, testClock } from './product-harness.mjs';
-import { t3Turn, t3Work, t3Delegating } from '../integrations/t3.mjs';
+import { T3Records, t3Turn, t3Work, t3Delegating } from '../integrations/t3.mjs';
 import { pendingKey, worktreeKey } from '../integrations/ownership.mjs';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
@@ -29,7 +29,22 @@ import {
   pollingClock
 } from './t3-test-helpers.mjs';
 
-test("T3 Code: a helper started under a limit joins it even when T3's records cannot be read as it starts", async t => {
+// A pre-upgrade installation could persist an unverified binding. Reconstruct
+// that state only after proving a fresh hook refuses the same input.
+function legacyAttachment(c, session, cwd, text = 'Write the tests.', turn = 'q1') {
+  assert.equal(c.lookup(session), null);
+  const parent = c.lookup('session-a');
+  c.attach(parent, session, turn, {
+    t3: { thread: null, instance: parent.t3.instance, helperOf: parent.t3.thread, task: hash(text), cwd }
+  });
+}
+function recordHelper(db, native, text, instance = 'claudeAgent') {
+  const thread = 'child-' + native;
+  db.subagent({ id: 'sub-' + native, parent: 'thread-a', run: 'run-1', child: thread, instance });
+  turn(db, { thread, native, run: 'run-' + native, text, instance, createdBy: 'agent', creationSource: 'mcp', senderThreadId: 'thread-a' });
+}
+
+test("T3 Code: matching words cannot join a limit until T3's records verify the helper", async t => {
   const dir = temp(t),
     store = t3(dir),
     c = controller(dir, store),
@@ -54,9 +69,9 @@ test("T3 Code: a helper started under a limit joins it even when T3's records ca
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   const start = (session, text, at = cwd) =>
     hook(c, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt_id: 'q1', cwd: at, prompt: text });
-  await start('session-b', 'Act as the tester sub-agent for this task.\n\nWrite the tests.');
-  assert.equal(c.lookup('session-b').parent, 'session-a');
-  assert.deepEqual(c.lookup('session-b').root, root);
+  const roleTask = 'Act as the tester sub-agent for this task.\n\nWrite the tests.';
+  assert.equal((await start('session-b', roleTask)).decision, 'block');
+  assert.equal(c.lookup('session-b'), null);
   // Another folder has no notes: a new session there is not a helper.
   await start('session-c', 'Review the change.', join(dir, 'elsewhere'));
   assert.equal(c.lookup('session-c').parent, null);
@@ -65,10 +80,19 @@ test("T3 Code: a helper started under a limit joins it even when T3's records ca
   assert.equal(unsure.decision, 'block');
   assert.match(unsure.reason, /cannot tell whether it is a helper that an agent under a limit in this folder started/);
   assert.equal(c.lookup('session-d'), null);
-  // A matched note stays until T3's records show its helper: another session with the same first prompt joins too.
-  for (const session of ['session-e', 'session-f'])
-    assert.equal((await start(session, 'Review the change.'), c.lookup(session).parent), 'session-a', session);
+  for (const session of ['session-e', 'session-f']) {
+    assert.equal((await start(session, 'Review the change.')).decision, 'block');
+    assert.equal(c.lookup(session), null);
+  }
   c.t3Found = { ...c.t3Found, stateDir };
+  recordHelper(store, 'session-b', roleTask);
+  await start('session-b', 'Act as the tester sub-agent for this task.\n\nWrite the tests.');
+  assert.equal(c.lookup('session-b').parent, 'session-a');
+  assert.deepEqual(c.lookup('session-b').root, root);
+  for (const session of ['session-e', 'session-f']) {
+    recordHelper(store, session, 'Review the change.');
+    assert.equal((await start(session, 'Review the change.'), c.lookup(session).parent), 'session-a', session);
+  }
 });
 
 test('T3 Code: a delegate_task argument given as null is left out, as T3 reads it: a null role adds no role line to the noted task', async t => {
@@ -89,6 +113,15 @@ test('T3 Code: a delegate_task argument given as null is left out, as T3 reads i
   });
   assert.equal(out.hookSpecificOutput?.permissionDecision, undefined);
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
+  assert.equal(c.t3Store.read(pendingKey(cwd))[0].text, 'Fix the docs.');
+  assert.equal(
+    (await hook(c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', prompt_id: 'q1', cwd, prompt: 'Fix the docs.' }))
+      .decision,
+    'block'
+  );
+  assert.equal(c.lookup('session-b'), null);
+  c.t3Found = { ...c.t3Found, stateDir: store.stateDir };
+  recordHelper(store, 'session-b', 'Fix the docs.');
   await hook(c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', prompt_id: 'q1', cwd, prompt: 'Fix the docs.' });
   assert.equal(c.lookup('session-b').parent, 'session-a');
 });
@@ -295,9 +328,10 @@ test("T3 Code: a helper that joined from a note is checked once T3's records can
   const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   await delegate('Write the tests.');
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
-  // Two sessions join from the note: the helper, and another session that happens to start with the same words.
+  // Two legacy bindings joined from the note: the helper, and another session that happens to start with the same words.
   for (const session of ['session-b', 'session-x']) {
-    await start(session, 'Write the tests.');
+    assert.equal((await start(session, 'Write the tests.')).decision, 'block');
+    legacyAttachment(c, session, cwd);
     assert.equal(c.lookup(session).parent, 'session-a', session);
   }
   c.t3Found = { ...c.t3Found, stateDir };
@@ -356,7 +390,8 @@ test("T3 Code: a helper that joined from a note ends one note of its own request
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   const helpers = Array.from({ length: 16 }, (_, i) => `session-h${i}`);
   for (const session of helpers) {
-    await start(session, 'Write the tests.');
+    assert.equal((await start(session, 'Write the tests.')).decision, 'block');
+    legacyAttachment(c, session, cwd);
     assert.equal(c.lookup(session).parent, 'session-a', session);
   }
   c.t3Found = { ...c.t3Found, stateDir };
@@ -437,6 +472,7 @@ test('T3 Code: checking a helper that joined from a note does not wait for a bus
   const notes = () => c.bindings.read(pendingKey(cwd)) ?? [];
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   await hook(c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', prompt_id: 'q1', cwd, prompt: 'Write the tests.' });
+  legacyAttachment(c, 'session-b', cwd);
   c.t3Found = { ...c.t3Found, stateDir };
   store.subagent({ id: 'sub-1', parent: 'thread-a', run: 'run-1', child: 'thread-b' });
   turn(store, {
@@ -499,10 +535,12 @@ test("T3 Code: an agent's first message to a new session, recorded before the de
   await start('session-b', 'Write the tests.');
   assert.equal(polling.elapsed(), 300);
   assert.deepEqual([c.lookup('session-b').parent, c.lookup('session-b').t3.thread, notes().length], ['session-a', 'thread-b', 1]);
-  // Not recorded in time: it joins from its note, which ends once T3's records show it.
+  // Publication timed out. Only a retry with authoritative lineage can join.
   child('c', 'Fix the docs.');
-  await start('session-c', 'Fix the docs.');
+  assert.equal((await start('session-c', 'Fix the docs.')).decision, 'block');
+  assert.equal(c.lookup('session-c'), null);
   assert.equal(polling.elapsed(), 4300);
+  legacyAttachment(c, 'session-c', cwd, 'Fix the docs.');
   assert.deepEqual([c.lookup('session-c').parent, c.lookup('session-c').t3.thread, notes().length], ['session-a', null, 1]);
   store.subagent({ id: 'sub-c', parent: 'thread-a', run: 'run-1', child: 'thread-c' });
   await tool(c, 'session-c', 'q1', 'Bash');
@@ -540,8 +578,10 @@ test('T3 Code: a helper ends at most one note, even when its earlier check is no
       tool_input: { task: 'Write the tests.' }
     });
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
-  for (const session of ['session-b', 'session-c'])
+  for (const session of ['session-b', 'session-c']) {
     await hook(c, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt_id: 'q1', cwd, prompt: 'Write the tests.' });
+    legacyAttachment(c, session, cwd);
+  }
   c.t3Found = { ...c.t3Found, stateDir };
   store.subagent({ id: 'sub-b', parent: 'thread-a', run: 'run-1', child: 'thread-b' });
   turn(store, {
@@ -609,6 +649,10 @@ test('T3 Code: a helper T3 runs again in a new native session ends no second not
       if (!readable) c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
       await event('UserPromptSubmit', 'session-b2', 'q2', { prompt: 'Write the tests.' });
       c.t3Found = { ...c.t3Found, stateDir };
+      if (!readable) {
+        assert.equal(c.lookup('session-b2'), null);
+        await event('UserPromptSubmit', 'session-b2', 'q2', { prompt: 'Write the tests.' });
+      }
       await event('PreToolUse', 'session-b2', 'q2', { tool_name: 'Bash', tool_use_id: `call-${nextCall()}`, tool_input: {} });
       assert.deepEqual([c.lookup('session-b2').parent, notes().length], ['session-a', 1], `${label}: the other helper's note stays`);
     }
@@ -816,7 +860,8 @@ test("T3 Code: a request T3 continues in a new native session is charged from th
       assert.equal(toCodexRoot('send_input', { target: 'session-new' }, kid), true);
     }
     // Even a new session whose first turn has the id of the request's own first turn is bound to it.
-    c.continueRoot('session-again', 'turn-1', root, run('run-3'));
+    assert.throws(() => c.continueRoot('session-again', 'turn-1', root, run('run-3')), { code: 'owner' });
+    c.continueRoot('session-again', 'turn-1', resumed, run('run-3'));
     assert.equal(c.lookup('session-again', 'turn-1')?.session, 'session-again', host);
   }
 });
@@ -1197,6 +1242,7 @@ test("T3 Code: a helper ends the note whose text is its thread's task, never ano
       helper('thread-c', 'session-c2', 'run-c2', 2, 'Check the parser.');
       unreadable();
       await event('UserPromptSubmit', 'session-c2', 'q2', { prompt: 'Check the parser.' });
+      legacyAttachment(c, 'session-c2', cwd, 'Check the parser.', 'q2');
       readable();
       // The helper that other task is for starts, before or after that check, and ends its note.
       const real = async () => {
@@ -1237,6 +1283,7 @@ test("T3 Code: a thread is the user's own by its first message: a helper the use
   });
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   await hook(c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', prompt_id: 'q1', cwd, prompt: 'Write the tests.' });
+  legacyAttachment(c, 'session-b', cwd);
   c.t3Found = { ...c.t3Found, stateDir };
   // Its first run (the agent's task) ended before T3 recorded its delegation; the user wrote to it after.
   turn(store, {
@@ -1312,6 +1359,7 @@ test("T3 Code: a thread whose first run T3 has not recorded yet is not taken for
   });
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   await hook(c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', prompt_id: 'q1', cwd, prompt: 'Write the tests.' });
+  legacyAttachment(c, 'session-b', cwd);
   c.t3Found = { ...c.t3Found, stateDir };
   // Only the user's later run is recorded so far: the thread's first run (the agent's task) is not.
   turn(store, { thread: 'thread-b', native: 'session-b', run: 'run-b2', ordinal: 2, text: 'Also add one for the parser.' });
@@ -1585,7 +1633,11 @@ test('T3 unknown server finds the same local start through short state and linke
   t.mock.method(realpathSync, 'native', path => native(path === short ? f.db.stateDir : path));
   f.c.t3Found.stateDir = short;
   assert.equal(f.note({}), null);
+  const server = f.c.t3Found;
   f.c.t3Found = { unknown: true };
+  for (const cwd of [f.cwd, alias]) assert.ok((await f.match(cwd)).block);
+  f.c.t3Found = { ...server, stateDir: f.db.stateDir };
+  recordHelper(f.db, 'child', f.task);
   for (const cwd of [f.cwd, alias]) {
     const found = await f.match(cwd);
     assert.equal(found.kind, 'helper', found.block);
@@ -1604,8 +1656,11 @@ test('T3 unknown server uses a local pointer and requires the full task and corr
   });
   assert.ok((await f.match(f.cwd, wrap('wrong'))).block);
   assert.ok((await f.match(f.cwd, wrap('thread-a', 'prefix\n\nUser message:\n' + f.task))).block);
-  assert.equal((await f.match(f.cwd, wrap('thread-a'))).kind, 'helper');
+  assert.ok((await f.match(f.cwd, wrap('thread-a'))).block);
   f.c.t3Found = server;
+  recordHelper(f.db, 'child', f.task);
+  assert.equal((await f.match(f.cwd, wrap('thread-a'))).kind, 'helper');
+  f.db.db.exec("DELETE FROM orchestration_v2_projection_provider_threads WHERE thread_id='child-child'");
   turn(f.db, {
     thread: 'child',
     native: 'child',
@@ -1635,6 +1690,9 @@ test('T3 unknown server re-verifies the target of a pending cross-profile start'
   writeFileSync(settings, JSON.stringify({ providerInstances: { claudeAgent: provider(f.home), other: provider(home) } }));
   assert.equal(f.note({ target: { providerInstanceId: 'other' } }), null);
   const match = (cwd = f.cwd) => t3Turn(target, { session_id: 'child', cwd, prompt: f.task }, 'child', { wake: true });
+  assert.ok((await match()).block);
+  target.t3Found = f.c.t3Found;
+  recordHelper(f.db, 'child', f.task, 'other');
   const found = await match();
   assert.equal(found.kind, 'helper', found.block);
   assert.deepEqual(found.parent.root, f.b.root);
@@ -1676,4 +1734,22 @@ test('T3 missing worktree path and competing sibling cannot claim one launch', a
   });
   const duplicate = await t3Turn(f.c, { session_id: 'sibling', cwd: f.worktree, prompt: f.task }, 'sibling', { wake: true });
   assert.ok(duplicate.block);
+});
+
+test('a worktree reservation does not block unrelated checkout prompts when the server is unavailable', async t => {
+  const f = installedParent(t);
+  f.git();
+  assert.equal(f.note({ isolation: 'worktree' }), null);
+  // Fail the database on the same server that owns the reservation.
+  t.mock.method(T3Records.prototype, 'read', () => {
+    throw new Error('unavailable');
+  });
+  for (const cwd of [f.cwd, f.worktree]) {
+    const turn = await f.match(cwd, { prompt: 'An unrelated independent request' });
+    assert.ok(turn.issue);
+    assert.equal(turn.block, undefined);
+  }
+  assert.ok((await f.match(f.worktree)).block);
+  f.c.t3Found = { unknown: true };
+  assert.ok((await f.match(f.worktree)).block);
 });

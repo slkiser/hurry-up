@@ -1,3 +1,4 @@
+import { admit, nativeBinding, publishRoute, resolveRoute } from './routing.mjs';
 import { importLegacyRoutes, ownerTurns, installationId } from './ownership.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionCommand, shellTool, toolCommand } from './shell.mjs';
@@ -35,7 +36,7 @@ import {
   INACTIVE_TOOL_TEXT,
   CONTROL_DEPRECATED
 } from '../src/semantic.mjs';
-import { hostAncestor } from './processes.mjs';
+import { hostAncestor, processRow } from './processes.mjs';
 import { t3Server, t3ShellWork, T3_DRIVERS, T3_ISSUES } from './t3.mjs';
 
 export {
@@ -347,6 +348,37 @@ function commandIssue(binding, receipt) {
     ? issue.message
     : null;
 }
+// The binding's public generation is its ingress snapshot. Keep a limit crossing
+// local to the binding that caused it. A later lookup or an independent copy
+// must not inherit permission to finish from another callback.
+const controls = new WeakMap();
+const generation = binding => controls.get(binding)?.generation ?? binding.controlGeneration;
+function control(binding) {
+  if (!controls.has(binding)) controls.set(binding, { generation: binding.controlGeneration });
+  return controls.get(binding);
+}
+function carryControl(binding, result) {
+  if (result.advancedControl !== undefined) control(binding).generation = result.advancedControl;
+}
+// Settlement and transcript replay take snapshots before awaiting. Only these
+// explicit copies share the caller's control, retaining their own agent and epoch.
+export function accountingCopy(owner, binding = owner) {
+  const copy = { ...binding };
+  controls.set(copy, control(owner));
+  return copy;
+}
+// One cleanup can cover several independent runs. Within a run, the first
+// participant to trigger a limit advances the remaining finishes in this pass.
+export function cleanupBindings(root) {
+  const runs = new Map();
+  return binding => {
+    if (root && root.runId === binding.runId) return accountingCopy(root, binding);
+    const key = hash([binding.root, binding.runId, generation(binding)]);
+    if (!runs.has(key)) runs.set(key, binding);
+    return accountingCopy(runs.get(key), binding);
+  };
+}
+
 export class Controller {
   constructor(configFile, { now, fetcher, observationLimit = OBSERVATION_LIMIT } = {}) {
     this.configFile = configFile;
@@ -493,7 +525,7 @@ export class Controller {
   }
   route(key) {
     const store = this.t3Store;
-    return store.read(key) ?? (store === this.bindings ? null : this.bindings.read(key));
+    return resolveRoute(store, key) ?? (store === this.bindings ? null : this.bindings.read(key));
   }
   // The root participant is continuous across provider changes. The serving installation
   // distinguishes otherwise identical native sessions, event ids and transcript activities.
@@ -526,16 +558,7 @@ export class Controller {
   // it with the user's steer) is that earlier request.
   t3Root(thread, request, binding) {
     const key = { t3: String(thread), request: String(request) };
-    if (binding) binding = this.serving(binding);
-    if (binding?.t3?.run && binding.t3.instance)
-      this.t3Store.transaction({ t3: String(thread), run: String(binding.t3.run), instance: binding.t3.instance }, () => ({
-        value: binding
-      }));
-    if (binding?.t3?.run)
-      this.t3Store.transaction({ t3: String(thread), run: String(binding.t3.run) }, () => ({ value: binding, result: binding }));
-    return binding
-      ? this.t3Store.transaction(key, () => ({ value: binding, result: binding }))
-      : (this.route(key) ?? this.t3Run(thread, request));
+    return binding ? publishRoute(this.t3Store, thread, request, this.serving(binding)) : (this.route(key) ?? this.t3Run(thread, request));
   }
   // The root binding of the request T3 thread `thread`'s run `run` was last run for: T3 restarts a running run in another
   // native session when the user's steer changes its provider, keeping the run (t3.mjs).
@@ -551,9 +574,7 @@ export class Controller {
   // Records `binding` for a T3 request no request holds yet, in one step; returns the binding that holds it.
   t3Claim(thread, request, binding) {
     binding = this.serving(binding);
-    return this.t3Store.transaction({ t3: String(thread), request: String(request) }, held =>
-      held ? { value: held, result: held } : { value: binding, result: binding }
-    );
+    return publishRoute(this.t3Store, thread, request, binding, true);
   }
   // Whether the session's latest root request is under a limit or waits for the user's answer to one.
   limiting(session) {
@@ -566,12 +587,7 @@ export class Controller {
     return { session: nativeId(session), ...(turn !== undefined ? { turn: nativeId(turn) } : {}) };
   }
   lookup(session, turn) {
-    const exact = turn !== undefined ? this.bindings.read(this.key(session, turn)) : null;
-    if (exact) return exact;
-    const current = this.bindings.read(this.key(session));
-    // Child continuations belong to their original root regardless of child turn ids.
-    if (current?.parent || turn === undefined || current?.turn === String(turn)) return current;
-    return null;
+    return nativeBinding(this, session, turn);
   }
   // Records the current host process for this participant (a resumed session may run in a new process).
   // The CLI process that runs this hook ({ pid, executable }), found once per hook process; null when not known.
@@ -580,9 +596,41 @@ export class Controller {
       const found = this.hostLookup();
       this.hostLookup = null;
       this.found = found;
-      if (found) this.hostProcess = (({ boot, mono }) => ({ pid: found.pid, boot, mono }))(clock());
+      if (found)
+        this.hostProcess = (({ boot, mono }) => ({ pid: found.pid, boot, mono, ...(found.started ? { started: found.started } : {}) }))(
+          clock()
+        );
     }
     return this.found ?? null;
+  }
+  // The native command parent is also known on hosts without CLI discovery.
+  // It can corroborate a session exit, but cannot prove host liveness for removal.
+  commandOrigin(pid = this.commandPid) {
+    if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+    const started = process.platform === 'linux' ? processRow(pid)?.started : null;
+    return hash([clock().boot, pid, started]);
+  }
+  ownsExit(binding, turn) {
+    if (turn != null && String(turn) !== binding.turn) return false;
+    const current = this.lookup(binding.session);
+    if (!current || current.runId !== binding.runId || current.epoch !== binding.epoch || current.turn !== binding.turn) return false;
+    if (this.local?.size) {
+      const local = this.local.get(hash([binding.root, binding.agent]));
+      if (!local || local.epoch !== binding.epoch || local.turn !== binding.turn) return false;
+    }
+    const recorded = this.runtimeFor(binding).hostOf(binding.root, binding.agent);
+    if (this.hostLookup) this.hostFound();
+    if (!recorded) {
+      if (turn != null || this.local?.size) return true;
+      const record = this.bindings.read(this.key(binding.session));
+      if (record?.origin) return record.origin === this.commandOrigin(this.commandPid ?? process.pid);
+      return !this.hostProcess && !record?.reused;
+    }
+    return (
+      this.hostProcess?.pid === recorded.pid &&
+      this.hostProcess.boot === recorded.boot &&
+      (!recorded.started || recorded.started === this.hostProcess.started)
+    );
   }
   seenHost(binding) {
     (this.local ??= new Map()).set(hash([binding.root, binding.agent]), binding);
@@ -591,7 +639,7 @@ export class Controller {
     if (this.hostLookup && (binding.t3 || !recorded || exited(recorded.pid))) this.hostFound();
     if (this.hostProcess)
       try {
-        this.runtimeFor(binding).recordHost(binding.root, binding.agent, this.hostProcess);
+        this.runtimeFor(binding).recordHost(binding.root, binding.agent, this.hostProcess, binding);
       } catch {
         /* No receipt: nothing to protect. */
       }
@@ -609,7 +657,10 @@ export class Controller {
           return 0; /* Unreadable root. */
         }
       };
-      const open = [...(this.local?.values() ?? [])].filter(b => this.active(b)).sort((a, b) => depth(b) - depth(a));
+      const open = [...(this.local?.values() ?? [])]
+        .filter(b => this.active(b))
+        .map(cleanupBindings())
+        .sort((a, b) => depth(b) - depth(a));
       for (const binding of open)
         try {
           const identity = hash([label, binding.agent, binding.turn]);
@@ -626,15 +677,23 @@ export class Controller {
   finishAtExit(label = 'process-exit') {
     return onProcessExit(this, label);
   }
-  setBinding(session, turn, value) {
-    if (value.t3 || value.owner) value = this.serving(value);
-    this.bindings.transaction(this.key(session, turn), old => {
-      if (old?.t3 && !old.owner) old = this.serving(old);
-      const expected = !old?.parent && sameT3Request(old?.t3, value.t3) ? { ...old, t3: value.t3 } : old;
-      check(!old || hash(expected) === hash(value), 'binding', 'A native session/turn was attached to a different root.');
-      return { value, result: value };
+  hasTurn(session, turn) {
+    return Boolean(this.bindings.read(this.key(session))?.turns?.[hash(String(turn))] ?? this.bindings.read(this.key(session, turn)));
+  }
+  aliasTurn(session, turn, binding) {
+    return this.bindings.transaction(this.key(session, turn), old => {
+      check(!old || hash(old.root) === hash(binding.root), 'binding', 'A native session/turn was attached to a different root.');
+      return { value: old ?? binding, result: old ?? binding };
     });
-    this.bindings.transaction(this.key(session), () => ({ value, result: value }));
+  }
+  setBinding(session, turn, value, commit) {
+    check(
+      value.session === String(session) && value.turn === String(turn),
+      'binding',
+      'A native session/turn was attached to a different root.'
+    );
+    if (value.t3 || value.owner) value = this.serving(value);
+    value = admit(this, value, commit);
     this.seenBindings.add(hash(value));
     if (!value.parent || value.t3 || this.policy.helpersShareProcess) this.seenHost(value);
     return value;
@@ -739,7 +798,7 @@ export class Controller {
     if (attached) checkContinuation(this.runtimeFor(attached).receipt(attached.root));
     if (attached?.parent) {
       this.continuation(attached, 'child-input', String(turn));
-      if (options.revive !== false) this.revive(attached, ['child-input', String(turn)]);
+      if (options.revive !== false) attached = this.revive(attached, ['child-input', String(turn)]) || attached;
       return attached;
     }
     const previous = options.from !== undefined ? options.from : this.lookup(session);
@@ -800,12 +859,12 @@ export class Controller {
         return this.continueRoot(session, turn, previous, options.t3 ?? null, { capture: hash(prompt) });
       const binding = this.setBinding(session, turn, {
         ...previous,
+        epoch: receipt.state?.people[previous.agent]?.epoch ?? previous.epoch,
         session: String(session),
         turn: String(turn),
         captureHash: hash(prompt),
         ...(options.t3 ? { t3: options.t3 } : {})
       });
-      if (options.t3?.request) this.t3Root(options.t3.thread, options.t3.request, binding);
       if (receipt.duplicate) return binding;
       // A withdrawal or the final unanswered clarification stays with the request it closed.
       if (receipt.closed) {
@@ -845,41 +904,47 @@ export class Controller {
     const armable = Boolean(armableInput && !disabled);
     const enabled =
       armable && !options.relayOnly && (this.install.activation !== 'explicit' || explicit || userConfig.defaultCap?.alwaysOn === true);
-    const receipt = this.runtime.prepare(root, prompt, {
-      explicit,
-      armable,
-      relayOnly: options.relayOnly,
-      enabled,
-      config: { ...this.install.config, ...toCoreOptions(userConfig) },
-      defaultCap: userConfig.defaultCap,
-      received: options.received,
-      capabilities: this.install.capabilities,
-      hostIssue: options.issue ?? this.t3Issue(),
-      configNote,
-      // Older status consumers also read a lone project warning through hostNote.
-      hostNote:
-        [this.hostNote, this.t3Note].filter(Boolean).join(' or ') ||
-        (configNote?.startsWith('ignored invalid project') ? configNote : null),
-      ...(disabled
-        ? {
-            disabledReason:
-              'Hurry Up is disabled here by disabledPaths in your personal settings. Use a verified session outside the excluded paths.',
-            activationRequested: explicit || invocation(prompt)
-          }
-        : {})
-    });
-    // A refusal never claims a T3 run. Its verified delivery can still start the real request, even in another session.
-    const t3 = options.issue || receipt.hostIssue || receipt.commandIssue ? null : options.t3;
-    const binding = this.setBinding(session, turn, {
-      root,
-      agent: root.agent,
-      session: String(session),
-      turn: String(turn),
-      parent: null,
-      captureHash: hash(prompt),
-      ...(t3 ? { t3 } : {})
-    });
-    if (t3?.request) this.t3Root(t3.thread, t3.request, binding);
+    const issue = options.issue ?? this.t3Issue();
+    const t3 = issue ? null : options.t3;
+    let receipt;
+    const binding = this.setBinding(
+      session,
+      turn,
+      {
+        root,
+        agent: root.agent,
+        session: String(session),
+        turn: String(turn),
+        parent: null,
+        captureHash: hash(prompt),
+        ...(t3 ? { t3 } : {})
+      },
+      () => {
+        receipt = this.runtime.prepare(root, prompt, {
+          explicit,
+          armable,
+          relayOnly: options.relayOnly,
+          enabled,
+          config: { ...this.install.config, ...toCoreOptions(userConfig) },
+          defaultCap: userConfig.defaultCap,
+          received: options.received,
+          capabilities: this.install.capabilities,
+          hostIssue: issue,
+          configNote,
+          // Older status consumers also read a lone project warning through hostNote.
+          hostNote:
+            [this.hostNote, this.t3Note].filter(Boolean).join(' or ') ||
+            (configNote?.startsWith('ignored invalid project') ? configNote : null),
+          ...(disabled
+            ? {
+                disabledReason:
+                  'Hurry Up is disabled here by disabledPaths in your personal settings. Use a verified session outside the excluded paths.',
+                activationRequested: explicit || invocation(prompt)
+              }
+            : {})
+        });
+      }
+    );
     this.observe('capture', binding, {
       requestHash: receipt.promptHash,
       receivedAt: receipt.received.wall,
@@ -917,17 +982,20 @@ export class Controller {
         ...(options.t3 ? { t3: options.t3 } : {}),
         ...(moved ? { parentSession: owner } : {})
       };
-    const result = this.runtimeFor(parent).event(parent.root, {
-      id: `attach:${hash([parent.agent, agent])}`,
-      type: 'attach',
-      agent: parent.agent,
-      parent: parent.agent,
-      child: agent,
-      observed: true
+    let result;
+    let attached = this.setBinding(childSession, childTurn, binding, () => {
+      result = this.runtimeFor(parent).event(parent.root, {
+        id: `attach:${hash([parent.agent, agent])}`,
+        type: 'attach',
+        agent: parent.agent,
+        parent: parent.agent,
+        child: agent,
+        observed: true
+      });
+      check(!result.error && !result.stale, 'parentage', 'This child cannot share the root limits. Stop additional work.');
     });
-    check(!result.error, 'parentage', 'This child cannot share the root limits. Stop additional work.');
-    const attached = this.setBinding(childSession, childTurn, binding);
-    if (result.duplicate === true) this.revive(attached, ['attach', String(childTurn)], { verified: Boolean(options.t3?.thread) });
+    if (result.duplicate === true)
+      attached = this.revive(attached, ['attach', String(childTurn)], { verified: Boolean(options.t3?.thread) }) || attached;
     this.observe('attach', binding, {
       eventId: `attach:${hash([parent.agent, agent])}`,
       parent: hash(parent.agent),
@@ -1244,16 +1312,24 @@ export class Controller {
   }
   event(binding, event) {
     event = this.scopedEvent(binding, event);
-    const result = this.runtimeFor(binding).event(binding.root, { ...event, agent: binding.agent });
+    const result = this.runtimeFor(binding).event(binding.root, {
+      runId: binding.runId,
+      epoch: binding.epoch,
+      controlGeneration: generation(binding),
+      ...event,
+      agent: binding.agent
+    });
+    carryControl(binding, result);
     if (['expect', 'usage', 'attempt-end'].includes(event.type))
       this.observe('accounting', binding, activityFacts(this.runtimeFor(binding).receipt(binding.root), binding, event, result));
     return result;
   }
   async dispatchEvent(binding, event, driver) {
+    binding = { ...binding, controlGeneration: generation(binding) };
     return dispatch(
       this.runtimeFor(binding),
       binding.root,
-      { ...event, agent: binding.agent },
+      { runId: binding.runId, epoch: binding.epoch, controlGeneration: binding.controlGeneration, ...event, agent: binding.agent },
       {
         idempotent: driver.idempotent === true,
         canSteer: driver.canSteer,
@@ -1285,10 +1361,10 @@ export class Controller {
               ? { accepted: true }
               : { accepted: false, retryable: answer?.retryable === true };
         },
-        stop: async (agent, root, effectId, eventId) => {
+        stop: async (agent, root, effectId, eventId, effect) => {
           let answer;
           try {
-            answer = await driver.stop(agent, root, effectId, eventId);
+            answer = await driver.stop(agent, root, effectId, eventId, effect);
           } finally {
             this.observe(
               'stop',
@@ -1310,6 +1386,10 @@ export class Controller {
     if (!this.replaced(binding)) this.seenHost(binding);
     event = this.scopedEvent(binding, event);
     const result = await this.dispatchEvent(binding, { ...event, type: 'boundary' }, driver);
+    if (result.state && !result.stale && result.state.people[binding.agent]?.epoch === binding.epoch) {
+      binding.controlGeneration = result.state.controlGeneration ?? 0;
+      controls.delete(binding);
+    }
     this.observe('boundary', binding, {
       eventId: event.id,
       allow: result.allow,
@@ -1329,7 +1409,7 @@ export class Controller {
       return { allowStop: true };
     const event = {
       type: 'stop-attempt',
-      epoch: who.epoch ?? 0,
+      epoch: binding.epoch,
       id: `stop-attempt:${hash([binding.agent, binding.serving, binding.turn, who.epoch, id ?? this.sequence(['stop', binding.root])])}`
     };
     const texts = [];
@@ -1343,6 +1423,7 @@ export class Controller {
         return { accepted: true };
       };
     const result = await this.dispatchEvent(binding, event, driver);
+    carryControl(binding, result);
     // A rejected follow-up cannot keep an idle participant alive.
     if (result.allowStop !== false || (resume && !resumed && !result.duplicate)) {
       this.withdraw(event.id);
@@ -1362,7 +1443,7 @@ export class Controller {
     return this.event(binding, {
       type: 'tool-outcome',
       id: `outcome:${hash([binding.agent, binding.turn, id])}`,
-      epoch: who.epoch ?? 0,
+      epoch: binding.epoch,
       tool,
       errorSignature,
       progressed
@@ -1625,45 +1706,47 @@ export class Controller {
     const s = this.runtimeFor(binding).accounting(binding.root),
       who = s?.people?.[binding.agent];
     if (!who || who.active || s.triggered || (!verified && !s.people[binding.parent]?.active)) return false;
-    const epoch = (who.epoch ?? 0) + 1,
-      result = this.runtimeFor(binding).event(binding.root, {
-        id: `resume:${hash([binding.agent, epoch])}`,
-        type: 'resume',
-        agent: binding.agent,
-        trusted: true,
-        epoch
-      });
-    if (result.error) return false;
-    this.continuation(binding, 'helper-resumed', identity);
-    return true;
+    const next = this.resumeExecution(binding, who, s);
+    if (next) this.continuation(next, 'helper-resumed', identity);
+    return next;
   }
   // A root whose host continued its finished request on its own, with no new user input (a helper's result arriving after the
   // turn ended, a follow-up the host queued), works under the same limit again with a new participant epoch. Unlike a
   // helper's revival this is allowed after the limit: the host runs the continuation either way, and an active root gets the
   // limit's refusals and reminders.
-  resumeRoot(binding, identity) {
+  resumeRoot(binding, identity, transfer = false) {
     if (!binding || binding.parent) return false;
     checkContinuation(this.runtimeFor(binding).receipt(binding.root));
     const s = this.runtimeFor(binding).accounting(binding.root),
       who = s?.people?.[binding.agent];
-    if (!who || who.active) return who?.active === true;
-    const epoch = (who.epoch ?? 0) + 1,
-      result = this.runtimeFor(binding).event(binding.root, {
-        id: `resume:${hash([binding.agent, epoch])}`,
+    if (!who || (who.active && !transfer)) return who?.active ? binding : false;
+    const next = this.resumeExecution(binding, who, s);
+    if (next) this.continuation(next, 'native-step-without-user', identity);
+    return next;
+  }
+  resumeExecution(binding, who, state) {
+    const expectedEpoch = who.epoch ?? 0,
+      epoch = expectedEpoch + 1;
+    if ((binding.epoch ?? 0) !== expectedEpoch) return false;
+    const next = this.setBinding(binding.session, binding.turn, { ...binding, epoch }, () => {
+      const result = this.runtimeFor(binding).event(binding.root, {
+        id: 'resume:' + hash([binding.agent, epoch]),
         type: 'resume',
         agent: binding.agent,
         trusted: true,
-        epoch
+        epoch,
+        expectedEpoch,
+        controlGeneration: state.controlGeneration ?? 0
       });
-    if (result.error) return false;
-    this.continuation(binding, 'native-step-without-user', identity);
-    return true;
+      check(!result.error && !result.stale && !result.duplicate, 'owner', 'The participant has already resumed.');
+    });
+    return next;
   }
   refreshT3(current, t3) {
     if (!sameT3Request(current.t3, t3) || (hash(current.t3) === hash(t3) && !this.replaced(current))) return current;
-    const binding = this.setBinding(current.session, current.turn, { ...current, t3 });
-    if (t3.request) this.t3Root(t3.thread, t3.request, binding);
-    return binding;
+    const next = { ...current, t3 };
+    if (current.t3.instance !== t3.instance && this.tracking(current)) return this.resumeRoot(next, ['provider', t3.run], true) || current;
+    return this.setBinding(current.session, current.turn, next);
   }
   // A turn the host started on its own, with no new user input (a background task's result arriving after the turn ended, a
   // goal it keeps working on): it continues the session's latest root request under the same limit, never a new request read
@@ -1683,21 +1766,48 @@ export class Controller {
       (current.serving ?? current.root.installation) === this.install.installationId
     ) {
       current = this.refreshT3(current, t3);
-      if ((limited(receipt) || receipt.baseline) && !this.tracking(current)) this.resumeRoot(current, ['follow-up', String(turn)]);
+      if ((limited(receipt) || receipt.baseline) && !this.tracking(current))
+        return this.resumeRoot(current, ['follow-up', String(turn)]) || current;
       return current;
     }
     this.keepTurn(this.serving(current), turn);
-    const binding = this.setBinding(session, turn, {
-      ...current,
-      session: String(session),
-      turn: String(turn),
-      continued: true,
-      ...(capture ? { captureHash: capture } : {}),
-      ...(t3 ? { t3 } : {}),
-      ...(kept ? { keptTurn: String(turn) } : {})
-    });
-    if (t3?.request) this.t3Root(t3.thread, t3.request, binding);
-    this.resumeRoot(binding, ['follow-up', String(turn)]);
+    const next = this.serving({ ...current, session: String(session) });
+    const owner = this.runtimeFor(current);
+    const state = receipt.state ?? receipt.baseline,
+      who = state?.people[current.agent];
+    const transfer = current.session !== next.session || current.serving !== next.serving || (t3 && t3.instance !== current.t3?.instance);
+    const resume = !receipt.closed && who && (!who.active || transfer);
+    const epoch = (who?.epoch ?? 0) + Number(Boolean(resume));
+    if (resume) check((current.epoch ?? 0) === (who.epoch ?? 0), 'owner', 'The request has already moved to a newer execution.');
+    const binding = this.setBinding(
+      session,
+      turn,
+      {
+        ...next,
+        epoch,
+        session: String(session),
+        turn: String(turn),
+        continued: true,
+        ...(capture ? { captureHash: capture } : {}),
+        ...(t3 ? { t3 } : {}),
+        ...(kept ? { keptTurn: String(turn) } : {})
+      },
+      resume
+        ? () => {
+            const result = owner.event(current.root, {
+              id: 'resume:' + hash([current.agent, epoch]),
+              type: 'resume',
+              agent: current.agent,
+              trusted: true,
+              epoch,
+              expectedEpoch: epoch - 1,
+              controlGeneration: state.controlGeneration ?? 0
+            });
+            check(!result.error && !result.stale && !result.duplicate, 'owner', 'The request has already moved to a newer execution.');
+          }
+        : undefined
+    );
+    if (resume) this.continuation(binding, 'native-step-without-user', ['follow-up', String(turn)]);
     return binding;
   }
   // Where usage is read from the transcript by turn, a turn of the request that neither started it nor is named by a reply it
@@ -1733,14 +1843,11 @@ export class Controller {
     await this.settleInflight(previous, identity);
     this.finish(previous, identity, { superseded: true });
   }
-  // options.epoch: the participant epoch the caller checked; the runtime then finishes it only while it is still that epoch
-  // (under the receipt's lock), so a revival meanwhile is not undone.
-  finish(binding, identity, { epoch: checked, superseded = false } = {}) {
-    // After a revival (or a root's resumption) the participant finishes again under its new epoch, even when the host repeats
-    // the identity it used.
-    const epoch = checked ?? this.runtimeFor(binding).accounting(binding.root)?.people?.[binding.agent]?.epoch ?? 0;
+  // Destructive callbacks always use the execution captured before any await.
+  finish(binding, identity, { epoch = binding.epoch, controlGeneration = generation(binding), superseded = false } = {}) {
     const eventId = epoch ? `finish:${identity}:${epoch}` : `finish:${identity}`,
-      result = this.event(binding, { id: eventId, type: 'finish', ...(checked !== undefined ? { epoch: checked } : {}) });
+      result = this.event(binding, { id: eventId, type: 'finish', epoch, controlGeneration });
+    if (result.stale) return result;
     if (!result.inactive || (!superseded && this.policy.transcriptTurns) || !this.runtimeFor(binding).receipt(binding.root).baseline)
       this.observe('finish', binding, { eventId, ...this.observationSnapshot(binding, result) });
     return result;
@@ -1749,8 +1856,11 @@ export class Controller {
   // as in flight and stays unknown. Either way it no longer holds the participant open. options.only: settle only these
   // requests (those in flight when the caller found the participant's work over).
   async settleInflight(binding, identity, { only } = {}) {
+    binding = accountingCopy(binding);
     for (const [activity, agent] of Object.entries(this.runtimeFor(binding).read(binding.root)?.inflight ?? {})) {
       if (agent !== binding.agent || (only && !only.includes(activity))) continue;
+      const registered = this.runtimeFor(binding).read(binding.root).activities?.[activity];
+      if ((registered?.epoch ?? 0) > binding.epoch) continue;
       // Its size is unknown: use this participant's largest host-counted context, else its parent's (a helper's first request
       // carries at least its delegation; charging the parent's context over- rather than under-estimates).
       const parent = binding.parent ? { ...binding, agent: binding.parent } : null;
@@ -1770,6 +1880,7 @@ export class Controller {
       const state = this.runtimeFor(binding).read(binding.root),
         registered = state.activities?.[activity],
         price = registered?.price ?? null;
+      if ((registered?.epoch ?? 0) > binding.epoch) continue;
       const input = this.contextTokens(binding, { hostCounts: true }) || (parent ? this.contextTokens(parent, { hostCounts: true }) : 0);
       if (price && input > 0 && !Object.values(state.ledger).some(e => e.covers.includes(activity))) {
         const observation = {
@@ -1798,7 +1909,8 @@ export class Controller {
   // Finishes every still-active helper under this root participant, deepest first, after settling its in-flight requests.
   async endHelpers(root, identity) {
     const state = this.runtimeFor(root).read(root.root);
-    if (!state) return;
+    const sameExecution = s => (s?.people[root.agent]?.epoch ?? 0) === root.epoch && (s?.controlGeneration ?? 0) === generation(root);
+    if (!state || !sameExecution(state)) return;
     const under = agent => {
       let cur = agent,
         p = state.people[agent],
@@ -1815,23 +1927,30 @@ export class Controller {
     const helpers = Object.entries(state.people)
       .filter(([agent, person]) => agent !== root.agent && person.active && under(agent))
       .sort((a, b) => under(b[0]) - under(a[0]));
-    for (const [agent] of helpers) {
-      const child = this.lookup(this.localAgent(agent));
+    for (const [agent, person] of helpers) {
+      const binding = this.lookup(this.localAgent(agent));
       // A T3 Code delegated task runs in its own CLI process and keeps running.
-      if (!child || hash(child.root) !== hash(root.root) || child.t3) continue;
+      if (
+        !binding ||
+        binding.runId !== root.runId ||
+        hash(binding.root) !== hash(root.root) ||
+        binding.t3 ||
+        person.epoch !== binding.epoch
+      )
+        continue;
+      const child = accountingCopy(root, binding);
       await this.settleInflight(child, identity);
+      if (!sameExecution(this.runtimeFor(root).read(root.root))) return;
       this.finish(child, hash([identity, agent]));
     }
   }
   confirmStop(binding, identity) {
     const state = this.runtimeFor(binding).read(binding.root);
     if (state?.intent.mode !== 'immediate' || !['requested', 'unconfirmed'].includes(state.people[binding.agent]?.stop)) return;
-    this.event(binding, { id: identity, type: 'stop-result', confirmed: true });
-    for (const effect of this.runtimeFor(binding).effects(binding.root))
-      if (effect.kind === 'stop' && effect.agent === binding.agent && effect.status === 'unconfirmed' && effect.claim) {
-        this.runtimeFor(binding).acknowledge(binding.root, effect, 'confirmed');
-        this.observe('stop', binding, { effectId: effect.id, eventId: effect.eventId, deliveryEventId: identity, status: 'confirmed' });
-      }
+    const result = this.event(binding, { id: identity, type: 'stop-result', confirmed: true });
+    if (result.stale || result.error) return;
+    for (const effect of result.confirmedStops ?? [])
+      this.observe('stop', binding, { effectId: effect.id, eventId: effect.eventId, deliveryEventId: identity, status: 'confirmed' });
   }
   // The root's outstanding question to the user, if any: task work waits for the next user turn.
   question(binding) {
@@ -1856,6 +1975,10 @@ export class Controller {
     const before = this.observationSnapshot(binding),
       receipt = this.runtimeFor(binding).clarify(binding.root, nativeId(identity), reply);
     if (receipt.duplicate) return receipt;
+    Object.assign(
+      binding,
+      this.setBinding(binding.session, binding.turn, { ...binding, epoch: receipt.state.people[binding.agent].epoch })
+    );
     if (receipt.closed) {
       this.observe('finish', binding, {
         eventId: `finish:${receipt.closed.reason}:${hash(identity)}`,

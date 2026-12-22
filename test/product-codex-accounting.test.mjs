@@ -142,6 +142,27 @@ for (const records of ['paginated', 'none'])
     });
   }
 
+for (const end of ['SessionEnd', 'Stop'])
+  test(`Codex ${end} finishes the helper and root when final helper usage first exceeds the cost limit`, async t => {
+    const { f, x, request, write, counted } = await priced(t);
+    const a = await request('cost-turn');
+    await x.spawn(a.parent, 'spawn');
+    const child = x.create(a.parent, 'spawn', 'child');
+    await x.result(a.parent, 'spawn');
+    await x.start(child);
+    write(child, 'last', 'response', 6000000);
+    x.interrupt(child);
+    assert.equal(f.c.runtime.read(a.root).triggered, false);
+    if (end === 'Stop') await x.end(a.parent);
+    else await f.send({ session_id: 'family', hook_event_name: end, reason: 'other' });
+    assert.deepEqual(counted(a.root), [6000000]);
+    const state = f.c.runtime.read(a.root);
+    assert.equal(state.triggered, true);
+    assert.deepEqual(state.inflight, {});
+    assert.equal(state.people.child.active, false);
+    assert.equal(state.people[a.root.agent].active, false);
+  });
+
 test('Codex: when the session ends, a helper of an earlier request still working ends too, its usage counted for its own request', async t => {
   const { f, x, request, write, respond, counted } = await priced(t, 'paginated', true);
   const a = await request('cost-turn');

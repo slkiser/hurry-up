@@ -16,6 +16,7 @@ import {
   constants
 } from 'node:fs';
 import { dirname, join, resolve, parse, sep, isAbsolute } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { homedir, uptime } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -29,12 +30,20 @@ import { check, hash, canonical, restarted } from './value.mjs';
 export const HOOK_BUDGET_MS = 7000,
   DEADLINE_RESERVE_MS = 500;
 export const OUT_OF_TIME = "Hurry Up could not finish its checks within the CLI's hook time limit. Stop additional work and check status.";
+// The entry process supplies an absolute watchdog deadline. In-process hooks
+// have independent scopes, and nested operations can only shorten a budget.
 let deadline = Infinity;
+const hookDeadline = new AsyncLocalStorage();
+const endTime = () => Math.min(deadline, hookDeadline.getStore() ?? Infinity);
+export function withinHook(fn, ms = HOOK_BUDGET_MS) {
+  const start = Number.isFinite(deadline) ? 0 : performance.now();
+  return hookDeadline.run(Math.min(endTime(), start + ms), fn);
+}
 export function setDeadline(at = Infinity) {
   deadline = at;
 }
 export function timeLeft(ms) {
-  return Math.min(ms, Math.floor(deadline - DEADLINE_RESERVE_MS - performance.now()));
+  return Math.min(ms, Math.floor(endTime() - DEADLINE_RESERVE_MS - performance.now()));
 }
 // Links: a directory link on the way to a path is followed when it belongs to the current user (or the system) and leads to a
 // directory of theirs: dotfile managers (GNU stow, chezmoi, home-manager) link ~/.config, ~/.claude or ~/.codex this way. The
@@ -400,9 +409,16 @@ export function write(path, content, before = read(path)) {
     }
   }
 }
-export function locked(directory, action, timeoutMs = 2000) {
+// A named writer lives alongside the admission lock. Keep the directory's private ACL
+// and owner/boot checks without creating a permanent directory per receipt.
+function writerPath(directory, digest) {
+  if (!digest) return join(directory, '.lock');
+  check(/^[a-f0-9]{64}$/.test(digest), 'identity', 'Invalid Hurry Up writer identity.');
+  return join(directory, '.lock-' + digest);
+}
+export function locked(directory, action, timeoutMs = 2000, digest) {
   privateDirectory(directory);
-  const lock = join(directory, '.lock'),
+  const lock = writerPath(directory, digest),
     wait = timeLeft(timeoutMs),
     end = performance.now() + wait;
   // The owner record is ready before the lock exists: a clock that throws (no time left, sysctl failing) must not leave a lock
@@ -440,8 +456,8 @@ export function locked(directory, action, timeoutMs = 2000) {
 // A writer lock's owner: 'free' (no lock), 'busy' (its owner may be running), 'stale' (its owner provably exited: no process
 // has its pid, or the machine provably restarted since it was taken, see restarted()) or 'unverifiable' (no readable owner
 // record). A changed macOS or Windows boot identity alone is a clock correction as likely as a restart: the pid decides.
-export function lockState(directory, current = null) {
-  const lock = join(directory, '.lock'),
+export function lockState(directory, current = null, digest) {
+  const lock = writerPath(directory, digest),
     path = join(lock, 'owner.json');
   if (!existsSync(lock)) return { state: 'free' };
   let raw, owner;
@@ -468,10 +484,10 @@ export function lockState(directory, current = null) {
   }
   return { state: dead ? 'stale' : 'busy', pid: owner.pid, createdAt: owner.createdAt ?? null, raw };
 }
-export function recoverLock(directory, current = null) {
-  const lock = join(directory, '.lock'),
+export function recoverLock(directory, current = null, digest) {
+  const lock = writerPath(directory, digest),
     path = join(lock, 'owner.json'),
-    found = lockState(directory, current);
+    found = lockState(directory, current, digest);
   if (found.state === 'free') return false;
   check(found.state !== 'unverifiable', 'lock-owner', 'The interrupted lock has no verifiable owner. It has not been removed.');
   check(found.state === 'stale', 'locked', 'The lock owner is alive or cannot be verified. Recovery will not affect that process.');
@@ -495,14 +511,28 @@ export class Store {
     return e.value;
   }
   transaction(key, change) {
-    return locked(this.directory, () => {
+    const run = key?.host && key.turn && key.agent;
+    const commit = () => {
       const path = this.path(key),
         before = read(path),
         previous = before === null ? null : this.read(key),
         { value, result } = change(previous);
       write(path, canonical({ checksum: hash(value), value }), before);
       return result;
-    });
+    };
+    if (!run) return locked(this.directory, commit);
+    // The named lock announces this writer to uninstall and replacement.
+    // If the installer already has its barrier, wait for its marker before
+    // reading the receipt. Otherwise its check will see our named lock.
+    return locked(
+      this.directory,
+      () => {
+        if (existsSync(writerPath(this.directory))) locked(this.directory, () => {});
+        return commit();
+      },
+      2000,
+      hash(key)
+    );
   }
 }
 // Windows: the boot instant as .NET UTC ticks, the form LastBootUpTime gave (now minus the tick count since boot; Windows

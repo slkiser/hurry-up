@@ -43,16 +43,16 @@ test('ACC-core: unknown cost blocks billable work but not trusted local status o
 test('ACC-core: ordinary callback cannot resurrect a confirmed-stopped participant', () => {
   const s = state('HURRYUP 1m kill');
   let r = reduce(s, boundary('expire', 60_000));
-  r = reduce(r.state, boundary('stopped', 60_001, { type: 'stop-result', confirmed: true }));
+  r = reduce(r.state, boundary('stopped', 60_001, { type: 'stop-result', epoch: 0, controlGeneration: 1, confirmed: true }));
   r = reduce(r.state, boundary('stale-active', 60_002, { active: true }));
   assert.equal(r.state.people.root.active, false);
   assert.equal(r.state.people.root.stop, 'confirmed');
   assert.equal(r.allow, false);
 });
 test('ACC-core: stale lifecycle callback cannot close a trusted resumed epoch', () => {
-  let r = reduce(state('HURRYUP 1m'), boundary('finish', 1, { type: 'finish' }));
+  let r = reduce(state('HURRYUP 1m'), boundary('finish', 1, { type: 'finish', epoch: 0, controlGeneration: 0 }));
   r = reduce(r.state, boundary('resume', 2, { type: 'resume', trusted: true, epoch: 1 }));
-  r = reduce(r.state, boundary('old-finish', 3, { type: 'finish', epoch: 0 }));
+  r = reduce(r.state, boundary('old-finish', 3, { type: 'finish', epoch: 0, controlGeneration: 0 }));
   assert.equal(r.state.people.root.active, true);
   assert.equal(r.state.start.wall, clock(0).wall);
 });

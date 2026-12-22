@@ -6,7 +6,7 @@ import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { pendingKey } from '../integrations/ownership.mjs';
 import { contract } from '../integrations/registry.mjs';
-import { t3Work, t3ShellWork } from '../integrations/t3.mjs';
+import { T3_ISSUES, t3Work, t3ShellWork } from '../integrations/t3.mjs';
 import { syncTranscript } from '../integrations/transcript.mjs';
 import { ROOT_WAITING } from '../integrations/codex-lifecycle.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
@@ -21,6 +21,7 @@ test('T3 Code: cancelling work through T3 is allowed even when the cost so far i
   await prompt(c, 'session-a', 'p1', 'HURRY UP $5\nShip it.');
   assert.equal(limited(c, 'session-a').intent.limits.cost !== undefined, true);
   assert.equal((await tool(c, 'session-a', 'p1', 'Bash')).hookSpecificOutput.permissionDecision, 'deny', 'no price: task work is refused');
+  store.subagent({ id: 't', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
   for (const name of ['mcp__t3-code__task_cancel', 'mcp__t3_code__t3_thread_interrupt'])
     assert.equal((await tool(c, 'session-a', 'p1', name, { taskId: 't' })).hookSpecificOutput.permissionDecision, undefined, name);
 });
@@ -51,6 +52,8 @@ test('T3 Code: under a limit, work outside it is refused (another CLI, a new thr
     assert.equal(out.permissionDecision, 'deny', name);
     assert.match(out.permissionDecisionReason, /outside the shared limit/, name);
   }
+  store.subagent({ id: 't', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
+  store.subagent({ id: 'flow', parent: 'thread-a', run: 'run-1', child: null, origin: 'provider_native' });
   for (const name of [
     'mcp__t3-code__task_cancel',
     'mcp__t3-code__t3_workflow_stop',
@@ -58,7 +61,7 @@ test('T3 Code: under a limit, work outside it is refused (another CLI, a new thr
     'mcp__t3-code__read_pull_request_guide',
     'mcp__t3-code__delegate_task'
   ]) {
-    const out = await denied(name, { taskId: 't' });
+    const out = await denied(name, name.endsWith('workflow_stop') ? { threadId: 'thread-a', subagentId: 'flow' } : { taskId: 't' });
     assert.equal(out.permissionDecision, undefined, `${name}: ${out.permissionDecisionReason}`);
   }
   for (const action of ['list', 'read', 'questions', 'store'])
@@ -113,6 +116,7 @@ test('T3 Code: tool_call proxy unwraps inner T3 tools for policy and helper note
     assert.match(out.permissionDecisionReason, /outside the shared limit/, label);
   }
 
+  store.subagent({ id: 't', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
   // Benign reads and closing tools invoked via tool_call remain allowed.
   for (const [label, input] of [
     ['thread read', { name: 't3_thread_read', arguments: { threadId: 'thread-a' } }],
@@ -180,6 +184,7 @@ test('T3 Code: under a limit, work on a linked machine is refused; a call naming
   }
   for (const [name, args] of [...calls(' env-local '), ...calls(null)])
     assert.equal((await call(name, args)).permissionDecision, undefined, `${name} ${args.environmentId ?? args.target?.environmentId}`);
+  store.subagent({ id: 'task', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
   // Work outside the limit is refused on this machine too; reads are allowed on any.
   for (const [name, args] of [
     ['t3_queue', { action: 'edit', queuedRunId: 'queued', text: 'more', environmentId: 'env-local' }],
@@ -476,8 +481,9 @@ test("T3 Code: under a limit, interrupting a thread is allowed only where T3's r
   store.subagent({ id: 'sub-b', parent: 'thread-a', run: 'run-1', child: 'thread-b' });
   store.subagent({ id: 'sub-c', parent: 'thread-x', run: 'run-x', child: 'thread-c' });
   store.run({ id: 'run-x', thread: 'thread-x', ordinal: 1, providerThread: 'pt-thread-a', message: 'm-run-x' });
-  // Nothing queued: this thread, this request's own helper, a thread that is no thread's helper.
-  for (const thread of ['thread-a', 'thread-b', 'thread-z']) assert.equal((await interrupt(thread)).permissionDecision, undefined, thread);
+  // An empty queue alone proves no ownership.
+  assert.equal((await interrupt('thread-z')).permissionDecision, 'deny');
+  for (const thread of ['thread-a', 'thread-b']) assert.equal((await interrupt(thread)).permissionDecision, undefined, thread);
   // Another thread's helper wakes that thread; a queued message starts once the run it waits for ends.
   queue('thread-b', 'run-b9');
   queue('thread-q', 'run-q9');
@@ -518,7 +524,9 @@ test("T3 Code: under a limit, cancelling a queued message is allowed only where 
     ['thread-q', 'run-q9']
   ])
     queue(thread, run);
-  // The only message queued there, in this thread, this request's own helper or a thread that is no thread's helper.
+  // The only queued message is still protected until the thread belongs to this request.
+  assert.equal((await cancel('thread-z', 'run-z9')).permissionDecision, 'deny');
+  store.subagent({ id: 'sub-z', parent: 'thread-a', run: 'run-1', child: 'thread-z' });
   for (const [thread, run] of [
     ['thread-a', 'run-a9'],
     ['thread-b', 'run-b9'],
@@ -581,8 +589,9 @@ test('T3 Code: under a limit, organizing another thread in a way that may resume
   // past then: lifting or moving that may start work there.
   for (const threadId of ['thread-z', 'thread-b', 'thread-c'])
     for (const action of ['unarchive', 'unsettle', 'unsnooze', 'pin', 'snooze']) await refused({ threadId, action, snoozedUntil });
-  // archive and settle end work, as an interrupt does: in this request's own helper or a thread that is no thread's helper
-  // (whatever is queued there); in another thread's helper, which wakes that thread, they are refused.
+  // Verify the same operations before and after T3 establishes the helper's owner.
+  for (const action of ['archive', 'settle']) await refused({ threadId: 'thread-z', action });
+  store.subagent({ id: 'sub-z', parent: 'thread-a', run: 'run-1', child: 'thread-z' });
   for (const action of ['archive', 'settle']) {
     for (const threadId of ['thread-b', 'thread-z']) await allowed({ threadId, action });
     await refused({ threadId: 'thread-c', action });
@@ -602,7 +611,7 @@ test('T3 Code: under a limit, organizing another thread in a way that may resume
   // Records that cannot be read refuse an end in another thread.
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   await refused({ threadId: 'thread-z', action: 'archive' });
-  // Without a limit none is refused.
+  // An unlimited request still needs authority over its target.
   c.t3Found = { ...c.t3Found, stateDir: store.stateDir };
   store.finish('run-1');
   await stop(c, 'session-a', 'p1');
@@ -612,21 +621,38 @@ test('T3 Code: under a limit, organizing another thread in a way that may resume
     { threadId: 'thread-c', action: 'unarchive' },
     { threadId: 'thread-c', action: 'archive' },
     { action: 'archive', environmentId: 'env-remote' }
-  ])
-    assert.equal(
-      (await tool(c, 'session-a', 'p2', 'mcp__t3-code__t3_thread_organize', args)).hookSpecificOutput?.permissionDecision,
-      undefined,
-      JSON.stringify(args)
-    );
+  ]) {
+    const classify = async target =>
+      (await tool(c, 'session-a', 'p2', 'mcp__t3-code__t3_thread_organize', target)).hookSpecificOutput?.permissionDecision;
+    assert.equal(await classify(args), 'deny', JSON.stringify(args));
+    assert.equal(await classify({ ...args, threadId: 'thread-a', environmentId: 'env-local' }), undefined, JSON.stringify(args));
+  }
   const plain = { install: { host: 'claude' }, runtime: { receipt: () => ({ state: null }) }, t3: () => null },
     b = { root: {}, parent: null, t3: { thread: 'a' } };
-  assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action: 'archive' }), { work: 'close' });
-  assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action: 'unsnooze' }), {
-    work: 'delegate',
-    unjoinable: true
+  assert.deepEqual(t3Work(c, c.lookup('session-a'), 'mcp__t3-code__t3_thread_organize', { threadId: 'thread-a', action: 'archive' }), {
+    work: 'close'
   });
+  for (const action of ['archive', 'unsnooze'])
+    assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action }), {
+      work: 'delegate',
+      unjoinable: true,
+      issue: T3_ISSUES.ownership
+    });
   assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action: 'mark_unread' }), { work: 'task' });
 });
+
+function workflowInHelper(store) {
+  turn(store, {
+    thread: 'thread-b',
+    native: 'session-b',
+    run: 'run-b',
+    text: 'Work.',
+    createdBy: 'agent',
+    creationSource: 'mcp',
+    senderThreadId: 'thread-a'
+  });
+  store.subagent({ id: 'w', parent: 'thread-b', run: 'run-b', child: null, origin: 'provider_native' });
+}
 
 test('T3 Code: under a limit, ids are read trimmed, as T3 reads them, before any check: a padded id names the thread T3 acts on', async t => {
   const dir = temp(t),
@@ -658,6 +684,7 @@ test('T3 Code: under a limit, ids are read trimmed, as T3 reads them, before any
   // Another thread's helper wakes that thread; ending this request's own helper does not.
   await refused('t3_thread_interrupt', { threadId: ' thread-c ' });
   await refused('t3_thread_organize', { threadId: ' thread-c ', action: 'archive' });
+  workflowInHelper(store);
   await refused('t3_workflow_stop', { threadId: ' thread-c ', subagentId: 'w' });
   for (const [name, args] of [
     ['t3_thread_interrupt', { threadId: ' thread-b ' }],
@@ -739,8 +766,16 @@ test("T3 Code: under a limit, stopping a workflow is allowed in this thread or t
   turn(store, { text: 'HURRY UP 10m\nShip it.' });
   await prompt(c, 'session-a', 'p1', 'HURRY UP 10m\nShip it.');
   store.subagent({ id: 'sub-b', parent: 'thread-a', run: 'run-1', child: 'thread-b' });
+  workflowInHelper(store);
+  store.subagent({ id: 'own-flow', parent: 'thread-a', run: 'run-1', child: null, origin: 'provider_native' });
   const stopFlow = async args =>
-    (await tool(c, 'session-a', 'p1', 'mcp__t3-code__t3_workflow_stop', { subagentId: 'w', ...args })).hookSpecificOutput ?? {};
+    (
+      await tool(c, 'session-a', 'p1', 'mcp__t3-code__t3_workflow_stop', {
+        subagentId: args.threadId === 'thread-b' ? 'w' : 'own-flow',
+        ...args
+      })
+    ).hookSpecificOutput ?? {};
+  assert.equal((await stopFlow({ threadId: 'thread-b', subagentId: 'own-flow' })).permissionDecision, 'deny');
   // T3 continues a thread whose Claude workflow stopped with the provider's report of it.
   for (const args of [{ threadId: 'thread-z' }, { threadId: 'thread-a', environmentId: 'env-remote' }]) {
     const out = await stopFlow(args);
@@ -822,8 +857,13 @@ test('T3 Code: under a limit, reordering queued messages, which changes the work
       'mcp__t3-code__t3_queue_reorder',
       {}
     ),
-    { work: 'delegate', unjoinable: true }
+    { work: 'delegate', unjoinable: true, issue: T3_ISSUES.ownership }
   );
+  store.run({ id: 'own-queue', thread: 'thread-a', ordinal: 2, providerThread: 'pt-thread-a', status: 'queued', message: 'queued' });
+  assert.deepEqual(t3Work(c, c.lookup('session-a'), 'mcp__t3-code__t3_queue_reorder', { queuedRunId: 'own-queue' }), {
+    work: 'delegate',
+    unjoinable: true
+  });
 });
 
 test('T3 Code: under a limit, t3 commands that start a coding session (triage) or a T3 server (whose restart continues the runs it cut off) are refused', async t => {
@@ -1088,7 +1128,7 @@ test("T3 Code: a program Hurry Up cannot name is t3 only where its arguments are
     assert.equal((await bash(command)).permissionDecision, 'deny', command);
 });
 
-test("T3 Code: T3 tool names are classified only for T3's server", () => {
+test("T3 Code: T3 tool names are classified only for T3's server", async t => {
   const c = { install: { host: 'claude' }, runtime: { receipt: () => ({ state: null }) }, t3: () => null };
   const b = { root: {}, parent: null, t3: { thread: 'a', run: 'r', request: 'r', instance: 'claudeAgent' } };
   assert.equal(t3Work(c, b, 'Bash', {}), null);
@@ -1103,14 +1143,29 @@ test("T3 Code: T3 tool names are classified only for T3's server", () => {
     "a helper's own helper could not join"
   );
   for (const name of ['t3_thread_interrupt', 't3_workflow_stop'])
-    assert.deepEqual(t3Work(c, b, `mcp__t3-code__${name}`, {}), { work: 'close' }, name);
-  // Without a limit, stopping work on a linked machine is closing, as it is here.
+    assert.deepEqual(t3Work(c, b, `mcp__t3-code__${name}`, {}), { work: 'delegate', unjoinable: true, issue: T3_ISSUES.ownership }, name);
+  // Without a limit, closing still requires proof on the target machine.
+  const dir = temp(t),
+    db = t3(dir),
+    local = controller(dir, db);
+  turn(db, { thread: 't', text: 'Ordinary work.' });
+  await prompt(local, 'session-a', 'p1', 'Ordinary work.');
+  db.run({ id: 'q', thread: 't', ordinal: 2, providerThread: 'pt-t', status: 'queued', message: 'queued' });
+  db.subagent({ id: 'flow', parent: 't', run: 'run-1', child: null, origin: 'provider_native' });
   for (const [name, args] of [
+    ['t3_thread_interrupt', {}],
+    ['t3_workflow_stop', { threadId: 't', subagentId: 'flow' }],
     ['t3_thread_interrupt', { threadId: 't' }],
     ['t3_queue', { action: 'cancel', queuedRunId: 'q' }],
     ['t3_queue_cancel', { queuedRunId: 'q' }]
-  ])
-    assert.deepEqual(t3Work(c, b, `mcp__t3-code__${name}`, { ...args, environmentId: 'env-remote' }), { work: 'close' }, name);
+  ]) {
+    assert.deepEqual(
+      t3Work(c, b, `mcp__t3-code__${name}`, { ...args, environmentId: 'env-remote' }),
+      { work: 'delegate', unjoinable: true, issue: T3_ISSUES.ownership },
+      name
+    );
+    assert.deepEqual(t3Work(local, local.lookup('session-a'), `mcp__t3-code__${name}`, args), { work: 'close' }, name);
+  }
   for (const name of ['write_pull_request_guides', 't3_pending_request_respond'])
     assert.deepEqual(t3Work(c, b, `mcp__t3-code__${name}`, {}), { work: 'delegate', unjoinable: true }, name);
   for (const name of ['orchestrator_capabilities', 'read_pull_request_guide'])
@@ -2092,12 +2147,16 @@ test('T3 exact schedule pause and indefinite snooze close work without admitting
   const dir = temp(t),
     db = t3(dir),
     c = controller(dir, db);
-  turn(db, { text: 'HURRY UP $5' });
+  turn(db, { text: 'HURRY UP $5', scheduledTaskId: 'existing' });
   await prompt(c, 'session-a', 'p1', 'HURRY UP $5');
   const work = (name, args) => t3Work(c, c.lookup('session-a'), 'mcp__t3-code__' + name, args);
   const pause = { scheduledTaskId: 'existing', enabled: false },
     snooze = { threadId: 'other', action: 'snooze' };
   assert.deepEqual(work('schedule_task', pause), { work: 'close' });
+  assert.deepEqual(work('delete_scheduled_task', { scheduledTaskId: 'existing' }), { work: 'close' });
+  assert.equal(work('delete_scheduled_task', { scheduledTaskId: 'unknown' }).issue, T3_ISSUES.ownership);
+  assert.equal(work('t3_thread_organize', snooze).issue, T3_ISSUES.ownership);
+  db.subagent({ id: 'owned-snooze', parent: 'thread-a', run: 'run-1', child: 'other' });
   for (const args of [{ enabled: false }, { ...pause, enabled: true }, { ...pause, prompt: 'work' }, { ...pause, scheduledTaskId: ' ' }])
     assert.equal(work('schedule_task', args).unjoinable, true);
   for (const args of [snooze, { ...snooze, snoozedUntil: null }]) assert.deepEqual(work('t3_thread_organize', args), { work: 'close' });

@@ -465,32 +465,35 @@ export function extension(pi, configFile, options = {}) {
       activity = null;
     })
   );
-  pi.on('agent_settled', async (event, context) =>
-    enqueue(async () => {
-      ctx = context;
-      clearTimeout(timer);
-      if (carrying) {
-        c.withdraw(carrying);
-        carrying = null;
-      }
-      const wasInterrupted = interrupted;
-      interrupted = false;
-      if (!current) return;
-      await journal(context);
-      const cancelled = abortPending || Boolean(event?.aborted) || wasInterrupted;
-      if (abortPending) {
-        c.confirmStop(current, `pi-settled:${current.turn}`);
+  pi.on('agent_settled', async (event, context) => {
+    // Interactive input can replace current while settlement is queued or awaiting usage.
+    const binding = current;
+    if (!binding) return;
+    return enqueue(async () => {
+      const cancelled = binding !== current || abortPending || Boolean(event?.aborted) || interrupted;
+      const inputChars = contextChars;
+      if (binding === current) {
+        ctx = context;
+        clearTimeout(timer);
+        if (carrying) {
+          c.withdraw(carrying);
+          carrying = null;
+        }
+        interrupted = false;
+        const confirm = abortPending;
         abortPending = false;
+        await journal(context);
+        if (confirm) c.confirmStop(binding, `pi-settled:${binding.turn}`);
       }
       // Settlement ends native attempts. An attempt without final native usage is never free: it
       // gets an approximate estimate from host-stored context and the visible context size.
-      for (const [request, agent] of Object.entries(c.runtime.read(current.root)?.inflight ?? {})) {
-        if (agent !== current.agent) continue;
-        c.event(current, { id: `settled-attempt:${request}`, type: 'attempt-end', activity: request });
-        await c.approximate(current, { activity: request, inputChars: contextChars });
+      for (const [request, agent] of Object.entries(c.runtime.read(binding.root)?.inflight ?? {})) {
+        if (agent !== binding.agent) continue;
+        c.event(binding, { id: `settled-attempt:${request}`, type: 'attempt-end', activity: request });
+        await c.approximate(binding, { activity: request, inputChars });
       }
-      if (!cancelled) {
-        const attempt = await c.stopAttempt(current, {
+      if (!cancelled && binding === current) {
+        const attempt = await c.stopAttempt(binding, {
           resume: content =>
             pi.sendMessage({ customType: 'hurry-up', content, display: true }, { deliverAs: 'followUp', triggerTurn: true })
         });
@@ -499,9 +502,9 @@ export function extension(pi, configFile, options = {}) {
           return;
         }
       }
-      c.finish(current, `settled:${current.turn}`);
-    })
-  );
+      c.finish(binding, `settled:${binding.turn}`);
+    });
+  });
   pi.on('session_shutdown', () => {
     clearTimeout(timer);
   });

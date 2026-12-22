@@ -194,6 +194,33 @@ function setup(t, request, { legacyHard = false, mode = 'finish', activation = '
   return f;
 }
 
+test('Pi finishes when the last message first exceeds the time limit', async t => {
+  const f = setup(t, 'HURRY UP 1m');
+  await f.provider();
+  f.advance(61000);
+  assert.equal(f.c.runtime.read(f.binding.root).triggered, false);
+  await f.response();
+  assert.equal(f.c.runtime.read(f.binding.root).triggered, true);
+  await f.handlers.agent_settled({}, f.ctx);
+  assert.deepEqual(f.c.runtime.read(f.binding.root).inflight, {});
+  assert.equal(f.c.active(f.binding), false);
+});
+
+test('Pi keeps a new prompt active when it arrives during settlement of an expired turn', async t => {
+  const f = setup(t, 'HURRY UP 1m');
+  await f.provider();
+  f.advance(61000);
+  const approximate = f.c.approximate.bind(f.c);
+  t.mock.method(f.c, 'approximate', async (...args) => {
+    f.handlers.input({ text: 'HURRY UP 5m', source: 'interactive' }, f.ctx);
+    return approximate(...args);
+  });
+  await f.handlers.agent_settled({}, f.ctx);
+  assert.notEqual(f.current().runId, f.binding.runId);
+  assert.ok(f.c.active(f.current()));
+  assert.equal(f.c.active(f.binding), false);
+});
+
 test('Pi interactive withdrawal during a run closes the current request in place', async t => {
   const f = setup(t, prompt(60000));
   await f.handlers.before_agent_start({ prompt: prompt(60000) }, f.ctx);

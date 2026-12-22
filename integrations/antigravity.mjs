@@ -1,6 +1,8 @@
+import { withinHook } from '../src/store.mjs';
 import { readFileSync } from 'node:fs';
 import { CLOCK_NAME, STATUS_NAME, CONTROL_NAME, toolWork, safeError, collectingDriver } from './common.mjs';
-import { acpVariants, t3Turn, t3Reconcile, t3Joined, t3Work, t3Sending, t3Delegating, T3_KEPT } from './t3.mjs';
+import { admitTurn } from './t3-admission.mjs';
+import { acpVariants, t3Turn, t3Reconcile, planTool } from './t3.mjs';
 import { check, hash } from '../src/value.mjs';
 import { recoveryIssue } from '../src/runtime.mjs';
 import { closedText } from '../src/semantic.mjs';
@@ -97,7 +99,8 @@ function participant(c, input, rows = null) {
     known = c.lookup(conversation);
   if (known) {
     // A finished helper given more work wakes in the same conversation: it shares the limit again while its parent works.
-    if (known.parent && !c.active(known)) c.revive(known, ['woken', conversation, String(input.invocationNum ?? input.stepIdx ?? '')]);
+    if (known.parent && !c.active(known))
+      return c.revive(known, ['woken', conversation, String(input.invocationNum ?? input.stepIdx ?? '')]) || known;
     return known;
   }
   // A helper's first hook event: attach it to its parent's request while the parent is still working on it.
@@ -108,6 +111,9 @@ function participant(c, input, rows = null) {
 
 const terminate = reason => ({ terminationBehavior: 'terminate', injectSteps: [{ ephemeralMessage: 'HURRYUP: ' + reason }] });
 export async function handle(c, input) {
+  return withinHook(() => commandHook(c, input));
+}
+async function commandHook(c, input) {
   const name = input.hook_event_name,
     conversation = input.conversationId;
   let cwd = input.workspacePaths?.[0] ?? input.cwd;
@@ -116,7 +122,7 @@ export async function handle(c, input) {
   if (name === 'PreInvocation') {
     check(Number.isSafeInteger(input.invocationNum), 'identity', 'Antigravity did not number this model call.');
     let binding = c.lookup(conversation),
-      kept = false;
+      notice = null;
     if (binding?.parent) {
       if (binding.t3 && input.invocationNum === 0) {
         const request = latestRequest(transcriptRows(input.transcriptPath));
@@ -157,32 +163,11 @@ export async function handle(c, input) {
       } else if (!request) binding = participant(c, input, rows);
       else {
         const { turn, prompt } = request;
-        kept = Boolean(t3?.issue && c.limiting(conversation));
-        const asked = t3?.kind === 'agent' && (t3.from || (binding && c.question(binding)));
-        const from = t3?.from,
-          reply = t3?.reply ? `t3:${t3.reply}` : undefined;
-        if (from && binding && hash(binding.root) !== hash(from.root)) await c.supersede(conversation, turn);
-        binding = null;
-        if (kept || asked || t3?.kind === 'continue') binding = c.continueRoot(conversation, turn, from, t3.t3, { kept });
-        else if (t3?.kind === 'helper') {
-          binding = c.attach(t3.parent, conversation, turn, { t3: t3.t3 });
-          if (t3.t3.thread) t3Joined(c, event, binding, t3.task);
-        } else await c.supersede(conversation, turn, reply, t3 ? t3.text : prompt);
-        binding ??= t3
-          ? c.receive(conversation, turn, t3.text ?? (t3.issue ? (acpVariants(prompt.replaceAll('\r\n', '\n')).at(-1) ?? prompt) : ''), {
-              received,
-              cwd,
-              userInput: t3.kind === 'user' || Boolean(t3.issue),
-              relayOnly: t3.relayOnly,
-              steer: true,
-              issue: t3.issue,
-              t3: t3.t3,
-              reply,
-              from
-            })
-          : c.receive(conversation, turn, prompt, { received, cwd });
+        ({ binding, notice } = await admitTurn(c, event, conversation, turn, t3, {
+          received,
+          nativePrompt: t3?.issue ? (acpVariants(prompt.replaceAll('\r\n', '\n')).at(-1) ?? prompt) : prompt
+        }));
       }
-      if (t3?.relay) await c.armRelay(binding, t3);
     }
     binding ??= participant(c, input);
     if (!binding) return {};
@@ -193,6 +178,7 @@ export async function handle(c, input) {
       return { terminationBehavior: 'terminate', injectSteps: [{ ephemeralMessage: text }, { errorMessage: { userMessage: text } }] };
     }
     if (!receipt.state?.people[binding.agent]?.active) {
+      if (notice) return { injectSteps: [{ ephemeralMessage: notice }] };
       const issue = recoveryIssue(receipt);
       if (issue) return terminate(issue);
       if (binding.parent && binding.t3 && c.runtimeFor(binding).read(binding.root)?.triggered) return { terminationBehavior: 'terminate' };
@@ -219,9 +205,7 @@ export async function handle(c, input) {
     const guidance = first
       ? c.guidance(binding)
       : c.status(binding, undefined, CLOCK_NAME).replace(/^HURRYUP: active /, 'HURRYUP: Active limit ');
-    const text = [kept ? T3_KEPT : null, guidance, ...texts, ...(result.allow ? [] : [c.refusal(binding, result)])]
-      .filter(Boolean)
-      .join('\n');
+    const text = [notice, guidance, ...texts, ...(result.allow ? [] : [c.refusal(binding, result)])].filter(Boolean).join('\n');
     return text ? { injectSteps: [{ ephemeralMessage: text }] } : {};
   }
   if (name === 'Stop') {
@@ -254,8 +238,9 @@ export async function handle(c, input) {
   if (receipt.closed?.reason === 'clarification-cap') return { decision: 'deny', reason: closedText(receipt, c.install.capabilities) };
   if (tracked) t3Reconcile(c, binding);
   if (await c.command(binding, tool, toolArgs, { cwd, tracked })) return {};
+  const { work: t3, admit } = planTool(c, binding, tool, toolArgs, cwd, input.stepIdx);
   if ((!tracked || !receipt.state) && !recoveryIssue(receipt)) {
-    const issue = t3Sending(c, binding, tool, toolArgs, input.stepIdx);
+    const issue = admit();
     return issue ? { decision: 'deny', reason: 'HURRYUP: ' + issue } : {};
   }
   const status = statusTool(tool);
@@ -266,7 +251,6 @@ export async function handle(c, input) {
       reason: controlTool(tool) ? c.inactiveTool(binding, CONTROL_NAME) : c.status(binding, undefined, status)
     };
   }
-  const t3 = t3Work(c, binding, tool, toolArgs, { claim: binding.keptTurn === binding.turn, cwd });
   const work = t3 ?? toolWork('antigravity', tool, toolArgs);
   // Policy only: reminders reach the model before its next call (PreInvocation), never through a tool decision.
   const result = await c.boundary(
@@ -279,8 +263,8 @@ export async function handle(c, input) {
     },
     collectingDriver([], () => binding)
   );
-  if (result.allow && t3?.work === 'delegate' && !t3.unjoinable) {
-    const unnoted = t3Delegating(c, binding, tool, toolArgs, cwd);
+  if (result.allow) {
+    const unnoted = admit();
     if (unnoted) return { decision: 'deny', reason: `HURRYUP: ${unnoted}` };
   }
   return result.allow ? {} : { decision: 'deny', reason: [c.refusal(binding, result), t3?.issue].filter(Boolean).join(' ') };

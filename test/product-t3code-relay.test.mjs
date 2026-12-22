@@ -204,7 +204,13 @@ for (const reason of ['missing', 'expired', 'ambiguous', 'remote', 'unknown envi
         : reason === 'launch into steer'
           ? await f.steer(task)
           : await f.start('target', task, local);
-    assert.deepEqual(result, {});
+    const outcome = ['expired', 'ambiguous'].includes(reason) ? reason : 'unverifiable';
+    const { hookSpecificOutput, ...rest } = result;
+    assert.deepEqual(rest, {});
+    assert.deepEqual(hookSpecificOutput, {
+      hookEventName: 'UserPromptSubmit',
+      additionalContext: 'HURRYUP: T3 relay ' + outcome + '. No limit was forwarded.'
+    });
     assert.equal(f.receipt().state, null);
   });
 }
@@ -759,4 +765,30 @@ test('Only a direct human steer can withdraw a clarification block in the same T
   assert.equal(f.receipt().closed.turn, 't3:steer-11');
   assert.equal(f.receipt().binding, before.binding);
   assert.equal(await f.call('read', {}, { session: 'target', step: 11 }), undefined);
+});
+
+test('the sending hook reports saturated relay storage before delivery', async t => {
+  const f = fixture(t);
+  await f.start('lead', 'Forward a shortcut.');
+  for (let n = 0; n < 64; n++)
+    assert.equal(
+      authorizeRelay(f.c, String(n), shortcut(task), {
+        senderThreadId: 'lead',
+        senderRunId: 'lead1',
+        targetThreadId: String(n),
+        after: 0
+      }),
+      'authorized'
+    );
+  const out = await hook(f.c, {
+    hook_event_name: 'PreToolUse',
+    session_id: 'lead',
+    prompt_id: '0',
+    cwd: f.dir,
+    tool_name: 'mcp__t3_code__t3_thread_send',
+    tool_input: { threadId: 'target', message: task },
+    tool_use_id: 'send'
+  });
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /relay registration failed.*capacity/i);
 });
