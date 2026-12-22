@@ -7,8 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, external, hash, readJSON, writeJSON, directory } from '../../bench/util.mjs';
 import { HOSTS, TOPOLOGIES, validateProfile } from '../../bench/profile.mjs';
-import { DRIVERS, hostProtocols, inspectHost, locate, prepareHostCache } from '../../bench/hosts.mjs';
+import { benchLocalExecutable, hostProtocols, inspectHost, prepareHostCache } from '../../bench/hosts.mjs';
 import { contract } from '../../integrations/registry.mjs';
+import { CURRENT_CLI_PINS } from './install-bench-clis.mjs';
 import { createPlan, planDigest, savePlan } from '../../bench/plan.mjs';
 import { runPlan } from '../../bench/run.mjs';
 import { preparePackage } from '../../bench/package.mjs';
@@ -20,13 +21,7 @@ import { planRunScript, FIXTURE_BEHAVIOURS } from '../../bench/fixture-script.mj
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CREDENTIAL = 'HURRYUP_FIXTURE_UPSTREAM_KEY';
-export const EXPECTED = Object.freeze({
-  codex: '0.147.0',
-  claude: '2.1.281',
-  opencode: '1.18.27',
-  pi: '0.84.4',
-  grok: '1.0.60'
-});
+export const EXPECTED = Object.freeze(Object.fromEntries(HOSTS.map(host => [host, CURRENT_CLI_PINS[host]])));
 const PROTOCOL = { codex: 'responses', claude: 'messages' };
 export function summarizeCell(result, evidenceDir) {
   const proof = readJSON(path.join(evidenceDir, result.provenance.file)),
@@ -133,7 +128,7 @@ export async function runPlanFixture({
     '--task-store is an absolute path for the benchmark suite.',
     64
   );
-  // executables may override every host's PATH executable; executables.pi is the single-root Pi.
+  // executables may override each isolated bench executable; executables.pi is the single-root Pi.
   check(
     hosts.length &&
       hosts.every(h => HOSTS.includes(h)) &&
@@ -177,8 +172,8 @@ export async function runPlanFixture({
       });
     const hostConfig = Object.fromEntries(
       hosts.map(host => {
-        const executable = executables[host] ?? locate(DRIVERS[host].command);
-        check(executable, 'EXECUTABLE', `No ${host} executable on PATH.`, 64);
+        const executable = executables[host] ?? benchLocalExecutable(host);
+        check(executable, 'EXECUTABLE', `No ${host} executable in the pinned bench directory.`, 64);
         return [
           host,
           {

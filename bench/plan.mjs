@@ -812,7 +812,10 @@ export function createPlan({
             'Smoke baseline cells are ordinary-arm timing and task-success controls with no deadline and no product install; they are never graded on product assertions.'
           ]
         : []),
-      'Cancellation and late-settlement scenarios change only response transport, allow at most 2000ms settlement/drain, and never count bench interventions as product stopping.',
+      ...(scenarioList.includes('late-settlement') && !LATE_SETTLEMENT_HOSTS.length
+        ? ['Late settlement is unsupported on all checked native hosts. Only offline fixtures cover this scenario.']
+        : []),
+      `Transport cancellation allows at most ${SETTLEMENT_WAIT_MS}ms for settlement. Bench interventions never count as product stopping.`,
       'Retry/reconnect scenarios deliberately inject one disclosed transport fault; fault injection never counts as product success.',
       'Request ceilings are not hard spend limits; hidden upstream retries may be unknown.',
       'Idle same-CLI sentinels do not prove survival of another active inference task.',

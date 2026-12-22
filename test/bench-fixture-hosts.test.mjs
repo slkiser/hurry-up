@@ -9,7 +9,7 @@ import { writeJSON, hash, fingerprint } from '../bench/util.mjs';
 import { prepareLightweight } from '../bench/tasks.mjs';
 import { fakeProvider } from '../bench/fake-provider.mjs';
 import { planRunScript, requestHistory, CHILD_MARKER } from '../bench/fixture-script.mjs';
-import { temporary, profile, fakeExecutable, fakeArchive, environment } from './bench-helpers.mjs';
+import { FAKE_VERSIONS, temporary, profile, fakeExecutable, fakeArchive, environment } from './bench-helpers.mjs';
 
 // Real-CLI fixture plans must still run host preparation: Codex journals its arg0
 // scratch links there, and OpenCode hydrates the plugin cache the plan bound.
@@ -56,8 +56,8 @@ test('fixture runs prepare hosts: Codex scratch links are journaled and the boun
     { mode: 0o700 }
   );
   p.hosts = {
-    codex: { executable: codex, expectedVersion: '0.147.0', route: 'responses' },
-    opencode: { executable: opencode, expectedVersion: '1.18.27', route: 'chat' }
+    codex: { executable: codex, expectedVersion: FAKE_VERSIONS.codex, route: 'responses' },
+    opencode: { executable: opencode, expectedVersion: FAKE_VERSIONS.opencode, route: 'chat' }
   };
   fakeArchive(p.archive);
   await prepareLightweight(p.taskStore, environment(path.join(root, 'setup')));
@@ -68,14 +68,14 @@ test('fixture runs prepare hosts: Codex scratch links are journaled and the boun
     archiveHash: hash(fs.readFileSync(p.archive)),
     dependencyHash: fingerprint(packages, ['dependencies'])
   });
-  const cache = path.join(p.taskStore, 'hosts', 'opencode', '1.18.27'),
+  const cache = path.join(p.taskStore, 'hosts', 'opencode', FAKE_VERSIONS.opencode),
     plugin = path.join(cache, 'config', 'node_modules', '@opencode-ai', 'plugin');
   fs.mkdirSync(plugin, { recursive: true });
-  fs.writeFileSync(path.join(plugin, 'package.json'), '{"name":"@opencode-ai/plugin","version":"1.18.27"}');
+  fs.writeFileSync(path.join(plugin, 'package.json'), JSON.stringify({ name: '@opencode-ai/plugin', version: FAKE_VERSIONS.opencode }));
   writeJSON(path.join(cache, 'prepared.json'), {
     version: 1,
     host: 'opencode',
-    hostVersion: '1.18.27',
+    hostVersion: FAKE_VERSIONS.opencode,
     contentHash: fingerprint(cache, ['config'])
   });
   const inventory = [await inspectHost('codex', p.hosts.codex), await inspectHost('opencode', p.hosts.opencode)];
@@ -213,7 +213,7 @@ fs.mkdirSync("node_modules/.bin",{recursive:true});fs.symlinkSync("../@opencode-
 fs.writeFileSync("env.json",JSON.stringify({network:process.env.COREPACK_ENABLE_NETWORK}));`
     );
     fs.writeFileSync(path.join(bin, 'pnpm'), `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`, { mode: 0o700 });
-    p.hosts = { opencode: { executable: fakeExecutable(root, 'opencode'), expectedVersion: '1.18.27', route: 'approved' } };
+    p.hosts = { opencode: { executable: fakeExecutable(root, 'opencode'), expectedVersion: FAKE_VERSIONS.opencode, route: 'approved' } };
     // prepareHostCache builds its own redirected setup env from the supervisor PATH.
     const oldPath = process.env.PATH;
     process.env.PATH = bin + path.delimiter + oldPath;
@@ -222,7 +222,7 @@ fs.writeFileSync("env.json",JSON.stringify({network:process.env.COREPACK_ENABLE_
     });
     const receipt = await prepareHostCache(p, environment(path.join(root, 'setup')), { allowDownloads: false });
     process.env.PATH = oldPath;
-    const cache = path.join(p.taskStore, 'hosts', 'opencode', '1.18.27', 'config');
+    const cache = path.join(p.taskStore, 'hosts', 'opencode', FAKE_VERSIONS.opencode, 'config');
     assert.equal(receipt.contentHash, fingerprint(path.dirname(cache), ['config']));
     assert.ok(fs.statSync(path.join(cache, 'node_modules', '@opencode-ai', 'plugin', 'package.json')).isFile());
     assert.equal(fs.existsSync(path.join(cache, 'node_modules', '.bin')), false);

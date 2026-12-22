@@ -1,6 +1,7 @@
 import { beginSessionAbort } from './routing.mjs';
 import {
   Controller,
+  accountingCopy,
   CLOCK_NAME,
   CLOCK_DESCRIPTION,
   STATUS_NAME,
@@ -191,7 +192,14 @@ export async function setupPlugin(ctx, configFile, options = {}) {
     const charges = new Map();
     for (const e of owners) {
       const key = hash([e.binding.root, e.binding.agent]);
-      if (!charges.has(key)) charges.set(key, e);
+      if (charges.has(key)) continue;
+      // Exact usage can arrive after the next model hook replaces the
+      // finishing binding. Share only that execution's accounting control.
+      const sent = used.get(session)?.get(key)?.binding,
+        b = e.binding;
+      const same =
+        sent && sent.runId === b.runId && sent.turn === b.turn && sent.epoch === b.epoch && sent.controlGeneration === b.controlGeneration;
+      charges.set(key, same ? { ...e, binding: accountingCopy(sent, b) } : e);
     }
     try {
       const model = d.model ? { provider: d.model.providerID, model: d.model.id } : (models.get(session) ?? {}),

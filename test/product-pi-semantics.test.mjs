@@ -1,4 +1,4 @@
-import { pinnedCLI } from './pinned-cli.mjs';
+import { pinnedPackage } from './pinned-cli.mjs';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -398,8 +398,14 @@ test('Pi deprecated control call is a no-op on an active root: binding, clock, l
 // Offline regressions on the real pi-agent-core loops in the isolated bench installs (never ~/.pi).
 // A scripted stream function replaces the provider: no network, no model, no inference.
 // Each checked solo SDK runs when its pinned install exists.
-const piSDK = version => pathToFileURL(pinnedCLI(version === '0.84.4' ? 'pi' : `pi-${version}`, 'node_modules', '@earendil-works') + '/');
-const PI_LOOPS = contract('pi').versions.map(version => ({ version, url: new URL('pi-agent-core/dist/agent.js', piSDK(version)) }));
+const piSDK = version => {
+  const sdk = pinnedPackage('pi', version, '@earendil-works/pi-coding-agent');
+  return sdk && pathToFileURL(join(sdk, '..') + '/');
+};
+const PI_LOOPS = contract('pi').versions.map(version => {
+  const sdk = piSDK(version);
+  return { version, url: sdk && new URL('pi-agent-core/dist/agent.js', sdk) };
+});
 const text = m => (typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p.text ?? '').join(''));
 // Tools the model is offered in one request: 0.84.4 passes context.tools; later versions declare them as toolsAdded/toolsRemoved on transcript system messages.
 const offeredTools = context =>
@@ -553,7 +559,7 @@ async function piLoop(f, loop, steps, { session = false } = {}) {
 const reminders = texts => texts.filter(x => x.startsWith('HURRYUP:'));
 
 for (const loop of PI_LOOPS) {
-  const skip = !existsSync(loop.url) && `isolated pi-agent-core ${loop.version} is not installed under .bench-local`;
+  const skip = (!loop.url || !existsSync(loop.url)) && `isolated pi-agent-core ${loop.version} is not installed under .bench-local`;
   test(`Pi ${loop.version} real loop control: queued steers drain one per request and continue after a final answer`, { skip }, async t => {
     const f = setup(t, prompt(60000));
     const r = await piLoop(f, loop, [
@@ -737,15 +743,19 @@ for (const loop of PI_LOOPS) {
 // /tree navigation restores the tools the target branch recorded (a finished limited request's status tool too), and from Pi
 // 1.4.0 activates every extension tool the branch never added or removed, unless it is registered with defaultActive: false;
 // a run an extension then starts while idle fires before_agent_start without a prompt.
-const PI_SESSIONS = ['1.0.0', '1.3.0', '1.4.0', '1.5.0'].map(version => ({
-  version,
-  url: piSDK(version)
-}));
+const PI_SESSIONS = contract('pi')
+  .versions.filter(version => version.startsWith('1.'))
+  .map(version => ({
+    version,
+    url: piSDK(version)
+  }));
 for (const pi of PI_SESSIONS)
   test(
     `Pi ${pi.version} real session: /tree navigation and an idle extension run offer an ordinary or finished root no product tool`,
     {
-      skip: !existsSync(new URL('pi-coding-agent/dist/index.js', pi.url)) && `isolated Pi ${pi.version} is not installed under .bench-local`
+      skip:
+        (!pi.url || !existsSync(new URL('pi-coding-agent/dist/index.js', pi.url))) &&
+        `isolated Pi ${pi.version} is not installed under .bench-local`
     },
     async t => {
       const { registerFauxProvider, fauxAssistantMessage, getCurrentTools } = await import(new URL('pi-ai/dist/compat.js', pi.url));

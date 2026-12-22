@@ -4,19 +4,15 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { environment } from '../bench/workspace.mjs';
+import { HOSTS } from '../bench/profile.mjs';
+import { CURRENT_CLI_PINS } from './acceptance/install-bench-clis.mjs';
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export function temporary(t) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'bench test é '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
-export const FAKE_VERSIONS = Object.freeze({
-  codex: '0.147.0',
-  claude: '2.1.222',
-  opencode: '1.18.27',
-  pi: '0.84.4',
-  grok: '1.0.45'
-});
+export const FAKE_VERSIONS = Object.freeze(Object.fromEntries(HOSTS.map(host => [host, CURRENT_CLI_PINS[host]])));
 export function profile(root, executable = process.execPath) {
   return {
     version: 1,

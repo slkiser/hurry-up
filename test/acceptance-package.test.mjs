@@ -116,6 +116,8 @@ test('ACC-package: Vite+ stays in contributor tooling with strict dependency pol
     'test:pre-push': 'node test/run-suite.mjs pre-push --concurrency=3',
     'test:windows-gate': 'node test/run-suite.mjs windows-gate --concurrency=2',
     'test:bench': 'node test/run-suite.mjs bench --concurrency=1',
+    'test:concurrency': 'node test/run-suite.mjs concurrency --concurrency=1',
+    'bench:concurrency': 'node bench/concurrency.mjs',
     'test:all': 'node test/run-suite.mjs all --concurrency=1',
     'test:acceptance': 'node test/run-suite.mjs acceptance',
     'test:package': 'node bench/package.mjs',
@@ -153,6 +155,19 @@ test('ACC-inventory: unavailable native CLIs remain nine visible pending rows wi
   assert.equal(result.rows.length, 9);
   assert.ok(result.inventory.every(r => r.status === 'missing-executable'));
   assert.equal(result.nativeVerified, false);
+  assert.equal(result.availability, 'unavailable');
+  assert.deepEqual(result.checks, { inventory: 'passed', nativeVerification: 'skipped' });
+  assert.ok(!result.scenarios.includes('late-settlement'));
+  for (const [name, count] of Object.entries(result.fileCounts)) assert.equal(count, selectFiles(name).length);
+  assert.deepEqual(
+    result.hostOutcomes,
+    Object.fromEntries(['codex', 'claude', 'opencode', 'pi', 'grok'].map(host => [host, 'unavailable']))
+  );
+  assert.equal(result.concurrency.capacityCells, 16);
+  assert.equal(result.concurrency.files.length, 4);
+  assert.deepEqual(result.lateSettlement, { status: 'unsupported', hosts: [] });
+  assert.deepEqual(result.concurrency.files, selectFiles('concurrency'));
+  for (const [name, files] of Object.entries(result.tests)) assert.deepEqual(files, selectFiles(name));
 });
 
 test('ACC-package: full verification checks, packs once, and reuses the same archive through inventory', async () => {
@@ -341,6 +356,9 @@ test('ACC-CI: every test file is deliberately in the product set or the bench se
   for (const file of product) assert.ok(!file.startsWith('test/bench'), file);
   assert.deepEqual(selectFiles('product'), product);
   assert.deepEqual(selectFiles('bench'), bench);
+  const tiers = ['-adapters', '-matrix', '-simulator', ''].map(suffix => 'test/bench-concurrency' + suffix + '.test.mjs');
+  assert.deepEqual(selectFiles('concurrency'), tiers);
+  for (const file of tiers) assert.ok(bench.includes(file));
 });
 
 test('ACC-CI: suite discovery rejects unclassified test files, including new acceptance tests', () => {

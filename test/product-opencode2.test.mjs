@@ -993,3 +993,44 @@ test('OpenCode 2: expiry in the old request cannot interrupt a helper reassigned
   assert.deepEqual(h.interrupted, []);
   assert.equal(h.c.active(h.c.lookup('kid')), true);
 });
+
+test('OpenCode 2 closes the newer model binding when a late exact compaction first exceeds the budget', async t => {
+  const f = settlement(t, { settleMs: 300 }),
+    h = await f.start(),
+    sessionID = 'root';
+  const p = await prompt(h, sessionID, 'turn', 'HURRY UP $0.05');
+  const b = h.c.require(sessionID);
+  const messages = [user('turn', p.prompt.text)];
+  await h.hooks.compaction({ sessionID, model: MODEL, system: [], messages });
+  await f.expire(request(h, sessionID, messages));
+  await started(h, sessionID, 'second');
+  await ended(h, sessionID, 'second');
+  assert.equal(ledger(h.c, b).find(o => o.side).basis, 'approximate');
+  assert.equal(state(h.c, b).triggered, false);
+  await h.emit('session.compaction.ended', { sessionID, model: MODEL, tokens: { ...TOKENS, input: 30000 } });
+  assert.equal(state(h.c, b).triggered, true);
+  assert.equal(ledger(h.c, b).filter(o => o.side && o.tokens.input === 30000).length, 1);
+  await h.emit('session.execution.succeeded', { sessionID });
+  assert.deepEqual(state(h.c, b).inflight, {});
+  assert.equal(h.c.active(b), false, 'the late crossing belongs to this execution');
+});
+
+test('OpenCode 2 cannot borrow a concurrent revision after delayed compaction crosses the limit', async t => {
+  const f = settlement(t, { settleMs: 300 }),
+    h = await f.start(),
+    sessionID = 'root';
+  const p = await prompt(h, sessionID, 'turn', 'HURRY UP $0.05');
+  const b = h.c.require(sessionID),
+    messages = [user('turn', p.prompt.text)];
+  await h.hooks.compaction({ sessionID, model: MODEL, system: [], messages });
+  await f.expire(request(h, sessionID, messages));
+  await started(h, sessionID, 'second');
+  await ended(h, sessionID, 'second');
+  await h.emit('session.compaction.ended', { sessionID, model: MODEL, tokens: { ...TOKENS, input: 30000 } });
+  assert.equal(state(h.c, b).triggered, true);
+  h.c.runtime.revise(b, 'edit', 'HURRY UP SET $1', h.c.install.capabilities);
+  const revised = state(h.c, b);
+  assert.equal(revised.controlGeneration, 2);
+  await h.emit('session.execution.succeeded', { sessionID });
+  assert.deepEqual(state(h.c, b), revised);
+});

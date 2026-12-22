@@ -4,7 +4,8 @@ import { rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
-import { pinnedCLI } from './pinned-cli.mjs';
+import { pinnedPackage } from './pinned-cli.mjs';
+import { NPM_CLIS } from './acceptance/install-bench-clis.mjs';
 import { install, uninstall, status } from '../installer/lifecycle.mjs';
 import { contract, discover } from '../integrations/registry.mjs';
 import { fakeProvider } from '../bench/fake-provider.mjs';
@@ -16,21 +17,23 @@ import { privateTemp } from './private-temp.mjs';
 // plugin from $XDG_CONFIG_HOME/opencode/plugins exactly as for a user; HOME, XDG_* and TMPDIR all point into a private temp
 // folder. The prompt goes in on stdin (run quotes a message argument that contains spaces, on 1.x too).
 
-const VERSION = '2.2.5',
-  VERSION1 = '1.19.4',
-  PLATFORM = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`;
-const OPENCODE = pinnedCLI(`opencode2-${VERSION}`, 'node_modules', '@opencode', `cli-${PLATFORM}`, 'bin', 'opencode');
-const skip =
-  process.platform !== 'darwin'
-    ? 'loopback confinement needs macOS sandbox-exec'
-    : !existsSync(OPENCODE) &&
-      `OpenCode ${VERSION} is not installed under .bench-local (test/acceptance/install-bench-clis.mjs --only=opencode2-${VERSION})`;
-// The same installed plugin file under OpenCode 1.x (its pinned bench copy, npm opencode-ai's platform binary).
-const OPENCODE1 = pinnedCLI('opencode', 'node_modules', `opencode-${PLATFORM}`, 'bin', 'opencode');
-const skip1 =
-  process.platform !== 'darwin'
-    ? 'loopback confinement needs macOS sandbox-exec'
-    : !existsSync(OPENCODE1) && `OpenCode ${VERSION1} is not installed under .bench-local`;
+function eachVersion(host, historical) {
+  const copies = [NPM_CLIS[host], NPM_CLIS[host + '-' + historical]].map(spec => {
+    const { version } = spec;
+    const dir = pinnedPackage(host, version, Object.keys(spec.dependencies)[0]);
+    const executable = dir && join(dir, 'bin', 'opencode');
+    const skip =
+      process.platform !== 'darwin'
+        ? 'loopback confinement needs macOS sandbox-exec'
+        : (!executable || !existsSync(executable)) && 'OpenCode ' + version + ' is not installed under .bench-local';
+    return { version, executable, skip };
+  });
+  return (title, run) => {
+    for (const cli of copies) test('real OpenCode ' + cli.version + title, { skip: cli.skip }, t => run(t, cli));
+  };
+}
+const opencode2 = eachVersion('opencode2', '2.2.5');
+const opencode1 = eachVersion('opencode', '1.19.4');
 
 const toolNames = body => (body.tools ?? []).map(x => x.function?.name ?? x.name);
 // A helper's first user message is the subagent tool's prompt, which OpenCode opens with this line.
@@ -38,7 +41,12 @@ const isHelper = body =>
   JSON.stringify((body.messages ?? []).find(m => m.role === 'user') ?? {}).includes('You are a subagent spawned by another session');
 const results = body => (body.messages ?? []).filter(m => m.role === 'tool');
 
-async function session(t, prompt, { mode = 'finish', helper = false, delayMs = 0, v1 = false, compact = false } = {}) {
+async function session(
+  t,
+  { version, executable },
+  prompt,
+  { mode = 'finish', helper = false, delayMs = 0, v1 = false, compact = false } = {}
+) {
   const dir = privateTemp('hurryup-opencode2-native-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const work = join(dir, 'work'),
@@ -77,7 +85,7 @@ async function session(t, prompt, { mode = 'finish', helper = false, delayMs = 0
     env: { HOME: dir, PATH: process.env.PATH, TMPDIR: tmp, ...xdg, HURRYUP_HOME: env.HURRYUP_HOME },
     discovery: () => ({
       host: 'opencode',
-      version: v1 ? VERSION1 : VERSION,
+      version,
       available: true,
       checked: true,
       contract: contract('opencode')
@@ -128,7 +136,7 @@ async function session(t, prompt, { mode = 'finish', helper = false, delayMs = 0
     mkdirSync(join(config, 'node_modules'));
     writeFileSync(
       join(config, 'package-lock.json'),
-      JSON.stringify({ packages: { '': { dependencies: { '@opencode-ai/plugin': VERSION1 } } } })
+      JSON.stringify({ packages: { '': { dependencies: { '@opencode-ai/plugin': version } } } })
     );
   }
   const models = { 'fixture-model': { name: 'fixture-model', limit: { context: compact ? 16000 : 128000, output: 4096 } } };
@@ -175,8 +183,8 @@ async function session(t, prompt, { mode = 'finish', helper = false, delayMs = 0
   const started = Date.now();
   const run = await new Promise(resolve => {
     const args = v1
-      ? [OPENCODE1, 'run', '--format', 'json', '--title', 'fixture', '--model', 'bench/fixture-model']
-      : [OPENCODE, 'run', '--standalone', '--auto', '--format', 'json', '--title', 'fixture', '--model', 'bench/fixture-model'];
+      ? [executable, 'run', '--format', 'json', '--title', 'fixture', '--model', 'bench/fixture-model']
+      : [executable, 'run', '--standalone', '--auto', '--format', 'json', '--title', 'fixture', '--model', 'bench/fixture-model'];
     const c = spawn('/usr/bin/sandbox-exec', ['-p', policy, ...args], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '',
       err = '';
@@ -200,7 +208,7 @@ async function session(t, prompt, { mode = 'finish', helper = false, delayMs = 0
   // OPENCODE2_NATIVE_DEBUG=<dir>: keep what each run saw, for diagnosis.
   if (process.env.OPENCODE2_NATIVE_DEBUG)
     writeFileSync(
-      join(process.env.OPENCODE2_NATIVE_DEBUG, `${v1 ? 'v1-' : ''}${mode}-${prompt.slice(0, 40).replace(/\W+/g, '_')}.json`),
+      join(process.env.OPENCODE2_NATIVE_DEBUG, `${version}-${mode}-${prompt.slice(0, 40).replace(/\W+/g, '_')}.json`),
       JSON.stringify({ run, requests: fake.requests, rows: rows() }, null, 1)
     );
   const requests = fake.requests.map(q => q.body).filter(b => toolNames(b).length);
@@ -221,10 +229,10 @@ const homeWriteDenial = (real, owned) =>
 
 const usage = rows => rows.filter(r => r.kind === 'accounting' && r.operation === 'usage' && r.disposition === 'recorded');
 
-test(`real OpenCode ${VERSION}: --version is a checked version the contract tells apart from 1.x`, { skip }, t => {
+opencode2(`: --version is a checked version the contract tells apart from 1.x`, (t, cli) => {
   const dir = privateTemp('hurryup-opencode2-version-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const found = discover('opencode', OPENCODE, {
+  const found = discover('opencode', cli.executable, {
     PATH: process.env.PATH,
     HOME: dir,
     TMPDIR: dir,
@@ -234,83 +242,75 @@ test(`real OpenCode ${VERSION}: --version is a checked version the contract tell
     XDG_STATE_HOME: join(dir, '.local', 'state'),
     OPENCODE_DISABLE_AUTOUPDATE: '1'
   });
-  assert.deepEqual([found.version, found.checked, found.available], [VERSION, true, true]);
+  assert.deepEqual([found.version, found.checked, found.available], [cli.version, true, true]);
 });
 
-test(
-  `real OpenCode ${VERSION} with Hurry Up: the limit is announced, each request is counted, the request finishes; uninstall is clean`,
-  { skip },
-  async t => {
-    const s = await session(t, 'HURRY UP 5m\nread TASK.md and summarize it.');
-    assert.equal(s.run.code, 0, s.run.out + s.run.err);
-    assert.equal(s.root.length, 2);
-    assert.match(s.text(s.root[0]), /HURRYUP: Active limit: 5m/, 'the announcement reaches the first request');
-    assert.ok(toolNames(s.root[0]).includes('hurryup_status'), 'the status tool is a top-level tool');
-    assert.ok(!s.root.some(b => toolNames(b).includes('hurryup_control')));
-    assert.match(s.text(s.root[1]), /Read me\./, 'the read ran');
-    const rows = s.rows();
-    assert.equal(rows.filter(r => r.kind === 'capture').length, 1);
-    assert.equal(rows.filter(r => r.kind === 'activation' && r.active).length, 1);
-    assert.equal(usage(rows).length, s.root.length, "each model request's usage is recorded");
-    assert.ok(
-      usage(rows).every(r => r.basis === 'exact'),
-      'from the steps OpenCode reports'
-    );
-    assert.equal(rows.filter(r => r.kind === 'finish').length, 1, "the execution's end finishes the request");
-    assert.ok(
-      rows.every(r => r.kind !== 'boundary' || r.allow),
-      'nothing was blocked'
-    );
-    assert.equal(status(s.options, s.deps).active, false);
-    const plugin = join(s.config, 'plugins', 'hurry-up.js');
-    assert.match(readFileSync(plugin, 'utf8'), /export default \{ id: 'hurry-up', server: .*, setup: /, 'one plugin file for both majors');
-    assert.equal(uninstall(s.options, s.deps).registered, false);
-    assert.equal(existsSync(plugin), false, 'uninstall removed the plugin');
-    assert.equal(existsSync(join(s.config, 'skills', 'hurry-up', 'SKILL.md')), false, 'uninstall removed the skill');
-  }
-);
+opencode2(` with Hurry Up: the limit is announced, each request is counted, the request finishes; uninstall is clean`, async (t, cli) => {
+  const s = await session(t, cli, 'HURRY UP 5m\nread TASK.md and summarize it.');
+  assert.equal(s.run.code, 0, s.run.out + s.run.err);
+  assert.equal(s.root.length, 2);
+  assert.match(s.text(s.root[0]), /HURRYUP: Active limit: 5m/, 'the announcement reaches the first request');
+  assert.ok(toolNames(s.root[0]).includes('hurryup_status'), 'the status tool is a top-level tool');
+  assert.ok(!s.root.some(b => toolNames(b).includes('hurryup_control')));
+  assert.match(s.text(s.root[1]), /Read me\./, 'the read ran');
+  const rows = s.rows();
+  assert.equal(rows.filter(r => r.kind === 'capture').length, 1);
+  assert.equal(rows.filter(r => r.kind === 'activation' && r.active).length, 1);
+  assert.equal(usage(rows).length, s.root.length, "each model request's usage is recorded");
+  assert.ok(
+    usage(rows).every(r => r.basis === 'exact'),
+    'from the steps OpenCode reports'
+  );
+  assert.equal(rows.filter(r => r.kind === 'finish').length, 1, "the execution's end finishes the request");
+  assert.ok(
+    rows.every(r => r.kind !== 'boundary' || r.allow),
+    'nothing was blocked'
+  );
+  assert.equal(status(s.options, s.deps).active, false);
+  const plugin = join(s.config, 'plugins', 'hurry-up.js');
+  assert.match(readFileSync(plugin, 'utf8'), /export default \{ id: 'hurry-up', server: .*, setup: /, 'one plugin file for both majors');
+  assert.equal(uninstall(s.options, s.deps).registered, false);
+  assert.equal(existsSync(plugin), false, 'uninstall removed the plugin');
+  assert.equal(existsSync(join(s.config, 'skills', 'hurry-up', 'SKILL.md')), false, 'uninstall removed the skill');
+});
 
-test(
-  `real OpenCode ${VERSION} with a helper through the subagent tool: attached, told it shares the limit, counted and finished`,
-  { skip },
-  async t => {
-    const s = await session(t, 'HURRY UP 5m\nuse a helper to read TASK.md.', { helper: true });
-    assert.equal(s.run.code, 0, s.run.out + s.run.err);
-    // The scripted call matches OpenCode's own subagent schema (not a guess).
-    const schema = s.root[0].tools.find(x => x.function?.name === 'subagent').function.parameters;
-    assert.deepEqual([...schema.required].sort(), ['agent', 'description', 'prompt']);
-    assert.ok(s.helpers.length >= 2 && s.helpers.every(b => s.text(b).includes('CHILDMARK')), 'the helper ran');
-    assert.match(s.text(s.helpers[0]), /You are a helper sharing the user's Hurry Up limit/);
-    const rows = s.rows(),
-      attach = rows.filter(r => r.kind === 'attach');
-    assert.equal(attach.length, 1);
-    const activation = rows.find(r => r.kind === 'activation'),
-      helperAgent = attach[0].participant;
-    assert.notEqual(helperAgent, activation.participant);
-    assert.ok(
-      rows.every(r => r.root === activation.root),
-      'every row belongs to the one root'
-    );
-    assert.ok(
-      rows.some(r => r.kind === 'boundary' && r.allow && r.eventId.startsWith('pre:')),
-      'the delegation was admitted'
-    );
-    const recorded = usage(rows);
-    assert.equal(
-      recorded.filter(r => r.participant === helperAgent).length,
-      s.helpers.length,
-      'each helper request is counted under the shared root'
-    );
-    assert.equal(recorded.filter(r => r.participant === activation.participant).length, s.root.length);
-    assert.equal(new Set(rows.filter(r => r.kind === 'finish').map(r => r.participant)).size, 2, 'both participants finish');
-    assert.equal(status(s.options, s.deps).active, false);
-  }
-);
+opencode2(` with a helper through the subagent tool: attached, told it shares the limit, counted and finished`, async (t, cli) => {
+  const s = await session(t, cli, 'HURRY UP 5m\nuse a helper to read TASK.md.', { helper: true });
+  assert.equal(s.run.code, 0, s.run.out + s.run.err);
+  // The scripted call matches OpenCode's own subagent schema (not a guess).
+  const schema = s.root[0].tools.find(x => x.function?.name === 'subagent').function.parameters;
+  assert.deepEqual([...schema.required].sort(), ['agent', 'description', 'prompt']);
+  assert.ok(s.helpers.length >= 2 && s.helpers.every(b => s.text(b).includes('CHILDMARK')), 'the helper ran');
+  assert.match(s.text(s.helpers[0]), /You are a helper sharing the user's Hurry Up limit/);
+  const rows = s.rows(),
+    attach = rows.filter(r => r.kind === 'attach');
+  assert.equal(attach.length, 1);
+  const activation = rows.find(r => r.kind === 'activation'),
+    helperAgent = attach[0].participant;
+  assert.notEqual(helperAgent, activation.participant);
+  assert.ok(
+    rows.every(r => r.root === activation.root),
+    'every row belongs to the one root'
+  );
+  assert.ok(
+    rows.some(r => r.kind === 'boundary' && r.allow && r.eventId.startsWith('pre:')),
+    'the delegation was admitted'
+  );
+  const recorded = usage(rows);
+  assert.equal(
+    recorded.filter(r => r.participant === helperAgent).length,
+    s.helpers.length,
+    'each helper request is counted under the shared root'
+  );
+  assert.equal(recorded.filter(r => r.participant === activation.participant).length, s.root.length);
+  assert.equal(new Set(rows.filter(r => r.kind === 'finish').map(r => r.participant)).size, 2, 'both participants finish');
+  assert.equal(status(s.options, s.deps).active, false);
+});
 
 // OpenCode publishes a step's usage after the next request's context hook has run: that request waits for it, so under a cost
 // limit no request is refused as unsettled and none is estimated.
-test(`real OpenCode ${VERSION} under a cost limit: each request is admitted after its predecessor's exact usage`, { skip }, async t => {
-  const s = await session(t, 'HURRY UP $5\nuse a helper to read TASK.md.', { helper: true });
+opencode2(` under a cost limit: each request is admitted after its predecessor's exact usage`, async (t, cli) => {
+  const s = await session(t, cli, 'HURRY UP $5\nuse a helper to read TASK.md.', { helper: true });
   assert.equal(s.run.code, 0, s.run.out + s.run.err);
   const rows = s.rows(),
     recorded = usage(rows);
@@ -328,35 +328,31 @@ test(`real OpenCode ${VERSION} under a cost limit: each request is admitted afte
 
 // An automatic compaction runs between the read's result and the next request: it is admitted as a model request, and its usage
 // (session.compaction.ended) is counted exactly under the request it served before that next request is admitted.
-test(
-  `real OpenCode ${VERSION}: an automatic compaction is admitted and counted from its report, before the next request`,
-  { skip },
-  async t => {
-    const s = await session(t, 'HURRY UP $5\nread TASK.md and summarize it.', { compact: true });
-    assert.equal(s.run.code, 0, s.run.out + s.run.err);
-    assert.equal(s.root.length, 2, 'the read, then the request after the compaction');
-    const rows = s.rows(),
-      models = rows.filter(r => r.kind === 'boundary' && r.eventId.startsWith('model:')),
-      recorded = usage(rows);
-    assert.equal(models.length, 3, 'two requests and the compaction were admitted');
-    assert.ok(
-      rows.every(r => r.kind !== 'boundary' || r.allow),
-      'nothing was refused'
-    );
-    assert.equal(recorded.length, 3, 'each request and the compaction are counted');
-    assert.ok(
-      recorded.every(r => r.basis === 'exact'),
-      'from what OpenCode reports'
-    );
-    assert.equal(recorded.filter(r => r.at < models[2].at).length, 2, 'the compaction is counted before the next request is admitted');
-    assert.equal(rows.filter(r => r.kind === 'finish').length, 1);
-    assert.equal(status(s.options, s.deps).active, false);
-  }
-);
+opencode2(`: an automatic compaction is admitted and counted from its report, before the next request`, async (t, cli) => {
+  const s = await session(t, cli, 'HURRY UP $5\nread TASK.md and summarize it.', { compact: true });
+  assert.equal(s.run.code, 0, s.run.out + s.run.err);
+  assert.equal(s.root.length, 2, 'the read, then the request after the compaction');
+  const rows = s.rows(),
+    models = rows.filter(r => r.kind === 'boundary' && r.eventId.startsWith('model:')),
+    recorded = usage(rows);
+  assert.equal(models.length, 3, 'two requests and the compaction were admitted');
+  assert.ok(
+    rows.every(r => r.kind !== 'boundary' || r.allow),
+    'nothing was refused'
+  );
+  assert.equal(recorded.length, 3, 'each request and the compaction are counted');
+  assert.ok(
+    recorded.every(r => r.basis === 'exact'),
+    'from what OpenCode reports'
+  );
+  assert.equal(recorded.filter(r => r.at < models[2].at).length, 2, 'the compaction is counted before the next request is admitted');
+  assert.equal(rows.filter(r => r.kind === 'finish').length, 1);
+  assert.equal(status(s.options, s.deps).active, false);
+});
 
 for (const mode of ['finish', 'stop-now'])
-  test(`real OpenCode ${VERSION} (${mode}): a limit that expired during the first request`, { skip }, async t => {
-    const s = await session(t, 'HURRY UP 1s\nread TASK.md and summarize it.', { mode, delayMs: 2000 });
+  opencode2(` (${mode}): a limit that expired during the first request`, async (t, cli) => {
+    const s = await session(t, cli, 'HURRY UP 1s\nread TASK.md and summarize it.', { mode, delayMs: 2000 });
     assert.equal(s.run.code, 0, s.run.out + s.run.err);
     assert.equal(s.root.length, 2, 'the run ends after one more request');
     const rows = s.rows(),
@@ -383,22 +379,18 @@ for (const mode of ['finish', 'stop-now'])
     assert.equal(status(s.options, s.deps).active, false);
   });
 
-test(
-  `real OpenCode ${VERSION1} runs the same installed plugin file (its server export): announced, counted, finished`,
-  { skip: skip1 },
-  async t => {
-    const s = await session(t, 'HURRY UP 5m\nread TASK.md and summarize it.', { v1: true });
-    assert.equal(s.run.code, 0, s.run.out + s.run.err);
-    assert.equal(s.root.length, 2);
-    assert.match(s.text(s.root[0]), /HURRYUP: Active limit: 5m/);
-    assert.match(s.text(s.root[1]), /Read me\./);
-    const rows = s.rows();
-    assert.equal(rows.filter(r => r.kind === 'activation' && r.active).length, 1);
-    assert.equal(usage(rows).length, s.root.length);
-    assert.equal(rows.filter(r => r.kind === 'finish').length, 1);
-    assert.equal(status(s.options, s.deps).active, false);
-  }
-);
+opencode1(` runs the same installed plugin file (its server export): announced, counted, finished`, async (t, cli) => {
+  const s = await session(t, cli, 'HURRY UP 5m\nread TASK.md and summarize it.', { v1: true });
+  assert.equal(s.run.code, 0, s.run.out + s.run.err);
+  assert.equal(s.root.length, 2);
+  assert.match(s.text(s.root[0]), /HURRYUP: Active limit: 5m/);
+  assert.match(s.text(s.root[1]), /Read me\./);
+  const rows = s.rows();
+  assert.equal(rows.filter(r => r.kind === 'activation' && r.active).length, 1);
+  assert.equal(usage(rows).length, s.root.length);
+  assert.equal(rows.filter(r => r.kind === 'finish').length, 1);
+  assert.equal(status(s.options, s.deps).active, false);
+});
 
 test('native OpenCode sandbox permits its disposable home and denies sibling writes', { skip: process.platform !== 'darwin' }, t => {
   const base = privateTemp('hurryup-opencode-policy-');

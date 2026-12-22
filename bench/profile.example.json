@@ -5,12 +5,12 @@
   "taskStore": "/absolute/external/trusted-tasks",
   "archive": "/absolute/external/hurry-up-0.x.tgz",
   "hosts": {
-    "codex": { "executable": "/absolute/bin/codex", "expectedVersion": "0.166.0", "route": "responses" },
-    "claude": { "executable": "/absolute/bin/claude", "expectedVersion": "2.1.281", "route": "messages" },
-    "opencode": { "executable": "/absolute/bin/opencode", "expectedVersion": "1.18.27", "route": "chat" },
+    "codex": { "executable": "/absolute/bin/codex", "expectedVersion": "0.177.3", "route": "responses" },
+    "claude": { "executable": "/absolute/bin/claude", "expectedVersion": "2.1.346", "route": "messages" },
+    "opencode": { "executable": "/absolute/bin/opencode", "expectedVersion": "1.19.6", "route": "chat" },
     "pi": {
       "executable": "/absolute/bin/pi",
-      "expectedVersion": "0.84.4",
+      "expectedVersion": "1.10.0",
       "route": "chat"
     },
     "grok": { "executable": "/absolute/bin/grok", "expectedVersion": "1.0.70", "route": "chat" }

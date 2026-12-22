@@ -56,6 +56,7 @@
     "test:pre-push": "node test/run-suite.mjs pre-push --concurrency=3",
     "test:windows-gate": "node test/run-suite.mjs windows-gate --concurrency=2",
     "test:bench": "node test/run-suite.mjs bench --concurrency=1",
+    "test:concurrency": "node test/run-suite.mjs concurrency --concurrency=1",
     "test:all": "node test/run-suite.mjs all --concurrency=1",
     "test:package": "node bench/package.mjs",
     "test:acceptance": "node test/run-suite.mjs acceptance",
@@ -63,7 +64,8 @@
     "test:installed": "node test/acceptance/installed.mjs",
     "test:archive-installed": "node test/acceptance/package-installed.mjs",
     "test:clean-offline": "node test/acceptance/clean-offline.mjs",
-    "bench": "node bench/native.mjs"
+    "bench": "node bench/native.mjs",
+    "bench:concurrency": "node bench/concurrency.mjs"
   },
   "dependencies": {
     "@clack/prompts": "1.9.0",

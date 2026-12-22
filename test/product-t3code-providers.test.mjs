@@ -1123,3 +1123,105 @@ for (const host of ['ag', 'claude', 'codex']) {
     }
   });
 }
+
+for (const linked of [false, true]) {
+  test(`Antigravity ACP routes a ${linked ? 'linked' : 'local'} agent wake before transcript delivery to a delegated Codex child`, async t => {
+    const f = server(t),
+      p = f.add('ag'),
+      child = f.add('codex');
+    f.db.thread('thread-a', { lineage: { parentThreadId: null, relationshipToParent: null } });
+    const event = {
+      conversationId: 'session-a',
+      workspacePaths: [f.cwd],
+      transcriptPath: join(f.cwd, 'transcript'),
+      artifactDirectoryPath: '/home/.gemini/antigravity-acp/brain/session'
+    };
+    const invoke = () => handle(p.c, { ...event, hook_event_name: 'PreInvocation', invocationNum: 0, initialNumSteps: 1 });
+    const text = 'Check the results.';
+    turn(f.db, { text, driver: p.driver, instance: p.instance });
+    write(event.transcriptPath, { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: text });
+    assert.deepEqual(await invoke(), {});
+    const original = p.c.require('session-a');
+    await handle(p.c, { ...event, hook_event_name: 'Stop', fullyIdle: true });
+    f.db.finish('run-1');
+    turn(f.db, {
+      run: 'wake',
+      ordinal: 2,
+      text: 'Review the result.',
+      createdBy: 'agent',
+      creationSource: 'mcp',
+      ...(linked ? { linkedSender: { threadId: 'sender', environmentId: 'remote' } } : { senderThreadId: 'sender' })
+    });
+    assert.deepEqual(await invoke(), {});
+    const args = { task, target: { providerInstanceId: 'codex' } };
+    assert.deepEqual(
+      await handle(p.c, { ...event, hook_event_name: 'PreToolUse', stepIdx: 2, toolCall: { name: 'mcp_t3-code_delegate_task', args } }),
+      {}
+    );
+    f.db.subagent({ id: 'sub', parent: 'thread-a', run: 'wake', child: 'thread-b', instance: child.instance });
+    turn(f.db, {
+      thread: 'thread-b',
+      native: 'session-b',
+      run: 'child',
+      text: task,
+      instance: child.instance,
+      driver: child.driver,
+      createdBy: 'agent',
+      creationSource: 'mcp',
+      senderThreadId: 'thread-a'
+    });
+    const accepted = await hook(child.c, {
+      hook_event_name: 'UserPromptSubmit',
+      session_id: 'session-b',
+      turn_id: 'first',
+      cwd: f.cwd,
+      prompt: task
+    });
+    assert.deepEqual(accepted, {});
+    assert.deepEqual(p.c.t3Run('thread-a', 'wake').root, original.root);
+    assert.equal(p.c.runtime.read(original.root), null);
+    assert.equal(child.c.runtime.read(child.c.require('session-b').root), null);
+  });
+}
+
+test('Antigravity ACP cannot assign an inter-thread wake to a superseded request', async t => {
+  const f = server(t),
+    p = f.add('ag');
+  f.start(p, 'Ordinary work.');
+  f.db.finish('run-1');
+  turn(f.db, { run: 'replacement', ordinal: 2, text: 'HURRY UP 5m' });
+  f.db.finish('replacement');
+  turn(f.db, { run: 'wake', ordinal: 3, text: 'Review the result.', createdBy: 'agent', creationSource: 'mcp', senderThreadId: 'sender' });
+  const wake = await t3Turn(p.c, { session_id: 'session-a', cwd: f.cwd }, 'session-a', { wake: true });
+  assert.equal(wake.from, undefined);
+  assert.equal(wake.issue != null || wake.block != null, true);
+  assert.equal(p.c.t3Run('thread-a', 'wake'), null);
+});
+
+for (const [condition, prompt, extra] of [
+  ['limited request', 'HURRY UP 1m', {}],
+  ['self-sent message', 'Ordinary work.', { senderThreadId: 'thread-a' }],
+  ['scheduled message', 'Ordinary work.', { scheduledTaskId: 'scheduled' }],
+  ['unidentified sender', 'Ordinary work.', { senderThreadId: undefined }]
+])
+  test('Antigravity ACP grants no promptless inter-thread route · ' + condition, async t => {
+    const f = server(t),
+      p = f.add('ag');
+    const b = f.start(p, prompt);
+    const before = p.c.runtime.receipt(b.root);
+    f.db.finish('run-1');
+    turn(f.db, {
+      run: 'wake',
+      ordinal: 2,
+      text: 'HURRY UP OFF',
+      createdBy: 'agent',
+      creationSource: 'mcp',
+      senderThreadId: 'sender',
+      ...extra
+    });
+    const wake = await t3Turn(p.c, { session_id: 'session-a', cwd: f.cwd }, 'session-a', { wake: true });
+    assert.equal(wake.from, undefined);
+    assert.ok(wake.issue || wake.block);
+    assert.equal(p.c.t3Run('thread-a', 'wake'), null);
+    assert.deepEqual(p.c.runtime.receipt(b.root), before);
+  });
