@@ -709,6 +709,31 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
     const helper = pendingHelper(c, input, message);
     if (helper) return helper;
   }
+  // ACP can wake an idle parent before the inter-thread message appears
+  // in its transcript. Publish only the new run route for the proven prior
+  // unlimited root. Never treat the absent prompt as a relay or a user edit.
+  if (
+    wake &&
+    host === 'antigravity' &&
+    input.prompt === undefined &&
+    kind === 'agent' &&
+    !child &&
+    !holder &&
+    receipt &&
+    !receipt.state &&
+    !receipt.hostIssue &&
+    !receipt.commandIssue &&
+    current.t3?.thread === thread.thread &&
+    current.t3.instance === thread.instance &&
+    found.previous &&
+    directMessage(message)
+  ) {
+    const body = relayBody(message);
+    if (body && body.senderThreadId !== thread.thread) {
+      const prior = c.t3Root(thread.thread, found.previous);
+      if (prior && hash(prior) === hash(current)) return { kind: 'continue', t3: { ...t3, request: current.t3.request }, from: current };
+    }
+  }
   if (!sameText(input.prompt, message) && !sameText(input.prompt, relayBody(message)))
     return { issue: T3_ISSUES.message, ...(kind ? { recorded: true, t3 } : {}) };
   // The user's answer to Hurry Up's question may come in another native session than the request's, as a continuing turn may:

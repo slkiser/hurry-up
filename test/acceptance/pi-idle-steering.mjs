@@ -14,7 +14,7 @@ import { piToolApi } from '../pi-tools.mjs';
 if (process.argv[2] === '--inside') {
   const sdk = process.argv[3],
     version = JSON.parse(fs.readFileSync(path.join(sdk, 'package.json'))).version;
-  assert.ok(['0.84.4', '0.86.1', '1.0.0', '1.3.0', '1.4.0', '1.5.0'].includes(version));
+  assert.ok(version === '0.86.1' || contract('pi').versions.includes(version));
   const { AgentSession } = await import(pathToFileURL(path.join(sdk, 'dist/core/agent-session.js')));
   const queue = [],
     appended = [],

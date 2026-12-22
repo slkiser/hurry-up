@@ -9,7 +9,7 @@ import { fakeProvider } from '../bench/fake-provider.mjs';
 import { gateway } from '../bench/gateway.mjs';
 import { launch, descendantsOutlive } from '../bench/process.mjs';
 import { profile } from './bench-helpers.mjs';
-import { pinnedCLI } from './pinned-cli.mjs';
+import { pinnedPackage } from './pinned-cli.mjs';
 import { NPM_CLIS } from './acceptance/install-bench-clis.mjs';
 
 // A provider can accept a stream, then fail it. Allow time for processes the CLI started to exit.
@@ -29,18 +29,13 @@ test('helpers that finish shutting down just after the CLI exits are not a bench
 });
 
 // A checkout may keep a newer exact pin alongside an older default copy.
-for (const copy of ['codex', 'codex-0.147.0']) {
+for (const copy of ['codex', 'codex-0.166.0', 'codex-0.147.0']) {
   const version = NPM_CLIS[copy].version;
-  const executable = [...new Set([copy, `codex-${version}`])]
-    .map(dir => pinnedCLI(dir, 'node_modules/@openai/codex/bin/codex.js'))
-    .find(file => {
-      if (!fs.existsSync(file)) return false;
-      const pkg = path.join(path.dirname(file), '..', 'package.json');
-      return fs.existsSync(pkg) && JSON.parse(fs.readFileSync(pkg, 'utf8')).version === version;
-    });
+  const pkg = pinnedPackage('codex', version, '@openai/codex');
+  const executable = pkg && path.join(pkg, 'bin', 'codex.js');
   test(
     `real Codex ${version} exits on a failed provider stream; the gateway names the failure and its helpers exit by themselves`,
-    { skip: !executable && `Codex ${version} is not installed under .bench-local` },
+    { skip: (!executable || !fs.existsSync(executable)) && `Codex ${version} is not installed under .bench-local` },
     async t => {
       const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'bench-provider-failure-'));
       t.after(() => fs.rmSync(root, { recursive: true, force: true }));

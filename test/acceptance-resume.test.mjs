@@ -25,11 +25,14 @@ async function planned(t) {
   const fixtureRepo = path.join(root, 'fixture-repo');
   fs.mkdirSync(fixtureRepo);
   fs.writeFileSync(path.join(fixtureRepo, 'package.json'), '{"name":"race-fixture","private":true,"version":"0.0.0"}');
-  fs.writeFileSync(path.join(root, 'cli-version.txt'), '0.147.0');
+  fs.writeFileSync(path.join(root, 'cli-version.txt'), p.hosts.codex.expectedVersion);
   const launcher = fs.readFileSync(p.hosts.codex.executable, 'utf8');
   fs.writeFileSync(
     p.hosts.codex.executable,
-    launcher.replace("codex:'0.147.0'", "codex:fs.readFileSync(new URL('./cli-version.txt',import.meta.url),'utf8').trim()")
+    launcher.replace(
+      `codex:'${p.hosts.codex.expectedVersion}'`,
+      "codex:fs.readFileSync(new URL('./cli-version.txt',import.meta.url),'utf8').trim()"
+    )
   );
   fakeArchive(p.archive);
   // This archive is a dependency-free fake host fixture. Seed only its empty

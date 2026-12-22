@@ -49,7 +49,13 @@ export function discoverSuites(names = readdirSync(import.meta.dirname)) {
     .filter(name => name.endsWith('.test.mjs'))
     .sort()
     .map(name => `test/${name}`);
-  const suites = { all, product: [], bench: [], acceptance: all.filter(file => file.startsWith('test/acceptance-')) };
+  const suites = {
+    all,
+    product: [],
+    bench: [],
+    concurrency: all.filter(file => file.startsWith('test/bench-concurrency')),
+    acceptance: all.filter(file => file.startsWith('test/acceptance-'))
+  };
   for (const file of all) {
     const isProduct = product.has(file) || file.startsWith('test/product-');
     const isBench = bench.has(file) || file.startsWith('test/bench-');

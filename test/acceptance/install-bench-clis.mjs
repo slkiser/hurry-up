@@ -58,28 +58,57 @@ export function checkExceptionUnchanged(workspaceText, entries) {
 // so no lifecycle script runs; the binary is the same published artifact. JavaScript CLIs use
 // their package entry file directly (run with this Node), so the bench hashes the real entry.
 const platform = `${process.platform === 'win32' ? 'win32' : process.platform}-${process.arch}`;
+// The default copies follow the newest versions with checked contracts. Older copies below remain available for compatibility
+// regressions, while these defaults keep new bench plans on current tested CLIs.
+export const CURRENT_CLI_PINS = Object.freeze({
+  codex: '0.177.3',
+  claude: '2.1.346',
+  opencode: '1.19.6',
+  opencode2: '2.5.1',
+  pi: '1.10.0',
+  grok: '1.0.70'
+});
 export const NPM_CLIS = Object.freeze({
-  codex: { version: '0.166.0', dependencies: { '@openai/codex': '0.166.0' }, executable: 'node_modules/@openai/codex/bin/codex.js' },
-  // The newest and the oldest checked Codex versions, side by side (the newest in codex/, as the bench profiles expect).
+  codex: {
+    version: CURRENT_CLI_PINS.codex,
+    dependencies: { '@openai/codex': CURRENT_CLI_PINS.codex },
+    executable: 'node_modules/@openai/codex/bin/codex.js'
+  },
+  // Keep historical copies alongside each current pin for compatibility checks.
   'codex-0.147.0': {
     version: '0.147.0',
     dependencies: { '@openai/codex': '0.147.0' },
     executable: 'node_modules/@openai/codex/bin/codex.js'
   },
+  'codex-0.166.0': {
+    version: '0.166.0',
+    dependencies: { '@openai/codex': '0.166.0' },
+    executable: 'node_modules/@openai/codex/bin/codex.js'
+  },
   claude: {
+    version: CURRENT_CLI_PINS.claude,
+    dependencies: { [`@anthropic-ai/claude-code-${platform}`]: CURRENT_CLI_PINS.claude },
+    executable: `node_modules/@anthropic-ai/claude-code-${platform}/claude`
+  },
+  'claude-2.1.316': {
     version: '2.1.316',
     dependencies: { [`@anthropic-ai/claude-code-${platform}`]: '2.1.316' },
     executable: `node_modules/@anthropic-ai/claude-code-${platform}/claude`
   },
   opencode: {
+    version: CURRENT_CLI_PINS.opencode,
+    dependencies: { [`opencode-${platform.replace('win32', 'windows')}`]: CURRENT_CLI_PINS.opencode },
+    executable: `node_modules/opencode-${platform.replace('win32', 'windows')}/bin/opencode`
+  },
+  'opencode-1.19.4': {
     version: '1.19.4',
     dependencies: { [`opencode-${platform.replace('win32', 'windows')}`]: '1.19.4' },
     executable: `node_modules/opencode-${platform.replace('win32', 'windows')}/bin/opencode`
   },
   // OpenCode 2 (npm @opencode/cli; the same native-binary layout under @opencode/cli-<platform>).
   opencode2: {
-    version: '2.2.5',
-    dependencies: { [`@opencode/cli-${platform.replace('win32', 'windows')}`]: '2.2.5' },
+    version: CURRENT_CLI_PINS.opencode2,
+    dependencies: { [`@opencode/cli-${platform.replace('win32', 'windows')}`]: CURRENT_CLI_PINS.opencode2 },
     executable: `node_modules/@opencode/cli-${platform.replace('win32', 'windows')}/bin/opencode`
   },
   // The default copy (opencode2/, which the bench profiles use) is the newest checked version; the versioned copies are the
@@ -95,6 +124,11 @@ export const NPM_CLIS = Object.freeze({
     executable: `node_modules/@opencode/cli-${platform.replace('win32', 'windows')}/bin/opencode`
   },
   pi: {
+    version: CURRENT_CLI_PINS.pi,
+    dependencies: { '@earendil-works/pi-coding-agent': CURRENT_CLI_PINS.pi },
+    executable: 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
+  },
+  'pi-0.84.4': {
     version: '0.84.4',
     dependencies: { '@earendil-works/pi-coding-agent': '0.84.4' },
     executable: 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'

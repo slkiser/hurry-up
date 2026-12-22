@@ -7,10 +7,13 @@ import { external, fingerprint, ignoredLocal } from '../bench/util.mjs';
 import { executableIdentity } from '../bench/profile.mjs';
 import { codeFingerprint } from './acceptance/fingerprint.mjs';
 import zlib from 'node:zlib';
-import { temporary, REPO, profile, fakeExecutable } from './bench-helpers.mjs';
+import { temporary, REPO, profile, fakeExecutable, FAKE_VERSIONS } from './bench-helpers.mjs';
 import { BENCH_LOCAL_CLIS, benchLocalExecutable, insideBenchLocal, inspectHost } from '../bench/hosts.mjs';
 import { createPlan } from '../bench/plan.mjs';
-import { NPM_CLIS, BINARY_CLIS } from './acceptance/install-bench-clis.mjs';
+import { pinnedPackage } from './pinned-cli.mjs';
+import { EXPECTED } from './acceptance/plan-run-fixture.mjs';
+import { contract } from '../integrations/registry.mjs';
+import { NPM_CLIS, BINARY_CLIS, CURRENT_CLI_PINS } from './acceptance/install-bench-clis.mjs';
 
 function fakeRepo(root, ignore = '.bench-local/\nreferences/\n') {
   const repo = path.join(root, 'repo');
@@ -172,4 +175,43 @@ test("bench CLIs come from the checkout's .bench-local copies, never from PATH",
     }).sessions.flatMap(s => s.blockers);
   assert.ok(blockers(false).includes('cli-outside-bench-local'));
   assert.ok(!blockers(true).includes('cli-outside-bench-local'));
+});
+
+test('plan fixtures, fake launchers and the example profile agree with the checked bench pins', () => {
+  const example = JSON.parse(fs.readFileSync(path.join(REPO, 'bench/profile.example.json'), 'utf8'));
+  assert.deepEqual(EXPECTED, FAKE_VERSIONS);
+  assert.deepEqual(Object.fromEntries(Object.entries(example.hosts).map(([host, spec]) => [host, spec.expectedVersion])), EXPECTED);
+  for (const [copy, version] of Object.entries(CURRENT_CLI_PINS)) {
+    const host = copy === 'opencode2' ? 'opencode' : copy;
+    const versions = contract(host).versions;
+    if (copy === 'grok') {
+      assert.ok(versions.includes(version));
+      assert.equal(BENCH_LOCAL_CLIS.grok, 'grok/grok-' + version);
+      assert.ok(Object.values(BINARY_CLIS.grok.versions[version]).every(hash => /^[0-9a-f]{64}$/.test(hash)));
+    } else {
+      assert.equal(version, copy === 'opencode' ? versions.findLast(v => v.startsWith('1.')) : versions.at(-1));
+      assert.equal(NPM_CLIS[copy].version, version);
+      assert.deepEqual(Object.values(NPM_CLIS[copy].dependencies), [version]);
+    }
+  }
+  for (const name of ['codex-0.147.0', 'codex-0.166.0', 'claude-2.1.316', 'opencode-1.19.4', 'opencode2-2.2.5', 'pi-0.84.4'])
+    assert.equal(NPM_CLIS[name].version, name.split('-')[1]);
+});
+
+test('native loops find the exact package even when the default copy predates a pin change', t => {
+  const base = temporary(t),
+    name = '@earendil-works/pi-coding-agent';
+  const install = (copy, version) => {
+    const dir = path.join(base, copy, 'node_modules', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version }));
+    return dir;
+  };
+  const old = install('pi', '0.84.4');
+  assert.equal(pinnedPackage('pi', '0.84.4', name, base), old);
+  assert.equal(pinnedPackage('pi', '1.10.0', name, base), null);
+  const current = install('pi-1.10.0', '1.10.0');
+  assert.equal(pinnedPackage('pi', '1.10.0', name, base), current);
+  install('pi-1.10.0', '1.5.0');
+  assert.equal(pinnedPackage('pi', '1.10.0', name, base), null);
 });

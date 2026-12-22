@@ -13,7 +13,7 @@ import { createPlan, planDigest } from '../bench/plan.mjs';
 import { hash } from '../bench/util.mjs';
 import { main } from '../bench/native.mjs';
 import { fakeProvider } from '../bench/fake-provider.mjs';
-import { temporary, profile, REPO, fakeArchive, fakeExecutable, fakeAllHosts } from './bench-helpers.mjs';
+import { FAKE_VERSIONS, temporary, profile, REPO, fakeArchive, fakeExecutable, fakeAllHosts } from './bench-helpers.mjs';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // Match the approved drain window while cancellation writes filesystem-backed observations.
@@ -291,7 +291,7 @@ test('bench public settlement plan/run retains the approved bound without promot
   p.limits.cellWallMs = 10000;
   p.routes.approved.protocol = 'chat-completions';
   p.routes.approved.baseURL = upstream.baseURL;
-  p.hosts.opencode = { executable: fakeExecutable(root, 'opencode'), expectedVersion: '1.18.27', route: 'approved' };
+  p.hosts.opencode = { executable: fakeExecutable(root, 'opencode'), expectedVersion: FAKE_VERSIONS.opencode, route: 'approved' };
   fakeAllHosts(root, p, 'approved');
   fakeArchive(p.archive);
   const file = path.join(root, 'profile.json'),
@@ -367,6 +367,10 @@ test('bench settlement plans expose bounded scenarios and bind bounds into conse
     plan.sessions.filter(s => s.scenario === 'late-settlement').every(s => s.topology === 'orchestrator'),
     true
   );
+  assert.ok(
+    plan.sessions.find(s => s.scenario === 'late-settlement').blockers.includes('checked-background-settlement-binding-unavailable')
+  );
+  assert.ok(plan.warnings.some(w => w.includes('Late settlement is unsupported')));
   const changed = structuredClone(plan);
   changed.sessions[0].settlementWaitMs++;
   assert.notEqual(planDigest(changed), plan.digest);

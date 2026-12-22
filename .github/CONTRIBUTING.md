@@ -24,6 +24,13 @@ or list the filename in `test/run-suite.mjs`.
 
 `pnpm run test:all` runs both suites.
 
+### Concurrency and performance inventory
+
+`pnpm run test:concurrency` runs the four deterministic Tier 1–4 files. The suite covers virtual-clock traces, adapter
+contracts, pairwise and targeted three-way isolation, multiprocess races, crash recovery and capacity assertions.
+`pnpm run bench:concurrency` prints the 16-cell capacity measurements as JSON. `pnpm test:bench` includes the same files
+through the `bench-` prefix. The inventory and command details are in [`docs/concurrency.md`](../docs/concurrency.md).
+
 Some tests drive real Pi, Grok Build and Antigravity CLI agent loops with a scripted model. They run when the pinned copies exist locally. On macOS, the kernel confines Grok Build and Antigravity to a local fake model, so neither needs a provider account. Install the pinned copies into the git-ignored `.bench-local/cli/` folder with the command below. Antigravity's installer serves only its latest build, so supply pinned Antigravity binaries separately under `agy/<version>/antigravity`.
 
 ```sh
