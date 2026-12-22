@@ -1,4 +1,5 @@
 import { decodeRollout, rolloutMeta } from './codex-rollout.mjs';
+import { cleanupBindings } from './common.mjs';
 import { lstatSync } from 'node:fs';
 import { check, hash, id } from '../src/value.mjs';
 import { timeLeft } from '../src/store.mjs';
@@ -775,7 +776,6 @@ function working(c, helper) {
   return who?.active && helper.epoch === (who.epoch ?? 0)
     ? {
         epoch: who.epoch ?? 0,
-        controlGeneration: state.controlGeneration ?? 0,
         inflight: Object.entries(state.inflight ?? {})
           .filter(([, agent]) => agent === helper.agent)
           .map(([activity]) => activity)
@@ -790,7 +790,7 @@ function working(c, helper) {
 async function retire(c, helper, identity, rollout, now, snapshot) {
   await readCodexHelper(c, helper, rollout, snapshot ? { snapshot } : {});
   await c.settleInflight(helper, identity, { only: now.inflight });
-  c.finish(helper, identity, { epoch: now.epoch, controlGeneration: now.controlGeneration });
+  c.finish(helper, identity, { epoch: now.epoch });
 }
 // A helper's session file, read once: { records, identity, size, last }, or { error }. With `ending` (an interrupt
 // Codex reported sent to a running helper) it is re-read every 20 ms, within the hook's time budget (at most about 2 s), while
@@ -872,6 +872,7 @@ async function reconcileFamily(c, binding, { closing } = {}) {
     entries = new Map(Object.entries(list).map(([agent, entry]) => [agent, entryOf(entry)]));
   for (const [agent, person] of Object.entries(c.runtimeFor(binding).read(binding.root)?.people ?? {}))
     if (person.parent && person.active && !entries.has(agent)) entries.set(agent, {});
+  const forCleanup = cleanupBindings(binding);
   const due = [],
     gone = [];
   for (const [agent, entry] of entries) {
@@ -880,7 +881,7 @@ async function reconcileFamily(c, binding, { closing } = {}) {
     const helper = c.lookup(c.localAgent(agent));
     if (!nativeHelper(helper, family)) {
       if (Object.hasOwn(list, agent)) gone.push(agent);
-    } else if (!quiet || c.active(helper)) due.push({ helper, entry });
+    } else if (!quiet || c.active(helper)) due.push({ helper: forCleanup(helper), entry });
   }
   const depth = helper => {
     try {

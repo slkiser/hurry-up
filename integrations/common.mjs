@@ -348,14 +348,35 @@ function commandIssue(binding, receipt) {
     ? issue.message
     : null;
 }
-// Transcript replay can copy a binding. Keep the authority to finish local to
-// this one hook, including its copies, without refreshing from a later receipt.
-const finalControl = Symbol('final accounting');
-export function finalAccounting(binding) {
-  return { ...binding, [finalControl]: { generation: binding.controlGeneration } };
+// The binding's public generation is its ingress snapshot. Keep a limit crossing
+// local to the binding that caused it. A later lookup or an independent copy
+// must not inherit permission to finish from another callback.
+const controls = new WeakMap();
+const generation = binding => controls.get(binding)?.generation ?? binding.controlGeneration;
+function control(binding) {
+  if (!controls.has(binding)) controls.set(binding, { generation: binding.controlGeneration });
+  return controls.get(binding);
 }
 function carryControl(binding, result) {
-  if (binding[finalControl] && result.advancedControl !== undefined) binding[finalControl].generation = result.advancedControl;
+  if (result.advancedControl !== undefined) control(binding).generation = result.advancedControl;
+}
+// Settlement and transcript replay take snapshots before awaiting. Only these
+// explicit copies share the caller's control, retaining their own agent and epoch.
+export function accountingCopy(owner, binding = owner) {
+  const copy = { ...binding };
+  controls.set(copy, control(owner));
+  return copy;
+}
+// One cleanup can cover several independent runs. Within a run, the first
+// participant to trigger a limit advances the remaining finishes in this pass.
+export function cleanupBindings(root) {
+  const runs = new Map();
+  return binding => {
+    if (root && root.runId === binding.runId) return accountingCopy(root, binding);
+    const key = hash([binding.root, binding.runId, generation(binding)]);
+    if (!runs.has(key)) runs.set(key, binding);
+    return accountingCopy(runs.get(key), binding);
+  };
 }
 
 export class Controller {
@@ -636,7 +657,10 @@ export class Controller {
           return 0; /* Unreadable root. */
         }
       };
-      const open = [...(this.local?.values() ?? [])].filter(b => this.active(b)).sort((a, b) => depth(b) - depth(a));
+      const open = [...(this.local?.values() ?? [])]
+        .filter(b => this.active(b))
+        .map(cleanupBindings())
+        .sort((a, b) => depth(b) - depth(a));
       for (const binding of open)
         try {
           const identity = hash([label, binding.agent, binding.turn]);
@@ -1291,7 +1315,7 @@ export class Controller {
     const result = this.runtimeFor(binding).event(binding.root, {
       runId: binding.runId,
       epoch: binding.epoch,
-      controlGeneration: binding.controlGeneration,
+      controlGeneration: generation(binding),
       ...event,
       agent: binding.agent
     });
@@ -1301,7 +1325,7 @@ export class Controller {
     return result;
   }
   async dispatchEvent(binding, event, driver) {
-    binding = { ...binding };
+    binding = { ...binding, controlGeneration: generation(binding) };
     return dispatch(
       this.runtimeFor(binding),
       binding.root,
@@ -1362,8 +1386,10 @@ export class Controller {
     if (!this.replaced(binding)) this.seenHost(binding);
     event = this.scopedEvent(binding, event);
     const result = await this.dispatchEvent(binding, { ...event, type: 'boundary' }, driver);
-    if (result.state && !result.stale && result.state.people[binding.agent]?.epoch === binding.epoch)
+    if (result.state && !result.stale && result.state.people[binding.agent]?.epoch === binding.epoch) {
       binding.controlGeneration = result.state.controlGeneration ?? 0;
+      controls.delete(binding);
+    }
     this.observe('boundary', binding, {
       eventId: event.id,
       allow: result.allow,
@@ -1818,11 +1844,7 @@ export class Controller {
     this.finish(previous, identity, { superseded: true });
   }
   // Destructive callbacks always use the execution captured before any await.
-  finish(
-    binding,
-    identity,
-    { epoch = binding.epoch, controlGeneration = binding[finalControl]?.generation ?? binding.controlGeneration, superseded = false } = {}
-  ) {
+  finish(binding, identity, { epoch = binding.epoch, controlGeneration = generation(binding), superseded = false } = {}) {
     const eventId = epoch ? `finish:${identity}:${epoch}` : `finish:${identity}`,
       result = this.event(binding, { id: eventId, type: 'finish', epoch, controlGeneration });
     if (result.stale) return result;
@@ -1834,7 +1856,7 @@ export class Controller {
   // as in flight and stays unknown. Either way it no longer holds the participant open. options.only: settle only these
   // requests (those in flight when the caller found the participant's work over).
   async settleInflight(binding, identity, { only } = {}) {
-    binding = { ...binding };
+    binding = accountingCopy(binding);
     for (const [activity, agent] of Object.entries(this.runtimeFor(binding).read(binding.root)?.inflight ?? {})) {
       if (agent !== binding.agent || (only && !only.includes(activity))) continue;
       const registered = this.runtimeFor(binding).read(binding.root).activities?.[activity];
@@ -1887,7 +1909,7 @@ export class Controller {
   // Finishes every still-active helper under this root participant, deepest first, after settling its in-flight requests.
   async endHelpers(root, identity) {
     const state = this.runtimeFor(root).read(root.root);
-    const sameExecution = s => (s?.people[root.agent]?.epoch ?? 0) === root.epoch && (s?.controlGeneration ?? 0) === root.controlGeneration;
+    const sameExecution = s => (s?.people[root.agent]?.epoch ?? 0) === root.epoch && (s?.controlGeneration ?? 0) === generation(root);
     if (!state || !sameExecution(state)) return;
     const under = agent => {
       let cur = agent,
@@ -1906,9 +1928,17 @@ export class Controller {
       .filter(([agent, person]) => agent !== root.agent && person.active && under(agent))
       .sort((a, b) => under(b[0]) - under(a[0]));
     for (const [agent, person] of helpers) {
-      const child = this.lookup(this.localAgent(agent));
+      const binding = this.lookup(this.localAgent(agent));
       // A T3 Code delegated task runs in its own CLI process and keeps running.
-      if (!child || hash(child.root) !== hash(root.root) || child.t3 || person.epoch !== child.epoch) continue;
+      if (
+        !binding ||
+        binding.runId !== root.runId ||
+        hash(binding.root) !== hash(root.root) ||
+        binding.t3 ||
+        person.epoch !== binding.epoch
+      )
+        continue;
+      const child = accountingCopy(root, binding);
       await this.settleInflight(child, identity);
       if (!sameExecution(this.runtimeFor(root).read(root.root))) return;
       this.finish(child, hash([identity, agent]));

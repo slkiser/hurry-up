@@ -582,6 +582,7 @@ export function reduce(original, event) {
   if (
     newer ||
     (terminal && (staleEpoch || staleControl)) ||
+    (event.type === 'stop-attempt' && event.controlGeneration !== undefined && staleControl) ||
     (['boundary', 'stop-attempt', 'tool-outcome', 'attach'].includes(event.type) && event.epoch !== undefined && staleEpoch) ||
     (event.type === 'resume' &&
       ((event.controlGeneration !== undefined && staleControl) ||
@@ -920,7 +921,7 @@ export function reduce(original, event) {
     stops,
     duplicate: false,
     // Only the event that crossed the limit can carry its new control
-    // generation into the rest of the same terminal hook.
+    // generation into the rest of the same execution's finalization.
     ...(!original.triggered && s.triggered && !staleEpoch && !staleControl ? { advancedControl: s.controlGeneration } : {}),
     cost,
     values: v,

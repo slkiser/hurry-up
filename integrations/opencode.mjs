@@ -82,7 +82,13 @@ export async function setupPlugin(ctx, configFile, options = {}) {
   // order: the event's place in the stream, for a use an event reports (two events of one millisecond keep their order).
   const use = (session, binding, at = Date.now(), order = null) => {
     const m = used.get(session) ?? used.set(session, new Map()).get(session);
-    m.set(hash([binding.root, binding.agent]), { binding, at, order });
+    const key = hash([binding.root, binding.agent]);
+    // Delivery may be published after the model hook. Keep the binding that
+    // will receive the step's usage when both name the same execution.
+    const sent = m.get(key)?.binding;
+    if (order !== null && sent && sent.runId === binding.runId && sent.epoch === binding.epoch && sent.turn === binding.turn)
+      binding = sent;
+    m.set(key, { binding, at, order });
   };
   // The latest user message names the request; one OpenCode wrote itself (a background helper's result) continues the
   // session's latest request. A request or helper that already finished works on under it again.

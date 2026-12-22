@@ -3,7 +3,7 @@ import { isAbsolute, join, dirname, basename } from 'node:path';
 import { check, hash, id } from '../src/value.mjs';
 import { safePath } from '../src/store.mjs';
 import { limited } from '../src/runtime.mjs';
-import { emptyTokens, exclusiveTokens } from './common.mjs';
+import { accountingCopy, emptyTokens, exclusiveTokens } from './common.mjs';
 import { decodeRollout, startsTurn } from './codex-rollout.mjs';
 
 /** Where the turn a Codex helper started in is kept when its binding was made before it started. */
@@ -719,7 +719,7 @@ async function replaySessions(c, binding, turns, env, receipt) {
   if (!list) return;
   for (const { session, path } of list) {
     if (session === binding.session) continue;
-    const prior = { ...binding, session, billingSession: session };
+    const prior = accountingCopy(binding, { ...binding, session, billingSession: session });
     try {
       const parsed = await ingest(c, prior, path, turns, env, receipt);
       if (parsed.observations.length) continue;
@@ -758,7 +758,7 @@ export async function syncTranscript(c, binding, input, { env = process.env } = 
   ) {
     rememberSession(c, binding, input.transcript_path);
     // Each native transcript's first response covers a different session start.
-    binding = { ...binding, billingSession: binding.session };
+    binding = accountingCopy(binding, { ...binding, billingSession: binding.session });
     if (!c.replaced(binding)) await replaySessions(c, binding, turns, env, receipt);
   }
   const expectation = input.tool_use_id
@@ -828,11 +828,11 @@ export async function syncTranscript(c, binding, input, { env = process.env } = 
       if (person.role !== 'child' || person.parent !== binding.agent || person.active) continue;
       // A T3 Code delegated task reads its own session's transcript in its own hooks.
       const child = c.lookup(c.localAgent(agent));
-      if (child?.parent === binding.agent && !child.t3)
+      if (child?.parent === binding.agent && child.runId === binding.runId && !child.t3)
         try {
           await ingest(
             c,
-            child,
+            accountingCopy(binding, child),
             claudeChildPath(input.transcript_path, child.session),
             turns,
             env,

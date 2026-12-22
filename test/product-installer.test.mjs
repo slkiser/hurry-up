@@ -224,10 +224,10 @@ test('installer retains explicit pricing mappings and refuses removal with unset
     directory = join(deps.env.HURRYUP_HOME, 'installations', installed.installationId);
   const configuration = JSON.parse(readFileSync(join(directory, 'installation.json'), 'utf8'));
   assert.deepEqual(configuration.pricingMap, options.pricingMap);
-  const { Controller, finalAccounting } = await import('../integrations/common.mjs');
+  const { Controller } = await import('../integrations/common.mjs');
   const time = clock();
   const c = new Controller(configuration, { now: () => ({ ...time }) });
-  const b = finalAccounting(c.receive('session', 'turn', 'HURRYUP 1s'));
+  const b = c.receive('session', 'turn', 'HURRYUP 1s');
   // macOS can report a whole second of uptime across a single millisecond of wall time.
   time.wall += 1;
   time.mono += 1000;

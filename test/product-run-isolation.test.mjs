@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { handle as copilot } from '../integrations/copilot.mjs';
+import { handle as antigravity } from '../integrations/antigravity.mjs';
+import { handle as grok } from '../integrations/grok.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deterministicFixture, controllerConfig, testDirectory, isolateConfig, testClock } from './product-harness.mjs';
 import { dispatch, invalidateControl } from '../src/runtime.mjs';
 
-function fixture(t, host = 'opencode') {
+function fixture(t, host = 'opencode', prompt = 'HURRY UP 1m kill') {
   const dir = testDirectory(t, 'isolated-runs-');
   isolateConfig(t, dir, true);
   const clock = testClock();
@@ -17,7 +19,7 @@ function fixture(t, host = 'opencode') {
   const make = () => new Controller(config, { now: clock.now });
   const c = make();
   c.t3Found = null;
-  const a = c.receive('root', 'first', 'HURRY UP 1m kill');
+  const a = c.receive('root', 'first', prompt);
   return { c, a, make, ...clock };
 }
 
@@ -190,6 +192,112 @@ test('another process cannot reassign a native session while its abort is outsta
     beginSessionAbort(c, a.root, claim, () => assert.fail()),
     false
   );
+});
+
+for (const [host, handle, stop] of [
+  ['copilot', copilot, { hookEventName: 'agentStop', sessionId: 'root' }],
+  ['antigravity', antigravity, { hook_event_name: 'Stop', conversationId: 'root', terminationReason: 'NO_TOOL_CALL' }],
+  ['grok', grok, { hookEventName: 'Stop', sessionId: 'root', reason: 'end_turn' }],
+  ['cursor', grok, { hook_event_name: 'stop', conversation_id: 'root', status: 'completed' }]
+])
+  test(`${host} finishes when the persistent stop attempt first observes expiry`, async t => {
+    const { c, a, advance } = fixture(t, host, 'PERSIST 1m');
+    assert.equal(c.runtime.read(a.root).intent.persistent, true);
+    advance(61000);
+    await handle(c, stop);
+    const state = c.runtime.read(a.root);
+    assert.ok(Object.keys(state.events).some(id => id.startsWith('stop-attempt:')));
+    assert.equal(state.triggered, true);
+    assert.equal(state.people[a.agent].active, false);
+  });
+
+for (const path of ['supersede', 'teardownNow', 'endHelpers'])
+  test(`${path} finishes all participants when settling a request first observes expiry`, async t => {
+    const { c, a, advance } = fixture(t, 'opencode', 'HURRY UP 1m');
+    const last = path === 'supersede' ? a : c.attach(c.attach(a, 'child'), 'leaf');
+    await c.expect(last, 'outstanding');
+    advance(61000);
+    if (path === 'supersede') await c.supersede(a.session, 'next');
+    else if (path === 'teardownNow') c.teardownNow();
+    else {
+      await c.endHelpers(a, 'exit');
+      c.finish(a, 'exit');
+    }
+    const state = c.runtime.read(a.root);
+    assert.equal(state.triggered, true);
+    assert.deepEqual(state.inflight, {});
+    assert.deepEqual(
+      Object.keys(state.people).filter(agent => state.people[agent].active),
+      []
+    );
+  });
+
+test('Claude SessionEnd finishes after helper settlement first observes expiry', async t => {
+  const { c, a, advance } = fixture(t, 'claude', 'HURRY UP 1m');
+  const child = c.attach(a, 'child');
+  await c.expect(child, 'last');
+  advance(61000);
+  await hook(c, { hook_event_name: 'SessionEnd', session_id: a.session, prompt_id: a.turn, reason: 'other' });
+  assert.deepEqual(c.runtime.read(a.root).inflight, {});
+  assert.equal(c.active(child), false);
+  assert.equal(c.active(a), false);
+});
+
+test('expiry belongs only to the binding that crossed it, including through settlement', async t => {
+  const { c, a, advance } = fixture(t);
+  const other = c.lookup(a.session);
+  await c.expect(a, 'last');
+  advance(61000);
+  await c.settleInflight(a, 'exit');
+  assert.equal(c.finish(other, 'concurrent').stale, true);
+  assert.equal(c.active(a), true);
+  assert.equal(c.finish(a, 'exit').stale, undefined);
+  assert.equal(c.active(a), false);
+});
+
+for (const change of ['run', 'epoch', 'revision', 'withdrawal'])
+  test(`a binding that observed expiry loses authority after a concurrent ${change}`, async t => {
+    const { c, a, advance } = fixture(t, 'claude', 'HURRY UP 1m');
+    advance(61000);
+    assert.equal((await c.expect(a, 'last')).advancedControl, 1);
+    if (change === 'run') c.runtime.store.transaction(a.root, value => ({ value: { ...value, runId: 'another-run' } }));
+    else if (change === 'epoch') {
+      c.finish(c.lookup(a.session), 'interrupted');
+      assert.ok(c.continueRoot(a.session, 'resumed').epoch > a.epoch);
+    } else {
+      c.receive(a.session, 'change', change === 'revision' ? 'HURRY UP SET 5m' : 'HURRY UP OFF');
+      assert.equal(c.runtime.read(a.root).controlGeneration, 2);
+    }
+    const before = c.runtime.read(a.root);
+    assert.equal(c.finish(a, 'late').stale, true);
+    assert.deepEqual(c.runtime.read(a.root), before);
+  });
+
+test('a stale persistent stop cannot request more work after a limit revision', async t => {
+  const { c, a } = fixture(t, 'claude', 'PERSIST 1m');
+  c.receive(a.session, 'change', 'PERSIST SET 5m');
+  const before = c.runtime.read(a.root);
+  assert.equal(before.controlGeneration, 1);
+  assert.equal((await c.stopAttempt(a)).allowStop, true);
+  assert.equal(c.finish(a, 'late').stale, true);
+  assert.deepEqual(c.runtime.read(a.root), before);
+});
+
+test('a revision during helper settlement prevents the old cleanup from finishing the helper or root', async t => {
+  const { c, a, advance } = fixture(t, 'claude', 'HURRY UP 1m');
+  const child = c.attach(a, 'child');
+  await c.expect(child, 'last');
+  advance(61000);
+  const settle = c.settleInflight.bind(c);
+  t.mock.method(c, 'settleInflight', async (...args) => {
+    await settle(...args);
+    c.receive(a.session, 'revision', 'HURRY UP SET 5m');
+  });
+  await c.endHelpers(a, 'exit');
+  assert.equal(c.runtime.read(a.root).controlGeneration, 2);
+  assert.equal(c.finish(a, 'late').stale, true);
+  assert.ok(c.active(child));
+  assert.ok(c.active(a));
 });
 
 test('stale settlement can retire only obligations of its own execution', async t => {

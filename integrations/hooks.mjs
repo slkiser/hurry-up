@@ -7,7 +7,6 @@ import {
   formAnswers,
   safeError,
   explicitRequest,
-  finalAccounting,
   collectingDriver
 } from './common.mjs';
 import { read as readRequest, withdrawal, revisionCommand, describeLimit } from '../src/intent.mjs';
@@ -184,9 +183,8 @@ async function commandHook(c, input) {
     if (host === 'codex' && ends) await endCodexHelpers(c, binding, identity);
     if (ends) await c.endHelpers(binding, identity);
     if (host === 'codex' && ends && c.ownsExit(binding)) clearCodexTerminals(c, input.session_id);
-    const ending = finalAccounting(binding);
-    await syncTranscript(c, ending, input);
-    if (host !== 'codex') c.finish(ending, identity);
+    await syncTranscript(c, binding, input);
+    if (host !== 'codex') c.finish(binding, identity);
     return {};
   }
   const session = input.session_id,
@@ -288,7 +286,6 @@ async function commandHook(c, input) {
     return {};
   }
   binding = (!input.agent_id && !c.lookup(participant, turn) && c.continueRoot(participant, turn)) || c.require(participant, turn);
-  if (name === 'Stop' || name === 'SubagentStop') binding = finalAccounting(binding);
   // A T3 helper that joined from its parent's note is checked against T3's records once they can be read (t3.mjs).
   t3Reconcile(c, binding);
   await c.select(binding, () => hostModel(host, input, c.t3()?.args) ?? c.selectedModel(binding), namedModel(host, input));

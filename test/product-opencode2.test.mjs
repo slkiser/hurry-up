@@ -173,6 +173,22 @@ const tool = (sessionID, messageID, id, name = 'read', input = {}) => ({ tool: n
 const state = (c, b) => c.runtime.read(b.root);
 const ledger = (c, b) => Object.values(state(c, b).ledger).map(e => e.observation);
 
+test('OpenCode 2 finishes when the last step first exceeds the cost limit', async t => {
+  const h = await fixture(t).start();
+  const p = await prompt(h, 'root', 'first', 'HURRY UP $0.01');
+  const b = h.c.require('root');
+  await request(h, 'root', [user('first', p.prompt.text)]);
+  // The event stream can report delivery after the model hook registered its request.
+  await h.emit('session.inbox.delivered', { sessionID: 'root', inboxID: 'first' });
+  await started(h, 'root', 'last');
+  assert.equal(state(h.c, b).triggered, false);
+  await ended(h, 'root', 'last');
+  assert.equal(state(h.c, b).triggered, true);
+  await h.emit('session.execution.succeeded', { sessionID: 'root' });
+  assert.deepEqual(state(h.c, b).inflight, {});
+  assert.equal(h.c.active(b), false);
+});
+
 test('OpenCode 1.18.27 also calls setup, with a context of catalog domains only: there setupPlugin does nothing', async t => {
   const f = fixture(t);
   assert.equal(
