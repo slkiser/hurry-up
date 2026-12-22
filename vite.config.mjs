@@ -31,8 +31,8 @@ export default defineConfig({
     },
     overrides: [
       {
-        // These parsers and assertions deliberately match forbidden control characters.
-        files: ['src/value.mjs', 'integrations/shell.mjs', 'test/product-skills-cli.test.mjs'],
+        // These parsers deliberately match forbidden control characters.
+        files: ['src/value.mjs', 'integrations/shell.mjs'],
         rules: { 'no-control-regex': 'off' }
       },
       {

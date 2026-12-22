@@ -381,7 +381,7 @@ test('ACC-CI: both fast gates include core, contract, activation, skill and pack
       'acceptance-package',
       'product-activation',
       'product-contracts',
-      'product-skills-cli'
+      'product-skills'
     ];
     if (suite === 'windows-gate') required.push('product-installer', 'product-evidence', 'product-t3code-requests');
     else required.push('product-explicit', 'product-limits', 'product-runtime', 'product-shared-skill', 'product-toml');

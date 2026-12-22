@@ -23,7 +23,7 @@ const bench = new Set(
   ])
 );
 const archiveChecks = new Set(files(['product-contracts', 'product-evidence']));
-const smoke = [...core, ...files(['product-activation', 'product-contracts', 'product-skills-cli'])];
+const smoke = [...core, ...files(['product-activation', 'product-contracts', 'product-skills'])];
 
 export function getPrePushFiles() {
   return [
@@ -76,7 +76,7 @@ const weights = new Map(
     [6, 'product-codex-commands', 'product-tool-classes'],
     [5, 'product-grok-lifecycle', 'product-integrations', 'product-recovery'],
     [4, 'acceptance-observations', 'product-copilot', 'product-install-all'],
-    [3, 'acceptance-transcript', 'product-host-version', 'product-observations', 'product-runtime', 'product-skills-cli'],
+    [3, 'acceptance-transcript', 'product-host-version', 'product-observations', 'product-runtime', 'product-skills'],
     [
       2,
       'core',

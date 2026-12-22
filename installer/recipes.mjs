@@ -268,7 +268,6 @@ export function recipe(o, install, payload, env = process.env, node = process.ex
     let skillRoot = o.host === 'codex' ? join(o.scope === 'global' ? user : project, '.agents', 'skills') : join(root, 'skills');
     // T3 can link the account's skills directory too. Record a single path for skill ownership and handoff.
     if (o.host === 'antigravity' && existsSync(skillRoot)) skillRoot = realpathSync(safePath(skillRoot, false, { directoryLink: true }));
-    // `pnpm dlx skills add slkiser/hurry-up` can install the same skill here too (see sharedSkill in lifecycle.mjs).
     for (const name of ['hurry-up', 'persist'])
       edits.push({
         ...file(join(skillRoot, name, 'SKILL.md'), readFileSync(new URL(`../skills/${name}/SKILL.md`, import.meta.url), 'utf8')),

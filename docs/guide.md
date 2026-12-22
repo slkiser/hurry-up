@@ -47,8 +47,6 @@ hurry-up uninstall --host claude --scope global --yes
 - `--activation both` installs both skills and enables shortcuts. `automatic` omits the skills. `explicit` requires explicit invocation for shortcuts. Use `--mode` to choose [what happens at the limit](#modes).
 - `--mcp` registers read-only Model Context Protocol tools `hurryup_clock` and `hurryup_status` on the six hook hosts. OpenCode and Pi have native tools. Reinstall without the flag to remove the managed server. Other servers stay in place. A shared Antigravity server remains while another profile uses it.
 
-**Skills only** — `pnpm dlx skills add slkiser/hurry-up` offers both skills. A skill can guide setup, but enforcement needs hooks or an extension. The agent offers one tailored command and waits for permission. After reload or approval, send the request again. The installer preserves identical shared copies and links and reports version conflicts.
-
 ## Use
 
 Name the skill and ask for it directly. For a deadline or cap, say “Use hurry-up so this refactor stays under $2” or “Use hurry up to finish within ten minutes.” To keep improving after the goal is met, say “Use persist to keep improving test coverage until $2 of API spend.”

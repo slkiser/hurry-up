@@ -122,9 +122,7 @@ export const NPM_CLIS = Object.freeze({
     version: '1.5.0',
     dependencies: { '@earendil-works/pi-coding-agent': '1.5.0' },
     executable: 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
-  },
-  // Not a coding agent: the Vercel skills CLI (`pnpm dlx skills add slkiser/hurry-up`), for the test that lists this repository's skills.
-  skills: { version: '1.7.0', dependencies: { skills: '1.7.0' }, executable: 'node_modules/skills/bin/cli.mjs' }
+  }
 });
 // Grok Build ships as a signed native binary (x.ai/cli/grok-<version>-<platform>, gzip variant), not an npm package. Pinned by
 // exact version and SHA-256 of the decompressed binary; a platform without a recorded checksum is refused, never trusted.
