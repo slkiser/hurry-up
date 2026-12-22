@@ -333,3 +333,48 @@ test('a missing implicit predecessor run emits an incomplete history diagnostic'
   assert.match(result.hookSpecificOutput.additionalContext, /incomplete/i);
   assert.equal(c.lookup(b.session).runId, b.runId);
 });
+
+for (const text of [limit, 'Ordinary work.']) {
+  test('lifecycle mutations require the target request even without helper rows (' + text + ')', async t => {
+    const { c, db, b } = await setup(t, text);
+    turn(db, { thread: 'other', run: 'other-run', native: 'other-session', text: limit });
+    await prompt(c, 'other-session', 'own', limit);
+    db.run({ id: 'their-queue', thread: 'other', ordinal: 2, status: 'queued', providerThread: 'pt-other', message: 'later' });
+    const target = { threadId: ' other ' };
+    const attempts = [
+      ...['archive', 'settle', 'snooze', 'unsnooze', 'unsettle', 'unarchive', 'pin'].map(action => [
+        't3_thread_organize',
+        { ...target, action }
+      ]),
+      ['t3_queue_cancel', { ...target, queuedRunId: 'their-queue' }],
+      ['t3_queue', { ...target, action: 'cancel', queuedRunId: 'their-queue' }],
+      ['t3_queue_cancel', { threadId: 'thread-a', queuedRunId: 'their-queue' }],
+      ...['edit', 'promote_to_steer', 'reorder'].map(action => ['t3_queue', { ...target, action, queuedRunId: 'their-queue' }]),
+      ['t3_workflow_stop', { ...target, subagentId: 'flow' }],
+      ['t3_thread_force_stop', target],
+      ['t3_thread_force_stop', { threadId: 'thread-a', runId: 'other-run' }],
+      ['update_scheduled_task', { scheduledTaskId: 'other-schedule', enabled: false }],
+      ['t3_workflow', { action: 'cancel', workflowId: 'other-workflow' }],
+      ['t3_environment_unlink', { environmentId: 'other' }],
+      ['t3_project_delete', { projectId: 'other', force: true }],
+      ['schedule_task', { scheduledTaskId: 'other-schedule', enabled: false }],
+      ['delete_scheduled_task', { scheduledTaskId: 'other-schedule' }],
+      ['unwatch_pull_request', { url: 'https://github.com/example/project/pull/1' }]
+    ];
+    const allowed = [];
+    for (const [name, args] of attempts) {
+      const result = await tool(c, b.session, b.turn, 'mcp__t3_code__tool_call', { name, arguments: args });
+      if (result.hookSpecificOutput?.permissionDecision !== 'deny') allowed.push([name, args.action]);
+    }
+    assert.deepEqual(allowed, []);
+  });
+}
+test('a previous request cannot close the new run of its former thread', async t => {
+  const { c, db, b } = await setup(t);
+  db.finish('run-1');
+  turn(db, { run: 'replacement', ordinal: 2, text: limit });
+  for (const action of ['archive', 'settle', 'snooze']) {
+    const result = await tool(c, b.session, b.turn, 'mcp__t3_code__t3_thread_organize', { action });
+    assert.equal(result.hookSpecificOutput.permissionDecision, 'deny', action);
+  }
+});

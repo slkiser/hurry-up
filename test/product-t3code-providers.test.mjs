@@ -586,8 +586,19 @@ test('T3 verifies follow-up targets and restricts closing tools to helpers owned
   const check = (subject, tools, blocked) => {
     for (const name of tools)
       for (const action of ['archive', 'settle']) {
-        const result = f.call(p, subject, name, { threadId: 'thread-b', action, queuedRunId: 'queue' });
+        const queuedRunId = 'queue-' + nextCall();
+        if (name === 't3_queue_cancel')
+          f.db.run({
+            id: queuedRunId,
+            thread: 'thread-b',
+            ordinal: nextCall() + 10,
+            providerThread: 'pt-thread-b',
+            status: 'queued',
+            message: 'm-' + queuedRunId
+          });
+        const result = f.call(p, subject, name, { threadId: 'thread-b', action, queuedRunId });
         assert.equal(Boolean(result.unjoinable), blocked, name);
+        if (name === 't3_queue_cancel') f.db.finish(queuedRunId);
       }
   };
   check(b, [...send, ...end], false);
@@ -843,8 +854,18 @@ test('A switched T3 parent can follow up and close its original helper while sti
   f.record(child);
   const moved = await f.restart(other, 'away');
   const args = { threadId: 'thread-b', action: 'settle', queuedRunId: 'queue' };
-  for (const name of ['t3_thread_send', 't3_pending_request_respond', 't3_thread_interrupt', 't3_thread_organize', 't3_queue_cancel'])
+  for (const name of ['t3_thread_send', 't3_pending_request_respond', 't3_thread_interrupt', 't3_thread_organize', 't3_queue_cancel']) {
+    if (name === 't3_queue_cancel')
+      f.db.run({
+        id: args.queuedRunId,
+        thread: 'thread-b',
+        ordinal: 2,
+        providerThread: 'pt-thread-b',
+        status: 'queued',
+        message: 'm-queue'
+      });
     assert.equal(f.call(other, moved, name, args).unjoinable, undefined, name);
+  }
   assert.equal(t3Delegating(other.c, moved, 'mcp__t3-code__t3_thread_send', args, f.cwd), null);
   unlinkSync(join(child.home, 'settings.json'));
   assert.equal(f.call(other, moved, 't3_thread_send', args).unjoinable, true);

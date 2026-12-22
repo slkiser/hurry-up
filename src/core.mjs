@@ -590,11 +590,16 @@ export function reduce(original, event) {
     const allow = event.type === 'stop-attempt';
     return { state: s, allow, ...(allow ? { allowStop: true } : {}), messages: [], stops: [], stale: true };
   }
-  const fingerprint = hash({ ...event, clock: undefined, runId: undefined, controlGeneration: undefined }),
+  const contents = { ...event, clock: undefined, runId: undefined, controlGeneration: undefined },
+    fingerprint = hash(contents),
     prior = s.events[event.id];
   if (prior) {
+    // Older v3 controllers omitted the initial execution epoch. Try that
+    // exact envelope only for epoch zero, after checking terminal authority.
+    const initial = (who.epoch ?? 0) === 0 && (event.epoch === 0 || event.epoch === undefined);
     check(
-      prior.fingerprint === fingerprint,
+      prior.fingerprint === fingerprint ||
+        (initial && prior.fingerprint === hash({ ...contents, epoch: event.epoch === 0 ? undefined : 0 })),
       'event-conflict',
       'The host reused an event identity with different contents. Stop additional work.'
     );
@@ -914,6 +919,9 @@ export function reduce(original, event) {
     messages,
     stops,
     duplicate: false,
+    // Only the event that crossed the limit can carry its new control
+    // generation into the rest of the same terminal hook.
+    ...(!original.triggered && s.triggered && !staleEpoch && !staleControl ? { advancedControl: s.controlGeneration } : {}),
     cost,
     values: v,
     policy,

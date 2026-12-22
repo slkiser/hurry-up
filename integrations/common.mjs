@@ -348,6 +348,16 @@ function commandIssue(binding, receipt) {
     ? issue.message
     : null;
 }
+// Transcript replay can copy a binding. Keep the authority to finish local to
+// this one hook, including its copies, without refreshing from a later receipt.
+const finalControl = Symbol('final accounting');
+export function finalAccounting(binding) {
+  return { ...binding, [finalControl]: { generation: binding.controlGeneration } };
+}
+function carryControl(binding, result) {
+  if (binding[finalControl] && result.advancedControl !== undefined) binding[finalControl].generation = result.advancedControl;
+}
+
 export class Controller {
   constructor(configFile, { now, fetcher, observationLimit = OBSERVATION_LIMIT } = {}) {
     this.configFile = configFile;
@@ -1285,6 +1295,7 @@ export class Controller {
       ...event,
       agent: binding.agent
     });
+    carryControl(binding, result);
     if (['expect', 'usage', 'attempt-end'].includes(event.type))
       this.observe('accounting', binding, activityFacts(this.runtimeFor(binding).receipt(binding.root), binding, event, result));
     return result;
@@ -1386,6 +1397,7 @@ export class Controller {
         return { accepted: true };
       };
     const result = await this.dispatchEvent(binding, event, driver);
+    carryControl(binding, result);
     // A rejected follow-up cannot keep an idle participant alive.
     if (result.allowStop !== false || (resume && !resumed && !result.duplicate)) {
       this.withdraw(event.id);
@@ -1806,7 +1818,11 @@ export class Controller {
     this.finish(previous, identity, { superseded: true });
   }
   // Destructive callbacks always use the execution captured before any await.
-  finish(binding, identity, { epoch = binding.epoch, controlGeneration = binding.controlGeneration, superseded = false } = {}) {
+  finish(
+    binding,
+    identity,
+    { epoch = binding.epoch, controlGeneration = binding[finalControl]?.generation ?? binding.controlGeneration, superseded = false } = {}
+  ) {
     const eventId = epoch ? `finish:${identity}:${epoch}` : `finish:${identity}`,
       result = this.event(binding, { id: eventId, type: 'finish', epoch, controlGeneration });
     if (result.stale) return result;

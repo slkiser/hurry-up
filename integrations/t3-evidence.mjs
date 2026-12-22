@@ -621,7 +621,7 @@ export class T3Records {
   }
   cancellation(db, id) {
     const task = db
-      .prepare(`SELECT s.thread_id AS parent,s.child_thread_id AS child,r.ordinal
+      .prepare(`SELECT s.thread_id AS parent,s.child_thread_id AS child,s.run_id AS run,r.ordinal
       FROM ${P}subagents s JOIN ${P}runs r ON r.run_id=s.run_id AND r.thread_id=s.thread_id
       WHERE s.subagent_id=?`)
       .get(id);
@@ -636,6 +636,9 @@ export class T3Records {
       FROM ${P}subagents WHERE thread_id=? AND run_id=? ORDER BY subagent_id`)
       .all(parent.thread, parent.run)
       .map(row => ({ ...row, first: this.first(db, row.child) }));
+  }
+  queuedTarget(db, thread, run) {
+    return Boolean(db.prepare(`SELECT 1 FROM ${P}runs WHERE thread_id=? AND run_id=? AND status='queued'`).get(thread, run));
   }
   // Whether thread `thread` has a message queued to run after the current one, other than run `except`: T3 starts it once
   // that run ends, or once the one it waits behind is gone.

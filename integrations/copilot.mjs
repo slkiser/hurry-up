@@ -116,7 +116,12 @@ export async function handle(c, input) {
     if (agentId && agentId !== parentKey) {
       if (!c.active(parent) && limited(c.runtime.receipt(parent.root))) return {};
       const known = c.lookup(agentId);
-      const child = known ? c.revive(known, ['subagentStart', agentId]) || known : c.attach(parent, agentId, 'attached');
+      // A reused agent id alone no longer identifies a particular execution.
+      // Publish the host's start time with the new epoch in the same binding.
+      const start = Number.isSafeInteger(input.timestamp) ? input.timestamp : null;
+      const child = known
+        ? c.revive({ ...known, copilotStart: { epoch: known.epoch + 1, at: start } }, ['subagentStart', agentId]) || known
+        : c.attach(parent, agentId, 'attached');
       const guidance = claimAnnouncement(c, child);
       return guidance ? { additionalContext: guidance } : {};
     }
@@ -128,6 +133,13 @@ export async function handle(c, input) {
   if (name === 'subagentStop') {
     const binding = c.lookup(agentId ?? session);
     if (!binding?.parent) return {};
+    if (binding.epoch > 0) {
+      const start = binding.copilotStart;
+      // Ambiguous stops wait for root agentStop/sessionEnd. A delayed stop
+      // from a prior execution cannot identify itself by the current epoch.
+      if (start?.epoch !== binding.epoch || start.at == null || !Number.isSafeInteger(input.timestamp) || input.timestamp <= start.at)
+        return {};
+    }
     if (c.tracking(binding)) c.finish(binding, hash([name, binding.turn, binding.agent]));
     return {};
   }

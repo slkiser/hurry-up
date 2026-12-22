@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { handle as copilot } from '../integrations/copilot.mjs';
-import { controllerConfig, testDirectory, isolateConfig, testClock } from './product-harness.mjs';
-import { dispatch } from '../src/runtime.mjs';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { deterministicFixture, controllerConfig, testDirectory, isolateConfig, testClock } from './product-harness.mjs';
+import { dispatch, invalidateControl } from '../src/runtime.mjs';
 
 function fixture(t, host = 'opencode') {
   const dir = testDirectory(t, 'isolated-runs-');
@@ -255,3 +257,107 @@ test('reviving a helper leaves the previous execution binding unchanged', t => {
   assert.equal(c.finish(kid, 'stale').stale, true);
   assert.ok(c.active(next));
 });
+
+test('delayed Copilot subagentStop cannot finish a second execution for the same parent', async t => {
+  const { c, a, make } = fixture(t, 'copilot');
+  const base = { sessionId: a.session, agentId: 'same-child', parentAgentId: a.agent };
+  const send = (hookEventName, timestamp) => copilot(make(), { ...base, hookEventName, timestamp });
+  await send('subagentStart', 100);
+  const first = c.lookup(base.agentId);
+  await send('subagentStop', 150);
+  assert.equal(c.active(first), false);
+  await send('subagentStart', 200);
+  const next = c.lookup(base.agentId);
+  assert.equal(next.epoch, first.epoch + 1);
+  for (const old of [150, 200]) {
+    await send('subagentStop', old);
+    assert.ok(c.active(next));
+  }
+  await send('subagentStop');
+  assert.ok(c.active(next));
+  await send('subagentStop', 250);
+  assert.equal(c.active(next), false);
+});
+
+test('a reused Copilot helper with no start timestamp waits for an authoritative parent exit', async t => {
+  const { c, a } = fixture(t, 'copilot');
+  const base = { sessionId: a.session, agentId: 'kid' };
+  const send = hookEventName => copilot(c, { ...base, hookEventName });
+  await send('subagentStart');
+  await send('subagentStop');
+  await send('subagentStart');
+  const kid = c.lookup('kid');
+  assert.ok(c.active(kid));
+  await send('subagentStop');
+  assert.ok(c.active(kid));
+  await copilot(c, { hookEventName: 'sessionEnd', sessionId: a.session });
+  assert.equal(c.active(kid), false);
+});
+
+test('v3 event replay accepts a missing initial epoch but rejects changed contents and later epochs', t => {
+  const { c, a } = fixture(t);
+  const event = { type: 'boundary', id: 'legacy', work: 'task', agent: a.agent };
+  assert.equal(c.runtime.event(a.root, event).allow, true);
+  const before = c.runtime.read(a.root);
+  assert.equal(c.event(a, event).duplicate, true);
+  assert.deepEqual(c.runtime.read(a.root), before);
+  assert.equal(c.event(a, { ...event, work: 'delegate' }).error, 'event-conflict');
+  c.finish(a, 'ended');
+  const next = c.continueRoot(a.session, 'resumed');
+  assert.equal(next.epoch, 1);
+  assert.equal(c.event(next, event).error, 'event-conflict');
+});
+
+for (const [title, superseded] of [
+  ['final transcript accounting crossing the limit lets Stop finish that execution', false],
+  ['Stop cannot inherit a concurrent change of control while settling final usage', true]
+])
+  test(title, async t => {
+    const f = deterministicFixture(t, 'codex', 'final-usage', { home: true });
+    const c = new Controller(f.config, f.options);
+    c.t3Found = null;
+    const b = c.receive('root', 'last', 'HURRY UP 1m $2');
+    const path = join(f.dir, 'last.jsonl');
+    writeFileSync(
+      path,
+      [
+        { type: 'session_meta', payload: { id: 'root', cli_version: '0.157.0', model_provider: 'fixture' } },
+        { type: 'turn_context', payload: { turn_id: 'last', model: 'model' } },
+        {
+          type: 'token_usage_record',
+          payload: {
+            thread_id: 'root',
+            turn_id: 'last',
+            response_id: 'final',
+            usage: { input_tokens: 123, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 }
+          }
+        }
+      ]
+        .map(row => JSON.stringify(row) + '\n')
+        .join('')
+    );
+    if (superseded) {
+      // Invalidate the captured callback before its first accounting event.
+      const select = c.select.bind(c);
+      t.mock.method(c, 'select', (...args) => {
+        c.runtime.store.transaction(b.root, value => {
+          invalidateControl(value);
+          return { value };
+        });
+        return select(...args);
+      });
+    }
+    f.advance(61000);
+    await hook(c, {
+      hook_event_name: 'Stop',
+      session_id: b.session,
+      turn_id: b.turn,
+      transcript_path: path,
+      last_assistant_message: 'Done.'
+    });
+    const state = c.runtime.read(b.root);
+    assert.equal(state.triggered, true);
+    assert.equal(state.controlGeneration, b.controlGeneration + (superseded ? 2 : 1));
+    assert.ok(Object.values(state.ledger).some(entry => entry.observation.tokens.input === 123));
+    assert.equal(state.people[b.agent].active, superseded);
+  });

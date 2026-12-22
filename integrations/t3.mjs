@@ -760,17 +760,9 @@ const OUTSIDE = new Set([
   'update_scheduled_task',
   'run_scheduled_task_now',
   'watch_pull_request',
-  'write_pull_request_guides',
-  't3_environment_unlink'
+  'write_pull_request_guides'
 ]);
-const CLOSE = new Set([
-  'task_cancel',
-  't3_thread_interrupt',
-  't3_queue_cancel',
-  'delete_scheduled_task',
-  'unwatch_pull_request',
-  't3_workflow_stop'
-]);
+const CLOSE = new Set(['task_cancel', 't3_thread_interrupt', 't3_queue_cancel', 'delete_scheduled_task', 't3_workflow_stop']);
 const TO_HELPER = new Set(['t3_thread_send', 't3_thread_send_attachments', 't3_pending_request_respond']);
 // Since 0.1.7 (4080) one tool takes an action where 0.1.2 had a tool for each: t3_queue, t3_pending_request and
 // t3_thread_transfer. A call is read as the earlier tool of its action, the name T3's own tool labels give it
@@ -811,6 +803,7 @@ const ID_KEYS = [
   'targetThreadId',
   'runId',
   'queuedRunId',
+  'beforeRunId',
   'targetRunId',
   'requestId',
   'subagentId',
@@ -845,6 +838,9 @@ function t3Args(args) {
 // the tools below are checked for it.
 const ENVIRONMENT_TOOLS = new Set([
   't3_thread_launch',
+  'update_scheduled_task',
+  'schedule_task',
+  'delete_scheduled_task',
   't3_thread_send_attachments',
   'delegate_task',
   't3_thread_send',
@@ -852,6 +848,9 @@ const ENVIRONMENT_TOOLS = new Set([
   't3_thread_configure',
   't3_thread_interrupt',
   't3_queue_cancel',
+  't3_queue_edit',
+  't3_queue_promote_to_steer',
+  't3_queue_reorder',
   't3_workflow_stop',
   't3_thread_organize'
 ]);
@@ -1002,41 +1001,60 @@ function ownHelper(c, binding, records, child) {
     return null;
   }
 }
-function ownsTask(c, binding, id) {
+// Prove the caller still owns the active run and the target belongs to that
+// request. A quiet queue or an absence of delegation rows proves neither.
+function ownsLifecycle(c, binding, name, args, limited) {
   const t3 = binding?.t3;
-  const { records } = checked(c);
-  if (!records || !relayId(id) || !t3?.thread || binding.parent || c.replaced(binding)) return false;
+  if (!t3?.run || !t3.thread || binding.parent) return false;
   try {
+    const { records } = checked(c);
+    if (!records || c.replaced(binding)) return false;
     return records.read(db => {
-      const task = records.cancellation(db, id);
-      if (!task || task.parent !== t3.thread) return false;
-      const holder = c.t3Root(task.parent, task.request);
-      return Boolean(holder && hash(holder.root) === hash(binding.root) && (!task.child || ownHelper(c, binding, records, task.child)));
-    });
-  } catch {
-    return false;
-  }
-}
-// Whether ending a run of thread `thread` (an interrupt, or cancelling its queued run `except`) starts no work outside this
-// binding's request (t3Work). queue: whether a message queued there would start once it ends (false where T3 cancels or
-// holds them all too).
-function releasesNothing(c, binding, thread, { except = null, queue = true, interrupt = false } = {}) {
-  const t3 = binding?.t3,
-    { records } = checked(c);
-  if (!records || !t3?.thread || (interrupt && c.replaced(binding))) return false;
-  try {
-    return records.read(db => {
-      if (queue) {
+      const owner = c.t3Run(t3.thread, t3.run);
+      if (
+        !owner ||
+        hash(owner.root) !== hash(binding.root) ||
+        (owner.epoch ?? 0) !== (binding.epoch ?? 0) ||
+        records.activeRun(db, t3.thread) !== t3.run
+      )
+        return false;
+      if (name === 'task_cancel') {
+        const task = relayId(args?.taskId) && records.cancellation(db, args.taskId);
+        if (!task || task.parent !== t3.thread || !task.request) return false;
+        const held = c.t3Root(task.parent, task.request);
+        return Boolean(held && hash(held.root) === hash(binding.root) && (!task.child || ownHelper(c, binding, records, task.child)));
+      }
+      if (name === 'schedule_task' || name === 'update_scheduled_task' || name === 'delete_scheduled_task') {
+        const thread = records.thread(db, [t3.native ?? binding.session], T3_DRIVERS[c.install.host]);
+        const now = thread?.thread === t3.thread && records.running(db, thread);
+        return (
+          relayId(args?.scheduledTaskId) &&
+          now?.run?.id === t3.run &&
+          now.message?.id === now.run.payload.userMessageId &&
+          now.message.runId === t3.run &&
+          now.message.threadId === t3.thread &&
+          now.message.scheduledTaskId === args.scheduledTaskId
+        );
+      }
+      const thread = args?.threadId ?? t3.thread;
+      if (!relayId(thread) || (thread !== t3.thread && !ownHelper(c, binding, records, thread))) return false;
+      if (name === 't3_thread_interrupt' && args?.runId !== undefined && records.activeRun(db, thread) !== args.runId) return false;
+      if (name === 't3_workflow_stop') {
+        const task = relayId(args?.subagentId) && records.cancellation(db, args.subagentId);
+        return task?.parent === thread && task.run === records.activeRun(db, thread);
+      }
+      if (name.startsWith('t3_queue_')) {
         records.require(db, 'queue');
-        if (records.queued(db, thread, except)) return false;
+        const queued = id => relayId(id) && records.queuedTarget(db, thread, id);
+        if (!queued(args?.queuedRunId) || (name === 't3_queue_reorder' && args.beforeRunId !== undefined && !queued(args.beforeRunId)))
+          return false;
       }
-      if (thread === t3.thread) {
-        if (!interrupt) return true;
-        const running = records.activeRun(db, thread);
-        return running === t3.run && !c.replaced(binding) && hash(c.t3Run(thread, running)?.root) === hash(binding.root);
+      // An interrupt or queue cancellation can start the next queued run.
+      if (limited && (name === 't3_thread_interrupt' || name === 't3_queue_cancel')) {
+        if (name === 't3_thread_interrupt') records.require(db, 'queue');
+        if (records.queued(db, thread, name === 't3_queue_cancel' ? args.queuedRunId : null)) return false;
       }
-      if (!interrupt && !records.tasks(db, thread).length) return true;
-      return Boolean(ownHelper(c, binding, records, thread));
+      return true;
     });
   } catch {
     return false;
@@ -1066,8 +1084,8 @@ const REMOTE = 'Delegation must stay on this T3 server. Remove the remote enviro
 const remoteIssue = c => (localEnvironment(c) ? REMOTE : T3_ISSUES.environment);
 const outsideWork = issue => ({ work: 'delegate', unjoinable: true, ...(issue ? { issue } : {}) });
 /**
- * The work a T3 tool call is: { work, unjoinable? }, or null for a tool that is not T3's. T3's records are read only while a
- * limit is set, and only when they have the tables and columns Hurry Up reads. claim: a PreToolUse of a turn Hurry Up kept
+ * The work a T3 tool call is: { work, unjoinable? }, or null for a tool that is not T3's. Lifecycle changes require
+ * verified ownership even without a limit. claim: a PreToolUse of a turn Hurry Up kept
  * under its request (joinIssue).
  */
 export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } = {}) {
@@ -1083,74 +1101,45 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } 
   // A force stop can release the same queued work as an interrupt.
   const name = actions ? actions[action] : called === 't3_thread_force_stop' ? 't3_thread_interrupt' : called;
   // Durable workflows (0.1.16) can start agents outside this request. Signals, withdrawn questions and cancel wake runs or run onEnd.
-  if (name === 't3_workflow' && ['start', 'resume', 'signal', 'withdraw', 'cancel'].includes(action)) return outsideWork();
+  if (name === 't3_workflow' && ['start', 'resume', 'signal'].includes(action)) return outsideWork();
   // Without a modelSelection (or with null) t3_thread_configure only reads a thread's provider, model and modes (4080 and
   // later; 0.1.2 requires one and refuses the call), on this machine or a linked one: task work, as every read is.
   if (name === 't3_thread_configure' && args?.modelSelection === undefined) return { work: 'task' };
-  // Work on a linked machine is checked against that machine's records, which Hurry Up cannot read: outside the limit. A
-  // closing call there spends nothing here and is closing while no limit is set (as below).
   const remote = elsewhere(c, name, args),
     limit = () => limitedBy(c, binding);
-  if (
-    name === 'schedule_task' &&
-    typeof args?.scheduledTaskId === 'string' &&
-    args.scheduledTaskId &&
-    args.enabled === false &&
-    Object.keys(args).every(k => ['scheduledTaskId', 'enabled'].includes(k))
-  )
-    return { work: 'close' };
+  const owned = () => !remote && ownsLifecycle(c, binding, name, args, limit());
+  const refused = () => outsideWork(T3_ISSUES.ownership);
   if (name === 't3_thread_organize') {
-    if (
-      action === 'snooze' &&
-      !remote &&
-      args.snoozedUntil == null &&
-      Object.keys(args).every(k => ['action', 'snoozedUntil', 'threadId', 'environmentId'].includes(k))
-    )
-      return { work: 'close' };
-    // An action T3 does not list (which it refuses) is read as work outside the limit.
     const kind = typeof action === 'string' && Object.hasOwn(ORGANIZE, action) ? ORGANIZE[action] : null;
     if (!kind) return outsideWork();
     if (kind === 'list') return { work: 'task' };
-    // In this thread (no threadId, or its own) a resume continues this request, and an end stops its own work.
-    const own = !remote && (args.threadId === undefined || args.threadId === t3?.thread);
-    if (kind === 'resume') return own ? { work: 'task' } : outsideWork();
-    // Closing on the terms of an interrupt, whatever is queued there (T3 cancels it all, or settles only without it).
-    return own || !limit() || (!remote && typeof args.threadId === 'string' && releasesNothing(c, binding, args.threadId, { queue: false }))
+    if (!owned()) return refused();
+    const indefinite =
+      action === 'snooze' &&
+      args.snoozedUntil == null &&
+      Object.keys(args).every(k => ['action', 'snoozedUntil', 'threadId', 'environmentId'].includes(k));
+    if (kind === 'end' || indefinite) return { work: 'close' };
+    // Moving or lifting a hold can resume work, even in an owned helper.
+    return (args.threadId ?? t3.thread) === t3.thread ? { work: 'task' } : outsideWork();
+  }
+  // No projection identifies this request as owner of a watch, an entire
+  // project or linked machine, or a durable workflow cancellation.
+  if (
+    name === 'unwatch_pull_request' ||
+    name === 't3_environment_unlink' ||
+    (name === 't3_project_delete' && args?.force === true) ||
+    (name === 't3_workflow' && ['cancel', 'withdraw'].includes(action))
+  )
+    return refused();
+  if (name === 'update_scheduled_task' || (name === 'schedule_task' && args?.scheduledTaskId != null)) {
+    if (!owned()) return refused();
+    return args.enabled === false && Object.keys(args).every(k => ['scheduledTaskId', 'enabled', 'environmentId'].includes(k))
       ? { work: 'close' }
       : outsideWork();
   }
-  if (remote && !CLOSE.has(name)) return outsideWork(name === 'delegate_task' && limit() ? remoteIssue(c) : null);
-  // An interrupt ends the target thread's run: T3 then starts that thread's next queued message, and a helper's end wakes the
-  // thread that delegated it (Orchestrator startNextQueuedRun, finalizeDelegatedCompletionDelivery). Under a limit it is closing
-  // only where T3's records show neither is work outside the request: nothing is queued there, and it is this thread, this
-  // request's own helper. Records that cannot be read refuse it, and so does a linked machine's thread.
-  // A call naming no thread interrupts nothing (T3 requires one). Cancelling a queued message ends a run too (Orchestrator
-  // queued-run.cancel): the next one may start, as one a provider out of quota held up behind it does, and a helper's
-  // follow-up wakes its parent. It is closing on the same terms, with nothing else queued there; one that names no thread (or
-  // null) cancels in this one.
-  if (
-    name === 't3_thread_interrupt' &&
-    typeof args?.threadId === 'string' &&
-    (limit() || plan.enforce) &&
-    (remote || !releasesNothing(c, binding, args.threadId, { interrupt: true, queue: limit() }))
-  )
-    return outsideWork(T3_ISSUES.ownership);
-  if (name === 't3_queue_cancel' && typeof args?.queuedRunId === 'string' && limit()) {
-    const thread = args.threadId ?? t3?.thread;
-    if (remote || typeof thread !== 'string' || !releasesNothing(c, binding, thread, { except: args.queuedRunId })) return outsideWork();
-  }
-  // A stopped Claude workflow lets its thread go on: the provider reports it and T3 continues the thread with that report
-  // (ProviderContinuationService), and a run held open for it ends. Under a limit that is closing only in this thread or this
-  // request's own helper. A call naming no thread stops nothing (T3 requires one).
-  if (
-    name === 't3_workflow_stop' &&
-    typeof args?.threadId === 'string' &&
-    limit() &&
-    (remote || (args.threadId !== t3?.thread && !ownHelper(c, binding, checked(c).records, args.threadId)))
-  )
-    return outsideWork();
-  if (name === 'task_cancel' && (limit() || plan.enforce) && !ownsTask(c, binding, args?.taskId)) return outsideWork(T3_ISSUES.ownership);
-  if (CLOSE.has(name)) return { work: 'close' };
+  if (['t3_queue_edit', 't3_queue_promote_to_steer', 't3_queue_reorder'].includes(name)) return owned() ? outsideWork() : refused();
+  if (CLOSE.has(name)) return owned() ? { work: 'close' } : refused();
+  if (remote) return outsideWork(name === 'delegate_task' && limit() ? remoteIssue(c) : null);
   const target = args && typeof args === 'object' ? args.target : null;
   if (name === 'delegate_task') {
     if (binding?.parent || !t3?.request || !t3.instance) return outsideWork();
@@ -1177,9 +1166,6 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } 
   // A title T3 regenerates is a model call of its own (ThreadTitleRegenerationService), on the text-generation model: usage no
   // limit counts. Renaming a thread, or linking a pull request, is not.
   if (name === 't3_thread_update' && args?.action === 'regenerate_title') return outsideWork();
-  // A forced project delete deletes every thread in it (ProjectService deleteChildThreads), which ends their runs and wakes
-  // the threads that delegated any of them. Without force T3 deletes only a project with no threads.
-  if (name === 't3_project_delete' && args?.force === true) return outsideWork();
   // A thread moved to another provider instance runs its later work there (a delegate_task that names no target, a follow-up
   // to a helper moved there): outside the limit, unless it is this thread kept on its own instance (another model is fine).
   if (name === 't3_thread_configure') {
@@ -1207,7 +1193,7 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } 
 // Per-execution tool plan. The verified target never leaves this call and
 // review-only previews cannot publish claims or register relay authority.
 export function planTool(c, binding, tool, args, cwd, callId, executing = true) {
-  const plan = { callId, enforce: true };
+  const plan = { callId };
   const work = t3Work(c, binding, tool, args, { claim: executing && binding.keptTurn === binding.turn, cwd, plan });
   const admit = () => {
     if (work?.issue === T3_ISSUES.ownership) return work.issue;
