@@ -455,3 +455,16 @@ test('repair and recovery commands quote custom profile and project paths and re
   assert.equal(s.recoverCommand, 'hurry-up recover ' + target + ' --older-than 12');
   assert.equal(s.repairCommand, 'hurry-up update ' + target);
 });
+
+test('recovery identifies an abandoned per-run writer and respects dry runs', async t => {
+  const f = fixture(t);
+  const c = await strand(f);
+  const path = c.runtime.store.path(c.lookup('abandoned').root).replace(/([a-f0-9]{64})\.json$/, '.lock-$1');
+  mkdirSync(path);
+  writeFileSync(join(path, 'owner.json'), JSON.stringify({ ...clock(), pid: 2147483647 }));
+  const deps = { ...f.deps, records: { processes: () => true } };
+  assert.deepEqual(recover({ ...f.options, dryRun: true }, deps).recovered.locks, [path]);
+  assert.equal(existsSync(path), true);
+  assert.deepEqual(recover(f.options, deps).recovered.locks, [path]);
+  assert.equal(existsSync(path), false);
+});

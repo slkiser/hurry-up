@@ -1,3 +1,4 @@
+import { beginSessionAbort } from './routing.mjs';
 import {
   Controller,
   CONTROL_NAME,
@@ -67,9 +68,9 @@ export async function createPlugin({ client, directory }, configFile, tool, opti
   const driver = {
     // Runtime retains the effect until a native callback can carry its text.
     steer: async () => ({ accepted: false, retryable: true }),
-    stop: async agent => {
+    stop: async (agent, root, _id, _event, effect) => {
       // Do not await the loop being cancelled from inside that loop's callback.
-      void client.session.abort({ path: { id: agent }, throwOnError: true }).catch(() => {});
+      if (!beginSessionAbort(c, root, effect, () => client.session.abort({ path: { id: agent }, throwOnError: true }))) return false;
       const response = await client.session.status({ throwOnError: true });
       return { confirmed: response.data?.[agent]?.type === 'idle' };
     }
@@ -262,7 +263,7 @@ export async function createPlugin({ client, directory }, configFile, tool, opti
       const summary = output.messages.findLast(m => m.info.role === 'assistant' && m.info.mode === 'compaction' && m.info.summary);
       const current =
         !summarizing && summary && rootUser?.info.id > summary.info.id && !c.lookup(session, rootUser.info.id) && c.lookup(session);
-      if (current && !current.parent && summary.info.id > current.turn) c.setBinding(session, rootUser.info.id, current);
+      if (current && !current.parent && summary.info.id > current.turn) c.aliasTurn(session, rootUser.info.id, current);
       const binding = summarizing ? c.require(session) : c.require(session, rootUser?.info.id);
       const n = c.sequence(`model:${session}`);
       // A compaction is admitted like any model request, but nothing is delivered into a copy the model never sees: due reminders

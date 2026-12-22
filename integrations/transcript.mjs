@@ -39,7 +39,7 @@ export function codexRootOwner(c, helper, root, session) {
   return (
     [helper.root.agent, helper.parentSession, session]
       .filter(nativeIdentity)
-      .map(s => c.bindings.read(c.key(s, root)))
+      .map(s => (c.hasTurn(s, root) ? c.lookup(s, root) : null))
       .find(Boolean) ?? null
   );
 }

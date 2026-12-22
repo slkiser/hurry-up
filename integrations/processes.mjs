@@ -1,3 +1,4 @@
+import { timeLeft } from '../src/store.mjs';
 import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -94,7 +95,8 @@ export function hostAncestor(host, { start = process.ppid, row = processRow, pla
   for (let pid = start, level = 0; Number.isSafeInteger(pid) && pid > 1 && level < 4; level++) {
     const r = row(pid);
     if (!r) return null;
-    if (hostProcessIn(`${pid} ${r.args}`, host, undefined, [], `${pid} ${r.comm}`)) return { pid, executable: r.comm };
+    if (hostProcessIn(`${pid} ${r.args}`, host, undefined, [], `${pid} ${r.comm}`))
+      return { pid, executable: r.comm, ...(r.started ? { started: r.started } : {}) };
     // macOS names a process by the path it was started as: a link (~/.grok/bin/agent) is also tried as the file it names.
     const real = r.comm.startsWith('/')
       ? (() => {
@@ -106,7 +108,7 @@ export function hostAncestor(host, { start = process.ppid, row = processRow, pla
         })()
       : null;
     if (real && real !== r.comm && hostProcessIn(`${pid} ${real}`, host, undefined, [], `${pid} ${real}`))
-      return { pid, executable: r.comm };
+      return { pid, executable: r.comm, ...(r.started ? { started: r.started } : {}) };
     if (!SHELLS.has(basename(r.comm).replace(/^-/, ''))) return null;
     pid = r.ppid;
   }
@@ -118,13 +120,18 @@ export function processRow(pid) {
   try {
     if (process.platform === 'linux') {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      // Fields after pid and comm start with state (3). starttime (22)
+      // disambiguates a PID reused during the same boot.
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
       return {
-        ppid: Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]),
+        ppid: Number(fields[1]),
+        started: fields[19],
         comm: readlinkSync(`/proc/${pid}/exe`),
         args: readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean).join(' ')
       };
     }
-    const run = (file, args) => execFileSync(file, args, { encoding: 'utf8', timeout: 2000, maxBuffer: 16 * 1024 * 1024 });
+    const run = (file, args) =>
+      execFileSync(file, args, { encoding: 'utf8', timeout: Math.max(1, timeLeft(2000)), maxBuffer: 16 * 1024 * 1024 });
     try {
       const ps = (...fields) => run('/bin/ps', [...fields.flatMap(f => ['-o', `${f}=`]), '-p', String(pid)]).trim();
       const m = /^(\d+)\s+(.+)$/.exec(ps('ppid', 'comm'));

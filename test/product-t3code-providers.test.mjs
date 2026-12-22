@@ -245,7 +245,11 @@ test('T3 unknown server verifies the registered Antigravity home when native rea
   expandedState(t, f);
   const b = f.start(parent);
   assert.equal(f.note(parent, b, child), null);
+  const serverInfo = child.c.t3Found;
   child.c.t3Found = { unknown: true };
+  assert.ok((await f.classify(child)).block);
+  child.c.t3Found = serverInfo;
+  f.record(child);
   const found = await f.classify(child);
   assert.equal(found.kind, 'helper', found.block);
   assert.deepEqual(found.parent.root, b.root);
@@ -259,7 +263,11 @@ test('T3 unknown server verifies the registered project across checkout aliases'
     alias = join(temp(t), 'linked-project');
   symlinkSync(f.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
   assert.equal(f.note(parent, b, child), null);
+  const serverInfo = child.c.t3Found;
   child.c.t3Found = { unknown: true };
+  assert.ok((await t3Turn(child.c, { session_id: 'session-b', prompt: task, cwd: alias }, 'session-b', { wake: true })).block);
+  child.c.t3Found = serverInfo;
+  f.record(child);
   const found = await t3Turn(child.c, { session_id: 'session-b', prompt: task, cwd: alias }, 'session-b', { wake: true });
   assert.equal(found.kind, 'helper', found.block);
   assert.deepEqual(found.parent.root, b.root);
@@ -333,7 +341,11 @@ test('T3 Antigravity targets match the installed state through a runtime directo
   parent.c.t3Found.stateDir = alias;
   const b = f.start(parent);
   assert.equal(f.note(parent, b, child), null);
+  const serverInfo = child.c.t3Found;
   child.c.t3Found = { unknown: true };
+  assert.ok((await f.classify(child)).block);
+  child.c.t3Found = serverInfo;
+  f.record(child);
   const found = await f.classify(child);
   assert.equal(found.kind, 'helper', found.block);
   assert.deepEqual(found.parent.root, b.root);
@@ -350,7 +362,11 @@ for (const scope of ['global', 'project'])
     const child = f.add('ag', { scope, project: alias, stateDir: join(alias, 't3', 'userdata') });
     const b = f.start(parent);
     assert.equal(f.note(parent, b, child), null);
+    const serverInfo = child.c.t3Found;
     child.c.t3Found = { unknown: true };
+    assert.ok((await f.classify(child)).block);
+    child.c.t3Found = serverInfo;
+    f.record(child);
     const found = await f.classify(child);
     assert.equal(found.kind, 'helper', found.block);
     assert.deepEqual(found.parent.root, b.root);
@@ -367,11 +383,12 @@ test('T3 notes are scoped to target installation, reconcile once across profiles
   assert.equal(f.note(p, b, child), null);
   assert.equal((await f.classify(p)).kind, undefined);
   assert.match((await f.classify(child, 'session-b', 'Other task')).block, /whether it is a helper/);
+  assert.ok((await f.classify(child)).block);
+  f.record(child);
   const found = await f.classify(child);
   assert.equal(found.kind, 'helper');
   const h = child.c.attach(found.parent, 'session-b', 'q1', { t3: found.t3 });
   assert.equal(f.pending(child).length, 1);
-  f.record(child);
   t3Reconcile(child.c, h);
   assert.deepEqual(f.pending(p), []);
   const helper = status(child.options, f.deps);
@@ -787,11 +804,12 @@ test('Global and project target hooks both protect, recognize and verify the sam
     project = f.add('claude', { scope: 'project' }),
     b = f.start(p);
   assert.equal(f.note(p, b, project), null);
+  for (const child of [project, global]) assert.ok((await f.classify(child)).block);
+  f.record(project);
   for (const child of [project, global]) {
     assert.throws(() => uninstall(child.options, f.deps), { code: 'active' });
     assert.equal((await f.classify(child)).kind, 'helper');
   }
-  f.record(project);
   for (const child of [project, global]) assert.equal((await f.classify(child)).kind, 'helper');
   await hook(project.c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', prompt_id: 'q1', cwd: f.cwd, prompt: task });
   assert.deepEqual(f.pending(project), []);
@@ -799,6 +817,19 @@ test('Global and project target hooks both protect, recognize and verify the sam
   assert.deepEqual(moved.root, b.root);
   assert.equal((await f.classify(global, 'away')).kind, 'continue');
   assert.equal(f.note(project, moved, global), null);
+  assert.ok((await f.classify(global, 'another-helper')).block);
+  f.db.subagent({ id: 'sub-c', parent: 'thread-a', run: 'run-1', child: 'thread-c', instance: global.instance });
+  turn(f.db, {
+    thread: 'thread-c',
+    native: 'another-helper',
+    run: 'run-c',
+    text: task,
+    instance: global.instance,
+    driver: global.driver,
+    createdBy: 'agent',
+    creationSource: 'mcp',
+    senderThreadId: 'thread-a'
+  });
   assert.equal((await f.classify(global, 'another-helper')).kind, 'helper');
 });
 

@@ -36,10 +36,11 @@ export function importLegacyRoutes(directory, stateDir) {
   });
 }
 
-export const PENDING_MS = 60 * 60 * 1000;
+export const PENDING_MS = 120_000;
+export const reservationTTL = p => (p.status === 'uncertain' ? 15_000 : PENDING_MS);
 export const pendingKey = cwd => ({ t3Pending: canonicalPath(cwd) });
 export const worktreeKey = common => ({ t3Worktree: hash(common) });
-export const pendingLive = (list, now) => (Array.isArray(list) ? list : []).filter(p => now - p.at < PENDING_MS);
+export const pendingLive = (list, now) => (Array.isArray(list) ? list : []).filter(p => now - p.at < reservationTTL(p));
 export const targets = (note, id) => note.targetInstallationIds?.includes(id) ?? note.targetInstallationId === id;
 
 // Keep only pointers on the receiving installation. If the server cannot be identified

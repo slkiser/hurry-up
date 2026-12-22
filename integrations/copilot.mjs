@@ -72,6 +72,19 @@ export async function handle(c, input) {
   const agentId = nonEmpty(input.agentId ?? input.agent_id ?? input.subagentId ?? input.subagent_id);
   const parentAgentId = nonEmpty(input.parentAgentId ?? input.parent_agent_id);
 
+  if (agentId && agentId !== session) {
+    const known = c.lookup(agentId);
+    const parent = c.lookup(parentAgentId ?? session);
+    const root = c.lookup(session);
+    if (
+      (known && (!parent || known.parent !== parent.agent || known.runId !== parent.runId)) ||
+      (parent && root && parent.runId !== root.runId)
+    ) {
+      return name === 'preToolUse'
+        ? { permissionDecision: 'deny', permissionDecisionReason: 'HURRYUP: This helper belongs to another request.' }
+        : {};
+    }
+  }
   if (name === 'sessionEnd') {
     const binding = c.lookup(agentId ?? session);
     if (!binding) return {};
@@ -103,7 +116,7 @@ export async function handle(c, input) {
     if (agentId && agentId !== parentKey) {
       if (!c.active(parent) && limited(c.runtime.receipt(parent.root))) return {};
       const known = c.lookup(agentId);
-      const child = known ? (c.revive(known, ['subagentStart', agentId]), known) : c.attach(parent, agentId, 'attached');
+      const child = known ? c.revive(known, ['subagentStart', agentId]) || known : c.attach(parent, agentId, 'attached');
       const guidance = claimAnnouncement(c, child);
       return guidance ? { additionalContext: guidance } : {};
     }

@@ -24,19 +24,32 @@ export function shortcut(text) {
 
 export function authorizeRelay(c, call, { messageHash, limits }, origin) {
   const issuedAt = c.runtime.now().wall;
-  c.t3Store.transaction(key(c), list => {
+  return c.t3Store.transaction(key(c), list => {
     const grants = live(list, issuedAt);
-    if (grants.length < CAPACITY && !grants.some(g => g.call === call))
-      grants.push({ ...origin, call, messageHash, limits, issuedAt, expiresAt: issuedAt + TTL });
-    return { value: grants };
+    const previous = grants.find(g => g.call === call);
+    if (previous)
+      return {
+        value: grants,
+        result:
+          previous.messageHash === messageHash &&
+          previous.targetThreadId === origin.targetThreadId &&
+          previous.senderRunId === origin.senderRunId &&
+          previous.senderThreadId === origin.senderThreadId
+            ? 'authorized'
+            : 'ambiguous'
+      };
+    if (grants.length >= CAPACITY) return { value: grants, result: 'capacity' };
+    grants.push({ ...origin, call, messageHash, limits, issuedAt, expiresAt: issuedAt + TTL });
+    return { value: grants, result: 'authorized' };
   });
 }
 
-export function consumeRelay(c, { messageHash, limits }, message, row, { senderRunId, launch }) {
+export function relayOutcome(c, { messageHash, limits }, message, row, { senderRunId, launch }) {
   const delivery = hash([message.threadId, message.id]);
   return c.t3Store.transaction(key(c), list => {
-    const grants = live(list, c.runtime.now().wall);
-    const matches = grants.filter(
+    const now = c.runtime.now().wall;
+    const grants = list ?? [];
+    const candidates = grants.filter(
       g =>
         g.senderThreadId === message.senderThreadId &&
         g.senderRunId === senderRunId &&
@@ -45,11 +58,18 @@ export function consumeRelay(c, { messageHash, limits }, message, row, { senderR
         g.messageHash === messageHash &&
         hash(g.limits) === hash(limits)
     );
+    const matches = live(candidates, now);
+    if (!matches.length) return { value: grants, result: candidates.some(g => g.expiresAt <= now) ? 'expired' : 'unverifiable' };
     const prior = matches.find(g => g.delivery === delivery);
-    if (prior) return { value: grants, result: true };
+    if (prior) return { value: grants, result: 'authorized' };
     const unused = matches.filter(g => !g.delivery);
     // Do not let an ambiguous delivery become unambiguous by waiting out one expiry.
     for (const g of unused) g.delivery = unused.length === 1 ? delivery : 'ambiguous';
-    return { value: grants, result: unused.length === 1 };
+    return {
+      value: grants,
+      result: unused.length === 1 ? 'authorized' : matches.some(g => g.delivery === 'ambiguous') ? 'ambiguous' : 'unverifiable'
+    };
   });
 }
+
+export const consumeRelay = (...args) => relayOutcome(...args) === 'authorized';

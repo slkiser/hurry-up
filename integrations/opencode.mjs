@@ -1,3 +1,4 @@
+import { beginSessionAbort } from './routing.mjs';
 import {
   Controller,
   CLOCK_NAME,
@@ -63,10 +64,11 @@ export async function setupPlugin(ctx, configFile, options = {}) {
   const driver = {
     steer: async () => ({ accepted: false, retryable: true }),
     // Not awaited inside the session's own hook; the session's execution.interrupted event confirms the stop.
-    stop: async agent => {
-      void Promise.resolve()
-        .then(() => ctx.session.interrupt({ sessionID: agent }))
-        .catch(() => {});
+    stop: async (agent, root, _id, _event, effect) => {
+      if (beginSessionAbort(c, root, effect, () => ctx.session.interrupt({ sessionID: agent }))) {
+        const sent = used.get(agent)?.get(hash([root, agent]));
+        if (sent?.binding.epoch === effect.epoch) sent.binding = { ...sent.binding, controlGeneration: effect.controlGeneration };
+      }
       return { confirmed: false };
     }
   };
@@ -86,10 +88,10 @@ export async function setupPlugin(ctx, configFile, options = {}) {
   // session's latest request. A request or helper that already finished works on under it again.
   function requestBinding(session, messages) {
     const user = messages.findLast(m => m?.role === 'user' && typeof m.id === 'string');
-    const binding = (user && !c.lookup(session, user.id) && c.continueRoot(session, user.id)) || c.require(session, user?.id);
+    let binding = (user && !c.lookup(session, user.id) && c.continueRoot(session, user.id)) || c.require(session, user?.id);
     if (!c.tracking(binding)) {
-      if (binding.parent) c.revive(binding, ['request', String(user?.id)]);
-      else c.resumeRoot(binding, ['request', String(user?.id)]);
+      const identity = ['request', String(user?.id)];
+      binding = (binding.parent ? c.revive(binding, identity) : c.resumeRoot(binding, identity)) || binding;
     }
     current.set(session, binding);
     use(session, binding);
@@ -366,6 +368,7 @@ export async function setupPlugin(ctx, configFile, options = {}) {
           ? c.receive(session, turn, text)
           : c.attach(parent ?? c.require(native.parentID), session, turn);
     }
+    current.set(session, binding);
     await c.select(
       binding,
       native.model?.providerID && native.model?.id ? { provider: native.model.providerID, model: native.model.id } : undefined

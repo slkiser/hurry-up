@@ -21,6 +21,7 @@ test('T3 Code: cancelling work through T3 is allowed even when the cost so far i
   await prompt(c, 'session-a', 'p1', 'HURRY UP $5\nShip it.');
   assert.equal(limited(c, 'session-a').intent.limits.cost !== undefined, true);
   assert.equal((await tool(c, 'session-a', 'p1', 'Bash')).hookSpecificOutput.permissionDecision, 'deny', 'no price: task work is refused');
+  store.subagent({ id: 't', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
   for (const name of ['mcp__t3-code__task_cancel', 'mcp__t3_code__t3_thread_interrupt'])
     assert.equal((await tool(c, 'session-a', 'p1', name, { taskId: 't' })).hookSpecificOutput.permissionDecision, undefined, name);
 });
@@ -51,6 +52,7 @@ test('T3 Code: under a limit, work outside it is refused (another CLI, a new thr
     assert.equal(out.permissionDecision, 'deny', name);
     assert.match(out.permissionDecisionReason, /outside the shared limit/, name);
   }
+  store.subagent({ id: 't', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
   for (const name of [
     'mcp__t3-code__task_cancel',
     'mcp__t3-code__t3_workflow_stop',
@@ -113,6 +115,7 @@ test('T3 Code: tool_call proxy unwraps inner T3 tools for policy and helper note
     assert.match(out.permissionDecisionReason, /outside the shared limit/, label);
   }
 
+  store.subagent({ id: 't', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
   // Benign reads and closing tools invoked via tool_call remain allowed.
   for (const [label, input] of [
     ['thread read', { name: 't3_thread_read', arguments: { threadId: 'thread-a' } }],
@@ -180,6 +183,7 @@ test('T3 Code: under a limit, work on a linked machine is refused; a call naming
   }
   for (const [name, args] of [...calls(' env-local '), ...calls(null)])
     assert.equal((await call(name, args)).permissionDecision, undefined, `${name} ${args.environmentId ?? args.target?.environmentId}`);
+  store.subagent({ id: 'task', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
   // Work outside the limit is refused on this machine too; reads are allowed on any.
   for (const [name, args] of [
     ['t3_queue', { action: 'edit', queuedRunId: 'queued', text: 'more', environmentId: 'env-local' }],
@@ -476,8 +480,9 @@ test("T3 Code: under a limit, interrupting a thread is allowed only where T3's r
   store.subagent({ id: 'sub-b', parent: 'thread-a', run: 'run-1', child: 'thread-b' });
   store.subagent({ id: 'sub-c', parent: 'thread-x', run: 'run-x', child: 'thread-c' });
   store.run({ id: 'run-x', thread: 'thread-x', ordinal: 1, providerThread: 'pt-thread-a', message: 'm-run-x' });
-  // Nothing queued: this thread, this request's own helper, a thread that is no thread's helper.
-  for (const thread of ['thread-a', 'thread-b', 'thread-z']) assert.equal((await interrupt(thread)).permissionDecision, undefined, thread);
+  // An empty queue alone proves no ownership.
+  assert.equal((await interrupt('thread-z')).permissionDecision, 'deny');
+  for (const thread of ['thread-a', 'thread-b']) assert.equal((await interrupt(thread)).permissionDecision, undefined, thread);
   // Another thread's helper wakes that thread; a queued message starts once the run it waits for ends.
   queue('thread-b', 'run-b9');
   queue('thread-q', 'run-q9');

@@ -148,6 +148,7 @@ export function start({ root, intent, options = {}, clock, capabilities, price =
     clock: { ...clock },
     elapsed: 0,
     triggered: false,
+    controlGeneration: 0,
     people: { [root.agent]: { role: 'root', parent: null, active: true, stages: {}, stop: null, epoch: 0 } },
     ledger: {},
     expected: [],
@@ -563,7 +564,33 @@ export function reduce(original, event) {
     'event',
     'Only a delegation boundary may be marked unjoinable, and only with unjoinable:true.'
   );
-  const fingerprint = hash({ ...event, clock: undefined }),
+  const terminal = event.type === 'finish' || event.type === 'stop-result';
+  const generation = s.controlGeneration ?? 0;
+  whole(generation, 'control generation');
+  const staleEpoch = event.epoch !== (who.epoch ?? 0);
+  const staleControl = event.controlGeneration !== generation;
+  // Reject before ticking the clock or replaying an event. In particular an old
+  // host acknowledgment has no authority over a replacement execution.
+  const settles =
+    event.type === 'attempt-end' ? [event.activity] : event.type === 'usage' ? (event.observation?.covers ?? [event.observation?.id]) : [];
+  const newer =
+    event.epoch !== undefined &&
+    settles.some(key => {
+      const owner = s.activities?.[key];
+      return owner?.agent === event.agent && (owner.epoch ?? 0) > event.epoch;
+    });
+  if (
+    newer ||
+    (terminal && (staleEpoch || staleControl)) ||
+    (['boundary', 'stop-attempt', 'tool-outcome', 'attach'].includes(event.type) && event.epoch !== undefined && staleEpoch) ||
+    (event.type === 'resume' &&
+      ((event.controlGeneration !== undefined && staleControl) ||
+        (event.expectedEpoch !== undefined && event.expectedEpoch !== (who.epoch ?? 0))))
+  ) {
+    const allow = event.type === 'stop-attempt';
+    return { state: s, allow, ...(allow ? { allowStop: true } : {}), messages: [], stops: [], stale: true };
+  }
+  const fingerprint = hash({ ...event, clock: undefined, runId: undefined, controlGeneration: undefined }),
     prior = s.events[event.id];
   if (prior) {
     check(
@@ -596,15 +623,6 @@ export function reduce(original, event) {
     who.epoch = event.epoch;
     who.active = true;
     who.stop = null;
-  }
-  if (
-    event.epoch !== undefined &&
-    event.epoch < (who.epoch ?? 0) &&
-    ['boundary', 'finish', 'stop-result', 'stop-attempt', 'tool-outcome'].includes(event.type)
-  ) {
-    const allow = event.type === 'stop-attempt';
-    s.events[event.id] = { fingerprint, allow };
-    return { state: s, allow, ...(allow ? { allowStop: true } : {}), messages: [], stops: [], stale: true };
   }
   s.triggered ||= reached(s.intent.rule, values(s));
   if (event.type === 'attach') {
@@ -649,6 +667,7 @@ export function reduce(original, event) {
     }
     const activity = {
       agent: event.agent,
+      epoch: event.epoch ?? who.epoch ?? 0,
       ...(event.side ? { side: true } : {}),
       price: Object.hasOwn(event, 'price') ? event.price : (s.prices?.[event.agent] ?? null),
       provider: event.provider ?? null,
@@ -819,6 +838,7 @@ export function reduce(original, event) {
         stops.push(agent);
       }
   }
+  if (!original.triggered && s.triggered) s.controlGeneration = generation + 1;
   let policy = null;
   if (event.type === 'boundary') {
     const work = ['task', 'model', 'delegate', 'report', 'close', 'status', 'tick'].includes(event.work) ? event.work : 'unspecified';

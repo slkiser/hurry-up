@@ -641,7 +641,7 @@ test('status reports elapsed time as of now while work is active, and as recorde
   assert.match(runtime.summary(root, 'status'), /Elapsed: 0s of 5m/);
   ms += 120000;
   assert.match(runtime.summary(root, 'status'), /Elapsed: 2m of 5m/, 'two minutes later, with no event in between');
-  runtime.event(root, { id: 'done', type: 'finish', agent: 'root' });
+  runtime.event(root, { id: 'done', type: 'finish', agent: 'root', epoch: 0, controlGeneration: 0 });
   ms += 600000;
   assert.match(runtime.summary(root, 'status'), /Elapsed: 2m of 5m/, 'a finished request keeps its recorded time');
 });

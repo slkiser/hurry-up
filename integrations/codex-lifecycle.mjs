@@ -772,9 +772,10 @@ export function startCodexChild(c, input) {
 function working(c, helper) {
   const state = c.runtimeFor(helper).read(helper.root),
     who = state?.people?.[helper.agent];
-  return who?.active
+  return who?.active && helper.epoch === (who.epoch ?? 0)
     ? {
         epoch: who.epoch ?? 0,
+        controlGeneration: state.controlGeneration ?? 0,
         inflight: Object.entries(state.inflight ?? {})
           .filter(([, agent]) => agent === helper.agent)
           .map(([activity]) => activity)
@@ -789,7 +790,7 @@ function working(c, helper) {
 async function retire(c, helper, identity, rollout, now, snapshot) {
   await readCodexHelper(c, helper, rollout, snapshot ? { snapshot } : {});
   await c.settleInflight(helper, identity, { only: now.inflight });
-  c.finish(helper, identity, { epoch: now.epoch });
+  c.finish(helper, identity, { epoch: now.epoch, controlGeneration: now.controlGeneration });
 }
 // A helper's session file, read once: { records, identity, size, last }, or { error }. With `ending` (an interrupt
 // Codex reported sent to a running helper) it is re-read every 20 ms, within the hook's time budget (at most about 2 s), while
@@ -849,7 +850,7 @@ async function reconcile(c, helper, entry, { ending = false, closing, interrupte
     over = Boolean(s.last) && (s.last.turn !== seen?.turn || s.last.ended);
   // Still running the turn Hurry Up last saw: its own hooks read it.
   if (current && !closing && s.last && !over) return undefined;
-  if (now && (closing || (current && over)))
+  if (now && current && (closing || over))
     await retire(
       c,
       helper,
@@ -894,6 +895,9 @@ async function reconcileFamily(c, binding, { closing } = {}) {
   }
   const read = new Map();
   for (const { helper, entry } of due) {
+    if (closing && !c.ownsExit(binding)) break;
+    const current = c.lookup(helper.session);
+    if (current?.runId !== helper.runId || current.epoch !== helper.epoch) continue;
     if (closing && timeLeft(600) < 600) {
       // Leave an explicit accounting gap instead of spending the remaining budget on another rollout.
       await readCodexHelper(c, helper, null);
@@ -967,14 +971,14 @@ export async function followCodexTurn(c, input) {
   const agent = input.agent_id,
     turn = input.turn_id;
   if (typeof agent !== 'string' || typeof turn !== 'string' || !turn) return null;
-  const binding = c.lookup(agent);
+  let binding = c.lookup(agent);
   if (!binding?.parent || binding.t3) return null;
   const starts = STARTS.includes(input.hook_event_name);
   if (c.bindings.read(awayKey(agent, turn))) {
     check(!starts, 'delegation', TURN_ELSEWHERE);
     return binding;
   }
-  if (binding.turn === turn || c.bindings.read(c.key(agent, turn))) return null;
+  if (binding.turn === turn || c.hasTurn(agent, turn)) return null;
   const path = rolloutOf(input),
     own = nativeTurn(path, agent, turn);
   if (!own) return null;
@@ -992,11 +996,11 @@ export async function followCodexTurn(c, input) {
   }
   if (!request.ok) away(c, binding, turn, request.owner);
   else if (own.latest && before && !own.ended && !c.active(binding))
-    c.revive(binding, ['codex-turn', turn], { verified: request.verified });
+    binding = c.revive(binding, ['codex-turn', turn], { verified: request.verified }) || binding;
   if (own.latest) see(c, binding, turn, path);
   if (!request.ok) {
     check(!starts, 'delegation', TURN_ELSEWHERE);
     return binding;
   }
-  return c.setBinding(agent, turn, binding);
+  return c.aliasTurn(agent, turn, binding);
 }

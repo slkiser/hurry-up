@@ -125,7 +125,30 @@ function validReceipt(old, root) {
     'receipt',
     'Hurry Up cannot validate this receipt. Stop additional work and check status.'
   );
+  // Upgrade existing v3 receipts in place. The receipt nonce was already unique
+  // and survives every native turn, provider restart and activation.
+  old.runId ??= hash([old.root, old.binding]);
   return old;
+}
+function supersedeEffects(receipt) {
+  for (const effect of Object.values(receipt.effects ?? {})) {
+    if (!['pending', 'unconfirmed'].includes(effect.status)) continue;
+    if (!currentEffect(receipt, effect)) effect.status = 'superseded';
+  }
+}
+export function invalidateControl(receipt) {
+  const state = receipt.state ?? receipt.baseline;
+  if (state) state.controlGeneration = (state.controlGeneration ?? 0) + 1;
+  supersedeEffects(receipt);
+}
+function currentEffect(receipt, effect) {
+  const who = receipt.state?.people[effect.agent];
+  return (
+    !receipt.closed &&
+    who?.active &&
+    (who.epoch ?? 0) === effect.epoch &&
+    (receipt.state.controlGeneration ?? 0) === (effect.controlGeneration ?? 0)
+  );
 }
 function queue(old, result, event) {
   for (const message of result.messages) {
@@ -146,6 +169,7 @@ function queue(old, result, event) {
       kind: 'steer',
       ...message,
       eventId: event.id,
+      controlGeneration: result.state.controlGeneration ?? 0,
       epoch: result.state.people[message.agent].epoch ?? 0,
       status: 'pending'
     };
@@ -157,6 +181,7 @@ function queue(old, result, event) {
       kind: 'stop',
       agent,
       eventId: event.id,
+      controlGeneration: result.state.controlGeneration ?? 0,
       epoch: result.state.people[agent].epoch ?? 0,
       status: 'pending'
     };
@@ -194,7 +219,7 @@ export class Runtime {
           );
         return { value: old, result: old };
       }
-      // An installation being removed admits no new budget (checked under the same lock uninstall holds while it confirms that
+      // An installation being removed admits no new budget (its named lock prevents uninstall while it confirms that
       // nothing is active and marks the removal): the request reads as if Hurry Up were not installed.
       const removing = existsSync(join(this.store.directory, REMOVING));
       if (removing) options = { ...options, enabled: false };
@@ -244,6 +269,7 @@ export class Runtime {
         request: state ? prompt : null,
         promptHash: hash(prompt),
         received,
+        runId: randomUUID(),
         binding: randomBytes(24).toString('hex'),
         explicit: options.explicit === true,
         enabled: options.enabled !== false,
@@ -345,6 +371,7 @@ export class Runtime {
         );
       tick(state, this.now());
       state.triggered = reached(intent.rule, values(state));
+      state.controlGeneration = (baseline.controlGeneration ?? 0) + Number(state.triggered);
       const r = relay ? relayReading(relay, old) : readLimits(intent.request, { mode: old.config.mode });
       const value = {
         ...old,
@@ -388,16 +415,23 @@ export class Runtime {
   hostOf(root, agent) {
     return this.store.read(root)?.hosts?.[agent] ?? null;
   }
-  recordHost(root, agent, host) {
+  recordHost(root, agent, host, owner) {
     id(agent);
     check(Number.isSafeInteger(host?.pid) && host.pid > 0 && typeof host.boot === 'string', 'host', 'Invalid host process identity.');
     const saved = this.store.read(root)?.hosts?.[agent];
-    if (saved?.pid === host.pid && saved.boot === host.boot) return;
+    if (saved?.pid === host.pid && saved.boot === host.boot && saved.started === host.started) return;
     this.store.transaction(root, prior => {
       const old = validReceipt(prior, root);
+      const state = old.state ?? old.baseline;
+      if (owner && (owner.runId !== old.runId || (state?.people[agent]?.epoch ?? 0) !== owner.epoch)) return { value: old };
       old.hosts = {
         ...old.hosts,
-        [agent]: { pid: host.pid, boot: host.boot, ...(Number.isSafeInteger(host.mono) ? { mono: host.mono } : {}) }
+        [agent]: {
+          pid: host.pid,
+          boot: host.boot,
+          ...(host.started ? { started: host.started } : {}),
+          ...(Number.isSafeInteger(host.mono) ? { mono: host.mono } : {})
+        }
       };
       return { value: old, result: null };
     });
@@ -424,6 +458,7 @@ export class Runtime {
         check(seen.promptHash === hash(prompt), 'root-conflict', 'The host reused a reply identity for a different reply.');
         return { value: old, result: { ...old, duplicate: true } };
       }
+      check(!existsSync(join(this.store.directory, REMOVING)), 'removing', 'Hurry Up is being removed.');
       const edit = revisionCommand(prompt);
       check(edit && canRevise(old) && revisions.length < CONTINUED_CAP, 'revision', 'Cannot change this limit. Send a new request.');
       const state = validate(old.state),
@@ -435,12 +470,14 @@ export class Runtime {
       if (reason) {
         record.reason = reason;
         tick(state, received);
-        state.triggered ||= reached(state.intent.rule, values(state));
+        if (!state.triggered && reached(state.intent.rule, values(state))) {
+          state.triggered = true;
+          invalidateControl(old);
+        }
       } else {
         const intent = intentOf(reading, prompt);
         reviseLimits(state, intent, received);
-        for (const effect of Object.values(old.effects))
-          if (['pending', 'unconfirmed'].includes(effect.status)) effect.status = 'superseded';
+        invalidateControl(old);
         old.originalHash ??= old.promptHash;
         old.request = prompt;
         old.promptHash = record.promptHash;
@@ -480,6 +517,7 @@ export class Runtime {
         };
       }
       const withdrawn = canWithdraw(old, reply);
+      check(withdrawn || !existsSync(join(this.store.directory, REMOVING)), 'removing', 'Hurry Up is being removed.');
       check(
         withdrawn || (old.awaiting && old.state && !old.hostIssue),
         'clarification',
@@ -495,17 +533,19 @@ export class Runtime {
         const state = reduce(old.state, {
           id: `finish:${reason}:${hash(nativeTurn)}`,
           type: 'finish',
+          epoch: old.state.people[root.agent].epoch ?? 0,
+          controlGeneration: old.state.controlGeneration ?? 0,
           agent: root.agent,
           clock: this.now()
         }).state;
-        for (const effect of Object.values(old.effects))
-          if (['pending', 'unconfirmed'].includes(effect.status)) effect.status = 'superseded';
+        for (const person of Object.values(state.people)) person.active = false;
         const value = {
           ...old,
           awaiting: false,
           state,
           closed: { reason, turn: nativeTurn, promptHash: hash(reply), at: this.now().wall }
         };
+        invalidateControl(value);
         return { value, result: withdrawn ? value : { ...value, capped: true } };
       }
       check(next.request.length <= MAX_REQUEST, 'request-size', 'The clarified request is too large.');
@@ -521,6 +561,7 @@ export class Runtime {
       });
       for (const key of ['start', 'clock', 'elapsed', 'people', 'ledger', 'expected', 'inflight', 'activities', 'prices', 'events'])
         state[key] = structuredClone(carried[key]);
+      state.controlGeneration = carried.controlGeneration ?? 0;
       const who = state.people[root.agent];
       who.active = true;
       who.stop = null;
@@ -539,6 +580,8 @@ export class Runtime {
         state,
         clarifications: [...old.clarifications, { turn: nativeTurn, promptHash: hash(reply), received: this.now() }]
       };
+      if (state.triggered && !carried.triggered) invalidateControl(value);
+      else supersedeEffects(value);
       return { value, result: value };
     });
   }
@@ -559,6 +602,10 @@ export class Runtime {
             inactive: true
           };
         if (admitsWork(event)) checkContinuation(old);
+        if (event.runId !== undefined && event.runId !== old.runId)
+          return { value: old, result: { allow: false, stale: true, messages: [], stops: [] } };
+        if (event.type === 'attach' || event.type === 'resume')
+          check(!existsSync(join(this.store.directory, REMOVING)) && !old.closed, 'closed', 'Hurry Up cannot attach to a closed request.');
         if (!old.state) {
           if (old.commandIssue && event.type === 'finish' && event.agent === root.agent) old.commandIssue.finished = true;
           if (old.baseline) {
@@ -567,6 +614,7 @@ export class Runtime {
             if (['attach', 'finish', 'resume', 'usage', 'expect', 'attempt-end'].includes(event.type)) {
               const recorded = reduce(old.baseline, { ...event, clock: this.now() });
               old.baseline = recorded.state;
+              if (recorded.stale) inactive.stale = true;
               if (recorded.duplicate) inactive.duplicate = true;
             }
           }
@@ -578,7 +626,9 @@ export class Runtime {
           if (blocked) return { value: old, result: blocked };
           if (event.type === 'resume') return { value: old, result: inactive };
           try {
-            old.state = reduce(old.state, { ...event, clock: this.now() }).state;
+            const reduced = reduce(old.state, { ...event, clock: this.now() });
+            old.state = reduced.state;
+            if (reduced.stale) inactive.stale = true;
           } catch {
             /* Nothing to enforce. */
           }
@@ -589,6 +639,24 @@ export class Runtime {
         if (revision && event.type === 'boundary') event = { ...event, id: 'revised:' + hash([revision.turn, event.id]) };
         const result = reduce(old.state, { ...event, clock: this.now() });
         old.state = result.state;
+        // A native exit can confirm an outstanding stop without the original
+        // callback returning. Commit the audit result with the participant.
+        if (event.type === 'stop-result' && event.confirmed && !result.duplicate && !result.stale) {
+          for (const effect of Object.values(old.effects)) {
+            if (
+              effect.kind !== 'stop' ||
+              effect.agent !== event.agent ||
+              effect.status !== 'unconfirmed' ||
+              !effect.claim ||
+              effect.epoch !== event.epoch ||
+              (effect.controlGeneration ?? 0) !== event.controlGeneration
+            )
+              continue;
+            effect.status = 'confirmed';
+            (result.confirmedStops ??= []).push(effect);
+          }
+        }
+        supersedeEffects(old);
         // A fresh native opportunity can recover uncertain delivery without
         // replaying an old non-idempotent host call or losing its audit record.
         if (
@@ -630,8 +698,7 @@ export class Runtime {
         effect = old.effects[key];
       if (!effect || !(effect.status === 'pending' || (retryUnconfirmed && effect.status === 'unconfirmed')))
         return { value: old, result: null };
-      const p = old.state?.people[effect.agent];
-      if (!p?.active || (p.epoch ?? 0) !== effect.epoch || old.closed) {
+      if (!currentEffect(old, effect)) {
         effect.status = 'superseded';
         return { value: old, result: null };
       }
@@ -646,12 +713,16 @@ export class Runtime {
       const old = validReceipt(prior, root),
         saved = old.effects[effect.id];
       check(
-        saved?.claim === effect.claim && ['accepted', 'confirmed', 'unconfirmed', 'pending'].includes(status),
+        saved &&
+          (saved.claim === effect.claim || (saved.claim && effect.claim)) &&
+          ['accepted', 'confirmed', 'unconfirmed', 'pending'].includes(status),
         'effect',
         'The delivery receipt does not match its claimed effect.'
       );
       // A slow older callback cannot replace a newer persisted instruction.
-      if (saved.status !== 'superseded') saved.status = status;
+      if (saved.claim !== effect.claim) return { value: old, result: { ...effect, status: 'superseded' } };
+      if (saved.status === 'unconfirmed' || (saved.kind === 'steer' && saved.status === 'pending' && status === 'accepted'))
+        saved.status = currentEffect(old, saved) ? status : 'superseded';
       return { value: old, result: saved };
     });
   }
@@ -683,6 +754,7 @@ async function deliverError(result, event, driver) {
 /** External calls occur after committing effects and releasing the filesystem lock. */
 export async function dispatch(runtime, root, event, driver) {
   const result = runtime.event(root, event);
+  if (result.stale) return result;
   if (result.error) return deliverError(result, event, driver);
   const people = runtime.read(root)?.people ?? {};
   const depth = agent => participantDepth(people, agent);
@@ -704,13 +776,22 @@ export async function dispatch(runtime, root, event, driver) {
     if (effect.kind === 'stop') {
       let confirmed = false;
       try {
-        const answer = await driver.stop(effect.agent, root, effect.id, effect.eventId ?? event.id);
+        const answer = await driver.stop(effect.agent, root, effect.id, effect.eventId ?? event.id, effect);
         confirmed = answer === true || answer?.confirmed === true;
       } catch {
         /* Kept unconfirmed. */
       }
-      runtime.acknowledge(root, effect, confirmed ? 'confirmed' : 'unconfirmed');
-      runtime.event(root, { id: `stop:${effect.id}:${confirmed}`, type: 'stop-result', agent: effect.agent, confirmed });
+      const saved = runtime.acknowledge(root, effect, confirmed ? 'confirmed' : 'unconfirmed');
+      if (saved.status === 'superseded' || (saved.status === 'confirmed' && !confirmed)) continue;
+      const settled = runtime.event(root, {
+        id: `stop:${effect.id}:${confirmed}`,
+        type: 'stop-result',
+        agent: effect.agent,
+        confirmed,
+        epoch: effect.epoch,
+        controlGeneration: effect.controlGeneration ?? 0
+      });
+      if (settled.stale) continue;
       // A request closed at the clarification cap while the stop was delivered has nothing left to enforce.
       if (!confirmed && !runtime.receipt(root).closed) {
         result.stopUnconfirmed = true;

@@ -18,7 +18,7 @@ import {
 import { join, dirname, resolve, sep, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hash, canonical, check, GuardError, restarted } from '../src/value.mjs';
-import { REMOVING, limited } from '../src/runtime.mjs';
+import { REMOVING, limited, invalidateControl } from '../src/runtime.mjs';
 import {
   Store,
   home,
@@ -234,7 +234,12 @@ export function liveStatus({ env = process.env, now = clock() } = {}) {
   }
   return active;
 }
+const writerName = name => /^\.lock-[0-9a-f]{64}$/.test(name);
 function active(install, options, prune = false) {
+  // While the installer holds the admission barrier, a writer either already
+  // announced itself or will wait until it can see the removal marker.
+  const turns = join(install, 'runtime', 'turns');
+  if (existsSync(turns) && readdirSync(safePath(turns)).some(writerName)) return true;
   return foreignClaims(install, { prune }) || inspectRecords(install, options).some(r => r.verdict !== 'gone');
 }
 // Writer locks of an installation (and the shared installer lock) whose owners exited leave Hurry Up 'busy'.
@@ -246,6 +251,13 @@ function lockDirectories(install, state) {
         .filter(d => d.isDirectory() && /^[a-f0-9]{64}$/.test(d.name))
         .map(d => join(routing, d.name))
     : [];
+  const writers = [join(runtime, 'turns'), join(runtime, 'bindings'), ...servers].flatMap(directory =>
+    existsSync(directory)
+      ? readdirSync(safePath(directory))
+          .filter(writerName)
+          .map(name => ({ directory, digest: name.slice(6) }))
+      : []
+  );
   return [
     join(state, 'command-results'),
     ...servers,
@@ -255,7 +267,9 @@ function lockDirectories(install, state) {
     join(runtime, 'bindings'),
     join(runtime, 'observation-lock'),
     join(runtime, 'control-results')
-  ];
+  ]
+    .map(directory => ({ directory }))
+    .concat(writers);
 }
 // Diagnostic observations are separate from enforcement: a failed diagnostic write (recorded in diagnostics.json by the runtime)
 // is reported here, and is 'failing' until a later observation is written successfully.
@@ -662,7 +676,10 @@ export function status(o, { env = process.env, discovery = discover, records = {
     lastActivity
   }));
   result.locks = lockDirectories(install, home(env))
-    .map(directory => ({ path: directory, ...lockState(directory, records.machine?.() ?? null) }))
+    .map(({ directory, digest }) => ({
+      path: digest ? join(directory, '.lock-' + digest) : directory,
+      ...lockState(directory, records.machine?.() ?? null, digest)
+    }))
     .filter(l => l.state !== 'free')
     .map(({ path, state, pid, createdAt }) => ({ path, state, pid: pid ?? null, createdAt: createdAt ?? null }));
   for (const edit of receipt.edits)
@@ -1252,8 +1269,7 @@ export function uninstall(o, { env = process.env, checkpoint = () => {}, discove
   checkpoint('checked');
   return locked(join(state, 'installer-lock'), () => {
     check(read(receiptPath) === raw, 'conflict', 'The installation changed before removal. Check status and retry.');
-    // A request can start between the check above and the removal. Under the request-record lock (the one admission writes
-    // under), nothing may be active and the removal is marked: from then on a new request reads as if Hurry Up were not
+    // A request can start between the check above and the removal. Under the admission barrier, nothing may be active and the removal is marked: from then on a new request reads as if Hurry Up were not
     // installed. The mark is withdrawn if the removal does not begin.
     const turns = join(directory, 'runtime', 'turns'),
       marker = join(turns, REMOVING);
@@ -1385,11 +1401,11 @@ export function recover(o, { env = process.env, discovery = discover, records = 
   const locks = [],
     closed = [],
     kept = [];
-  for (const directory of lockDirectories(install, state)) {
-    const found = lockState(directory, options.machine?.() ?? null);
+  for (const { directory, digest } of lockDirectories(install, state)) {
+    const found = lockState(directory, options.machine?.() ?? null, digest);
     if (found.state === 'stale') {
-      if (!o.dryRun) recoverLock(directory, options.machine?.() ?? null);
-      locks.push(directory);
+      if (!o.dryRun) recoverLock(directory, options.machine?.() ?? null, digest);
+      locks.push(digest ? join(directory, '.lock-' + digest) : directory);
     }
   }
   const turns = join(install, 'runtime', 'turns');
@@ -1402,42 +1418,44 @@ export function recover(o, { env = process.env, discovery = discover, records = 
       closed.push({ record: candidate.record, verdict: candidate.verdict, reason: candidate.reason });
       continue;
     }
-    locked(turns, () => {
-      const current = inspectRecords(install, options).find(r => r.record === candidate.record);
-      if (!current || !['gone', 'idle'].includes(current.verdict)) {
-        if (current) kept.push({ record: current.record, verdict: current.verdict, reason: current.reason });
-        return;
-      }
-      const raw = read(current.path),
-        e = JSON.parse(raw);
-      check(e.checksum === hash(e.value), 'integrity', 'A request record changed during recovery.');
-      const value = e.value,
-        people = Object.entries(value.state?.people ?? {})
-          .filter(([, p]) => p.active)
-          .map(([agent]) => agent),
-        inflight = Object.keys(value.state?.inflight ?? {});
-      for (const agent of people) value.state.people[agent].active = false;
-      if (value.state) value.state.inflight = {};
-      if (value.pending) value.pending = false;
-      // Question receipts use the reason to suppress a clarification-cap announcement.
-      value.closed = value.awaiting ? { reason: 'recovered', at: Date.now() } : true;
-      if (value.awaiting) {
-        value.awaiting = false;
-        for (const effect of Object.values(value.effects ?? {}))
-          if (['pending', 'unconfirmed'].includes(effect.status)) effect.status = 'superseded';
-      }
-      value.recovered = true;
-      value.recoveredTerminal = true;
-      value.recovery = {
-        at: Date.now(),
-        verdict: current.verdict,
-        reason: current.reason,
-        participants: people.length,
-        inflight: inflight.length
-      };
-      write(current.path, canonical({ checksum: hash(value), value }), raw);
-      closed.push({ record: current.record, verdict: current.verdict, reason: current.reason });
-    });
+    locked(
+      turns,
+      () => {
+        const current = inspectRecords(install, options).find(r => r.record === candidate.record);
+        if (!current || !['gone', 'idle'].includes(current.verdict)) {
+          if (current) kept.push({ record: current.record, verdict: current.verdict, reason: current.reason });
+          return;
+        }
+        const raw = read(current.path),
+          e = JSON.parse(raw);
+        check(e.checksum === hash(e.value), 'integrity', 'A request record changed during recovery.');
+        const value = e.value,
+          people = Object.entries(value.state?.people ?? {})
+            .filter(([, p]) => p.active)
+            .map(([agent]) => agent),
+          inflight = Object.keys(value.state?.inflight ?? {});
+        for (const agent of people) value.state.people[agent].active = false;
+        if (value.state) value.state.inflight = {};
+        if (value.pending) value.pending = false;
+        // Question receipts use the reason to suppress a clarification-cap announcement.
+        value.closed = value.awaiting ? { reason: 'recovered', at: Date.now() } : true;
+        if (value.awaiting) value.awaiting = false;
+        invalidateControl(value);
+        value.recovered = true;
+        value.recoveredTerminal = true;
+        value.recovery = {
+          at: Date.now(),
+          verdict: current.verdict,
+          reason: current.reason,
+          participants: people.length,
+          inflight: inflight.length
+        };
+        write(current.path, canonical({ checksum: hash(value), value }), raw);
+        closed.push({ record: current.record, verdict: current.verdict, reason: current.reason });
+      },
+      2000,
+      candidate.record
+    );
   }
   if (!o.dryRun && existsSync(join(install, 'runtime', 'foreign-claims.json')))
     locked(turns, () => foreignClaims(install, { prune: true }));

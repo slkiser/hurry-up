@@ -598,7 +598,12 @@ test("T3 Code: a run kept under a limit without T3's record still shares it with
   await prompt(c, 'session-b', 'q1', 'Write the tests.');
   assert.deepEqual(c.lookup('session-b').root, root);
   // A run another request holds is not this one's: its helper could not join, so it is refused.
-  c.t3Root('thread-a', 'run-2', c.receive('session-z', 'z1', 'List the files.'));
+  const other = c.receive('session-z', 'z1', 'List the files.');
+  assert.throws(() => c.t3Root('thread-a', 'run-2', other), { code: 'owner' });
+  assert.deepEqual(c.t3Root('thread-a', 'run-2').root, root);
+  // Simulate a different authoritative owner already present at the tool boundary.
+  const read = c.t3Root.bind(c);
+  t.mock.method(c, 't3Root', (thread, request, ...args) => (request === 'run-2' ? other : read(thread, request, ...args)));
   assert.equal(
     (await tool(c, 'session-a', 'p2', 'mcp__t3-code__delegate_task', { task: 'more' })).hookSpecificOutput.permissionDecision,
     'deny'
@@ -1022,7 +1027,8 @@ test("T3 Code: a CLI is a T3 session only when T3's server started it", t => {
     "without T3's variables or a server record nothing is checked"
   );
   assert.deepEqual(t3Server('claude', 200, { ...opts, platform: 'win32' }), { unknown: true });
-  assert.equal(t3Server('claude', null, opts), null, 'a hook no CLI started');
+  assert.equal(t3Server('claude', null, { ...opts, env: {} }), null, 'a hook no CLI started');
+  assert.deepEqual(t3Server('claude', null, opts), { unknown: true }, 'a marked hook with no CLI process evidence');
   assert.deepEqual(
     t3Server('claude', 500, { ...opts, home: join(dir, 'elsewhere') }),
     { unknown: true, args: 'claude' },
@@ -1583,7 +1589,9 @@ test('T3 provider switches update the same run on a native wake and on the next 
   store.restart({ run: 'run-1', providerThread: 'other', message: 'm-run-1' });
   await wake(1);
   const moved = c.lookup(parent, first.turn);
-  assert.deepEqual(moved, { ...first, t3: { ...first.t3, instance: 'other' } });
+  assert.deepEqual(moved, { ...first, epoch: first.epoch + 1, t3: { ...first.t3, instance: 'other' } });
+  assert.equal(c.finish(first, 'old-provider').stale, true);
+  assert.equal(c.active(moved), true);
   assert.deepEqual(c.t3Root('thread-a', 'run-1'), moved);
   assert.deepEqual(await call('mcp_t3-code_delegate_task', { task: 'Review', target: { providerInstanceId: 'other' } }), {});
   assert.equal(notes()[0].instance, 'other');
@@ -1615,7 +1623,7 @@ for (const [scenario, alias, instance, native, remaining] of [
   ['unmatched provider row', 'antigravity', 'antigravity', 'elsewhere', 1]
 ]) {
   test(`T3 pending notes match the helper's first run: ${scenario}`, async t => {
-    const { store, c, start, call, notes } = acp(t),
+    const { dir, store, c, parent, start, call, notes } = acp(t),
       child = 'helper',
       task = 'Review',
       driver = 'antigravity';
@@ -1623,7 +1631,10 @@ for (const [scenario, alias, instance, native, remaining] of [
     await call('mcp_t3-code_delegate_task', { task });
     const server = c.t3Found;
     c.t3Found = { unknown: true };
-    await start(task, 0, child);
+    assert.equal((await start(task, 0, child)).terminationBehavior, 'terminate');
+    assert.equal(c.lookup(child), null);
+    // An old installation may already have published a note-based binding.
+    c.attach(c.lookup(parent), child, '0', { t3: { thread: null, instance: driver, task: hash(task), cwd: dir } });
     assert.equal(notes().length, 1);
     c.t3Found = server;
     store.subagent({ id: 'sub', parent: 'thread-a', run: 'run-1', child, instance: driver });
@@ -1804,7 +1815,7 @@ test('Antigravity ACP revives a finished same-turn limit even before T3 records 
   const out = await wake(5, background(1), input(2, 'cancel hurry up'), planner(3), background(4));
   assert.match(out.injectSteps[0].ephemeralMessage, /reached or exceeded/);
   assert.doesNotMatch(out.injectSteps[0].ephemeralMessage, /could not match|withdrawn/);
-  assert.deepEqual(c.lookup(parent), first);
+  assert.deepEqual(c.lookup(parent), { ...first, epoch: 2, controlGeneration: 1 });
   assert.equal(c.lookup(parent, '2'), null);
   const after = c.runtime.receipt(first.root);
   assert.deepEqual([after.binding, after.received, after.state.intent], [receipt.binding, receipt.received, receipt.state.intent]);
@@ -1901,6 +1912,7 @@ test('A native turn can advance its T3 run but cannot change ownership or captur
       /A native session\/turn was attached to a different root\./
     );
   c.finish(first, 'done');
+  next.epoch = first.epoch + 1;
   assert.deepEqual(c.continueRoot(parent, first.turn, first, next.t3), next);
   assert.deepEqual(c.lookup(parent, first.turn), next);
   assert.equal(c.active(next), true);
@@ -1985,7 +1997,8 @@ test('Antigravity ACP enforces T3 delegation, reconciles helper notes and stops 
         terminationBehavior: 'terminate',
         injectSteps: [{ ephemeralMessage: 'HURRYUP: ' + T3_ISSUES.unsure }]
       });
-      await start(task, 0, child);
+      assert.equal((await start(task, 0, child)).terminationBehavior, 'terminate');
+      assert.equal(c.lookup(child), null);
       assert.equal(notes().length, 1);
       c.t3Found = server;
     }
@@ -2002,6 +2015,7 @@ test('Antigravity ACP enforces T3 delegation, reconciles helper notes and stops 
     });
     if (delayed) {
       store.providerThread({ id: 'child-alias', thread: child, native: child, driver: 'antigravity' });
+      await start(task, 0, child);
       await call('read_file', {}, child);
     } else await start(task, 0, child);
     assert.equal(c.lookup(child).parent, parent);

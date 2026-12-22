@@ -961,3 +961,19 @@ test('OpenCode 2 arms an ordinary request with the open step estimate and replac
   assert.equal(ledger(h.c, b)[0].tokens.input, TOKENS.input);
   assert.equal(total(state(h.c, b).ledger).amount, '16400000');
 });
+
+test('OpenCode 2: expiry in the old request cannot interrupt a helper reassigned to another request', async t => {
+  const f = fixture(t, { mode: 'immediate', settleMs: 20 });
+  const h = await f.start(host({ kid: { id: 'kid', parentID: 'root', model: MODEL } }));
+  const a = await prompt(h, 'root', 'msg_a', 'HURRY UP 1s kill');
+  await request(h, 'root', [user('msg_a', a.prompt.text)]);
+  await prompt(h, 'kid', 'msg_k', 'Work.');
+  const b = await prompt(h, 'root', 'msg_b', 'HURRY UP 5m');
+  await request(h, 'root', [user('msg_b', b.prompt.text)]);
+  await prompt(h, 'kid', 'msg_next', 'Other work.');
+  f.advance(1200);
+  await assert.rejects(request(h, 'root', [user('msg_a', a.prompt.text)]));
+  await flush();
+  assert.deepEqual(h.interrupted, []);
+  assert.equal(h.c.active(h.c.lookup('kid')), true);
+});
