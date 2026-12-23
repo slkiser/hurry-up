@@ -834,6 +834,42 @@ test('T3 Code: settle requires a recorded top-level target with no live runs or 
   assert.deepEqual(classify('thread-idle'), { work: 'task' });
 });
 
+for (const [status, delivery] of [
+  ['completed', 'acknowledged'],
+  ['interrupted', 'disposed']
+]) {
+  test(`T3 Code: settle allows app-owned helpers with status ${status} and delivery ${delivery}`, async t => {
+    const { store, classify } = await settleFixture(t);
+    store.subagent({ id: 'task', parent: 'thread-idle', run: null, child: 'child' });
+    turn(store, { thread: 'child', native: 'helper', run: 'review', text: 'Review' });
+    store.finish('review');
+    store.db.prepare('UPDATE orchestration_v2_projection_subagents SET status=?, completion_delivery_state=?').run(status, delivery);
+    assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  });
+}
+
+test('T3 Code: settle allows an older rolled-back run followed by a completed run', async t => {
+  const { store, classify } = await settleFixture(t);
+  const thread = 'thread-idle';
+  store.run({ id: 'old', thread, ordinal: 1, providerThread: 'pt-idle', status: 'rolled_back', message: 'm-old' });
+  store.run({ id: 'latest', thread, ordinal: 2, providerThread: 'pt-idle', status: 'completed', message: 'm-latest' });
+  assert.deepEqual(classify(thread), { work: 'task' });
+});
+
+test('T3 Code: settle waits for provider-native helpers to end without requiring delivery or child runs', async t => {
+  const { store, classify } = await settleFixture(t);
+  store.subagent({ id: 'native', parent: 'thread-idle', run: null, child: 'native-child', origin: 'provider_native' });
+  const update = store.db.prepare('UPDATE orchestration_v2_projection_subagents SET status=?, completion_delivery_state=NULL');
+  for (const status of ['running', 'idle', 'unknown', 'rolled_back']) {
+    update.run(status);
+    assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership, status);
+  }
+  for (const status of ['completed', 'interrupted']) {
+    update.run(status);
+    assert.deepEqual(classify('thread-idle'), { work: 'task' }, status);
+  }
+});
+
 test('T3 Code: settle waits for helpers without child threads and their completion delivery', async t => {
   const { store, classify } = await settleFixture(t);
   const denied = () => assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
