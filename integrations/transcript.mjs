@@ -80,11 +80,11 @@ export function readTranscript(path) {
 function withTranscript(path, maxSize, read) {
   check(typeof path === 'string' && isAbsolute(path), 'transcript', 'The native hook did not supply an absolute transcript path.');
   safePath(path);
-  const before = lstatSync(path);
+  const before = lstatSync(path, { bigint: true });
   check(before.isFile() && before.size <= maxSize, 'transcript', 'The native transcript is not a bounded regular file.');
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const stat = fstatSync(fd);
+    const stat = fstatSync(fd, { bigint: true });
     check(
       stat.isFile() && stat.size <= maxSize && stat.dev === before.dev && stat.ino === before.ino,
       'transcript',
@@ -108,7 +108,7 @@ export function readRolloutMeta(path, { rejectOversize = false } = {}) {
 }
 function readHead(fd, stat, rejectOversize) {
   const cap = 512 * 1024;
-  const bytes = Buffer.allocUnsafe(Math.min(stat.size, cap));
+  const bytes = Buffer.allocUnsafe(Math.min(Number(stat.size), cap));
   function exhausted() {
     check(!rejectOversize, 'transcript', 'Codex session metadata exceeds the safe header size.');
     return null;
@@ -137,11 +137,14 @@ function readHead(fd, stat, rejectOversize) {
   }
   return used < cap ? null : exhausted();
 }
+// NTFS can preserve creation time on replacement. Keep file IDs exact, retaining the
+// existing numeric format for IDs that fit safely in a JavaScript Number.
+const fileId = n => (Number.isSafeInteger(Number(n)) ? Number(n) : String(n));
 // Accounting needs a real file identity. A missing file must not establish continuity or clear an expectation.
 function readSnapshot(path) {
   return withTranscript(path, 32 * 1024 * 1024, (fd, stat) => {
     // Read one bounded snapshot even if the native writer continues appending.
-    const bytes = Buffer.alloc(stat.size);
+    const bytes = Buffer.alloc(Number(stat.size));
     let used = 0;
     while (used < bytes.length) {
       const count = readSync(fd, bytes, used, bytes.length - used, used);
@@ -154,7 +157,12 @@ function readSnapshot(path) {
     lines.pop();
     check(lines.length <= 100000, 'transcript', 'The native transcript exceeds the supported record count.');
     return {
-      identity: { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs },
+      identity: {
+        dev: fileId(stat.dev),
+        ino: fileId(stat.ino),
+        // BigIntStats.birthtimeMs drops fractional milliseconds recorded by Stats.
+        birthtimeMs: Number(stat.birthtimeMs) + Number(stat.birthtimeNs % 1000000n) / 1e6
+      },
       // The bytes read, the incomplete final record included: the file has changed since only if it has grown past them.
       size: used,
       records: lines.filter(Boolean).map(line => JSON.parse(line))
