@@ -32,7 +32,10 @@ const MENTION =
   /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s|$)/gu;
 const WRAP = '\n\nUser message:\n';
 const AGENT_PREFIX = '[T3 Code: the agent in T3 thread "';
-export const AGENT_SENDER = /^\[T3 Code: the agent in T3 thread "([^"\s\p{Cc}]{1,512})" sent this message, not the user\.\]\n\n/u;
+const AGENT_TOOL_PREFIX = "[T3 Code: this message came through T3 Code's tools,";
+export const AGENT_TOOL = AGENT_TOOL_PREFIX + ' not from the user typing in this chat.]\n\n';
+export const AGENT_SENDER =
+  /^\[T3 Code: the agent in T3 thread "([^"\s\p{Cc}]{1,512})"(?: on linked environment "([^"\s\p{Cc}]{1,512})")? sent this message, not the user\.\]\n\n/u;
 const escape = text => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
 const INVOKED = '(?: \\[The user invoked this skill\\. Follow the instructions at: [^\\n]*?\\])?';
 const literal = text => {
@@ -136,7 +139,7 @@ export function acpVariants(prompt) {
     if (!text.startsWith('<agent_delegation_override>')) return null;
     const close = '</agent_delegation_override>',
       at = text.slice(0, 65536).indexOf(close);
-    if (at < 0 || text.slice(0, at).includes(AGENT_PREFIX)) return null;
+    if (at < 0 || text.slice(0, at).includes(AGENT_PREFIX) || text.slice(0, at).includes(AGENT_TOOL_PREFIX)) return null;
     return text.slice(at + close.length).replace(/^\n{1,2}/, '');
   };
   const out = new Set();
@@ -176,10 +179,21 @@ export function sameText(prompt, p) {
     for (const text of new Set([base, base.replace(/^Ultrathink:\n/, '')])) {
       if (pattern.test(text)) return true;
       // T3 adds provenance to agent deliveries. A handoff marker inside that body cannot discard a forged sender.
-      if (text.includes(AGENT_PREFIX)) {
-        const prefix = source(p) === 'agent' && AGENT_SENDER.exec(text);
-        if (prefix && (p.senderThreadId === undefined || p.senderThreadId === prefix[1]) && pattern.test(text.slice(prefix[0].length)))
-          return true;
+      if (text.includes(AGENT_PREFIX) || text.includes(AGENT_TOOL_PREFIX)) {
+        if (source(p) !== 'agent') continue;
+        const prefix = AGENT_SENDER.exec(text);
+        if (prefix) {
+          const expectedSender = p.linkedSender?.threadId ?? p.senderThreadId;
+          const expectedEnv = p.linkedSender?.environmentId;
+          if (expectedSender != null && expectedSender !== prefix[1]) continue;
+          if (p.senderThreadId != null && p.senderThreadId !== prefix[1]) continue;
+          if (
+            prefix[2] !== undefined &&
+            (expectedEnv != null ? expectedEnv !== prefix[2] : p.linkedSender != null || p.senderThreadId != null)
+          )
+            continue;
+          if (pattern.test(text.slice(prefix[0].length))) return true;
+        } else if (text.startsWith(AGENT_TOOL) && pattern.test(text.slice(AGENT_TOOL.length))) return true;
         continue;
       }
       for (let i = text.lastIndexOf(WRAP), n = 0; i >= 0 && n < 16; i = i > 0 ? text.lastIndexOf(WRAP, i - 1) : -1, n++)
