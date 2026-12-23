@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync, appendFileSync, symlinkSync, renameSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { rmSync, writeFileSync, appendFileSync, symlinkSync, renameSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { Controller } from '../integrations/common.mjs';
@@ -515,6 +516,39 @@ test('Codex 0.166.0 reasoning context flags and attached metadata preserve per-r
   );
   assert.deepEqual(result.unknown, []);
 });
+test('distinct 64-bit transcript file IDs cannot share tool coverage when creation times match', async t => {
+  const { c, b, path } = setup(t);
+  append(path, user(), assistant());
+  // NTFS can preserve the creation time on replacement. These adjacent file IDs round to the same Number.
+  let fileId = 2n ** 54n;
+  const lstat = fs.lstatSync;
+  const fstat = fs.fstatSync;
+  const originalId = lstat(path, { bigint: true }).ino;
+  const identify = (stat, options) => {
+    if (stat.ino === (options?.bigint ? originalId : Number(originalId))) stat.ino = options?.bigint ? fileId : Number(fileId);
+    return stat;
+  };
+  fs.lstatSync = (file, options) => (file === path ? identify(lstat(file, options), options) : lstat(file, options));
+  fs.fstatSync = (fd, options) => identify(fstat(fd, options), options);
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.lstatSync = lstat;
+    fs.fstatSync = fstat;
+    syncBuiltinESMExports();
+  });
+  const input = { hook_event_name: 'PreToolUse', tool_use_id: 'control', transcript_path: path };
+  const known = async () => {
+    await syncTranscript(c, b, input, { env: {} });
+    const { ledger, expected } = c.runtime.read(b.root);
+    return total(ledger, expected).known;
+  };
+  assert.equal(await known(), true);
+  assert.equal(await known(), true);
+  fileId++;
+  assert.equal(await known(), false);
+  assert.equal(c.event(b, { id: 'rounded-id-refusal', type: 'boundary', work: 'task' }).allow, false);
+});
+
 test('a replaced native transcript cannot reuse an already satisfied tool coverage marker', async t => {
   const { c, b, path } = setup(t);
   append(path, user(), assistant());

@@ -9,6 +9,7 @@ import { handle as grok } from '../integrations/grok.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deterministicFixture, controllerConfig, testDirectory, isolateConfig, testClock } from './product-harness.mjs';
+import { windowsBoot } from '../src/store.mjs';
 import { dispatch, invalidateControl } from '../src/runtime.mjs';
 
 function fixture(t, host = 'opencode', prompt = 'HURRY UP 1m kill') {
@@ -121,6 +122,34 @@ test('withdrawal invalidates pending effects and forbids late helper admission',
   assert.throws(() => c.attach(a, 'kid'));
   assert.equal(c.lookup('kid'), null);
 });
+
+for (const host of ['claude', 'codex'])
+  test(host + ' accepts a parent exit across Windows boot clock jitter only for the same parent and boot', async t => {
+    const { c, make, clock } = fixture(t, host);
+    function windowsParent(controller, pid) {
+      controller.hostLookup = null;
+      controller.commandPid = pid;
+      const origin = controller.commandOrigin.bind(controller);
+      controller.commandOrigin = (parent, legacy) => origin(parent, legacy, 'win32');
+    }
+    windowsParent(c, process.pid);
+    // Two hook processes estimate the same boot just either side of a minute boundary.
+    const minute = 1800000000000;
+    clock.boot = windowsBoot(minute - 1, 60);
+    const root = c.receive('session', 'turn', 'HURRY UP 5m');
+    const child = c.attach(root, 'child');
+    const end = { session_id: root.session, hook_event_name: 'SessionEnd', reason: 'other' };
+    const exit = async (pid, offset) => {
+      const fresh = make();
+      windowsParent(fresh, pid);
+      clock.boot = windowsBoot(minute + offset, 60);
+      await hook(fresh, end);
+      return [c.active(root), c.active(child)];
+    };
+    assert.deepEqual(await exit(process.pid + 1, 1), [true, true]);
+    assert.deepEqual(await exit(process.pid, 120000), [true, true]);
+    assert.deepEqual(await exit(process.pid, 1), [false, false]);
+  });
 
 for (const host of ['claude', 'codex'])
   test(host + ' ignores stale SessionEnd after a different host reuses the session', async t => {

@@ -21,7 +21,7 @@ import {
   participantDepth
 } from '../src/core.mjs';
 import { Store, read, write, privateDirectory, verifyPrivateDirectories, locked, safePath, clock, timeLeft } from '../src/store.mjs';
-import { check, hash, id, safeError } from '../src/value.mjs';
+import { check, hash, id, safeError, sameBoot } from '../src/value.mjs';
 import { catalog, snapshot, sizeTokens, estimate, TOKEN_FIELDS } from '../src/pricing.mjs';
 import { snapshotFacts, constraintFacts, activityFacts, policyFacts } from './observations.mjs';
 import {
@@ -605,10 +605,12 @@ export class Controller {
   }
   // The native command parent is also known on hosts without CLI discovery.
   // It can corroborate a session exit, but cannot prove host liveness for removal.
-  commandOrigin(pid = this.commandPid) {
+  commandOrigin(pid = this.commandPid, legacy = false, platform = process.platform) {
     if (!Number.isSafeInteger(pid) || pid <= 1) return null;
-    const started = process.platform === 'linux' ? processRow(pid)?.started : null;
-    return hash([clock().boot, pid, started]);
+    const started = platform === 'linux' ? processRow(pid)?.started : null;
+    const { boot } = this.runtime.now();
+    // Windows hooks estimate boot time independently. Keep it comparable across small clock steps.
+    return platform === 'win32' && !legacy ? { boot, parent: hash([pid, started]) } : hash([boot, pid, started]);
   }
   ownsExit(binding, turn) {
     if (turn != null && String(turn) !== binding.turn) return false;
@@ -623,7 +625,12 @@ export class Controller {
     if (!recorded) {
       if (turn != null || this.local?.size) return true;
       const record = this.bindings.read(this.key(binding.session));
-      if (record?.origin) return record.origin === this.commandOrigin(this.commandPid ?? process.pid);
+      if (record?.origin) {
+        const legacy = typeof record.origin === 'string';
+        const origin = this.commandOrigin(this.commandPid ?? process.pid, legacy);
+        if (!origin) return false;
+        return legacy ? record.origin === origin : origin.parent === record.origin.parent && sameBoot(record.origin.boot, origin.boot);
+      }
       return !this.hostProcess && !record?.reused;
     }
     return (
