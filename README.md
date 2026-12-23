@@ -22,7 +22,13 @@ Confirm the agents and T3 Code profiles you want to use. See [install options an
 
 ## Use
 
-Start your prompt with a limit, then write your task below it:
+Ask in plain English, or start your prompt with a shortcut on the first line:
+
+**Natural language:**
+
+```text
+Fix issue 936 with the failing checkout tests and use hurry up for 30 minutes
+```
 
 **Deadline (can finish early):**
 
@@ -36,13 +42,6 @@ Fix the failing checkout tests.
 ```text
 PERSIST 30m
 Test the checkout flow and fix edge cases.
-```
-
-**Natural language (line 1, or anywhere via the installed skills):**
-
-```text
-use hurry up for 30 minutes
-Fix the failing checkout tests.
 ```
 
 - **HURRY UP** sends countdown reminders and blocks tool calls at the limit so the agent wraps up.
