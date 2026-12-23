@@ -52,7 +52,7 @@
     "settle": {
       "threads": ["thread_id", "payload_json"],
       "runs": ["run_id", "thread_id", "ordinal", "status"],
-      "subagents": ["thread_id", "child_thread_id", "status"]
+      "subagents": ["thread_id", "child_thread_id", "origin", "status"]
     },
     "queue": {
       "runs": ["thread_id", "run_id", "status"]
