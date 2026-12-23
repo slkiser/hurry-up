@@ -24,35 +24,46 @@ Confirm the agents and T3 Code profiles you want to use. See [install options an
 
 Start your prompt with a limit, then write your task below it:
 
+**Deadline (can finish early):**
+
 ```text
 HURRY UP 30m
 Fix the failing checkout tests.
 ```
+
+**Keep going (works until wrap-up):**
 
 ```text
 PERSIST 30m
 Test the checkout flow and fix edge cases.
 ```
 
-- **HURRY UP** sends countdown reminders and blocks tool calls at the limit so the agent wraps up (it can finish early).
+**Natural language (line 1, or anywhere via the installed skills):**
+
+```text
+use hurry up for 30 minutes
+Fix the failing checkout tests.
+```
+
+- **HURRY UP** sends countdown reminders and blocks tool calls at the limit so the agent wraps up.
 - **PERSIST** nudges the agent to keep testing and improving the same task until wrap-up, reserving the final 10% to finish cleanly.
+- **Optional spend caps:** Use `HURRY UP $5` or `PERSIST $5` for estimated API cost limits (public API prices only, not subscription quota; calls already in flight can finish over).
 
-You can also ask in natural language (such as `use hurry up for 30 minutes` on the first line, or anywhere in your prompt via the installed skills), or add an optional estimated API spend cap like `HURRY UP $5` or `PERSIST $5`.
-
-Look for confirmation that the limit is active. Send `HURRY UP OFF` to clear it, or use your agent’s Stop button to cancel. Dollar caps use public API prices, don’t track subscription quota, and calls already in flight can finish over.
+Look for confirmation that the limit is active. Send `HURRY UP OFF` to clear it, or use your agent’s Stop button to cancel.
 
 ## Supported harnesses
 
-All listed harnesses support time limits. Helpers share the limit where supported.
-
-| Harness | Estimated spend | Helpers | Kill |
-| --- | --- | --- | --- |
-| [T3 Code](docs/guide.md#inside-t3-code) | Claude Code and Codex | [Local only](docs/guide.md#t3-code-limits-and-helpers) | No |
-| Claude Code and Codex | Yes | Yes | No |
-| OpenCode v1 and v2 | Yes | Yes | Yes |
-| Pi | Yes | No | Yes |
-| Grok Build and Antigravity CLI | No | Yes | No |
-| Cursor (Agents Window) and GitHub Copilot CLI (experimental) | No | Yes | No |
+| Harness | Time | Est. spend | Helpers | Kill |
+| --- | :---: | :---: | :---: | :---: |
+| [T3 Code](docs/guide.md#inside-t3-code) | ✅ | Claude & Codex | [Local only](docs/guide.md#t3-code-limits-and-helpers) | — |
+| Claude Code | ✅ | ✅ | ✅ | — |
+| Codex CLI | ✅ | ✅ | ✅ | — |
+| OpenCode (v1 & v2) | ✅ | ✅ | ✅ | ✅ |
+| Pi | ✅ | ✅ | — | ✅ |
+| Grok Build | ✅ | — | ✅ | — |
+| Antigravity CLI | ✅ | — | ✅ | — |
+| Cursor (Agents Window) _(experimental)_ | ✅ | — | ✅ | — |
+| GitHub Copilot CLI _(experimental)_ | ✅ | — | ✅ | — |
 
 See [tested versions and harness limitations](docs/guide.md#supported-clis).
 
