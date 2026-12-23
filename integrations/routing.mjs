@@ -15,6 +15,24 @@ export function resolveRoute(store, key) {
   return binding;
 }
 
+// A missing registry can predate atomic publication. A partial one cannot
+// establish that all of the thread's requests have been accounted for.
+export function routeOwners(store, thread) {
+  const record = store.read(registry(thread));
+  if (record == null) return null;
+  const map = value => value && typeof value === 'object' && !Array.isArray(value);
+  const invalid = 'Invalid or pending T3 ownership registry.';
+  check(map(record) && !Object.hasOwn(record, 'intent') && map(record.owners) && map(record.aliases), 'owner', invalid);
+  for (const [ref, owner] of Object.entries(record.owners)) check(map(owner) && map(owner.root) && hash(owner) === ref, 'owner', invalid);
+  for (const ref of Object.values(record.aliases)) check(typeof ref === 'string' && Object.hasOwn(record.owners, ref), 'owner', invalid);
+  return record;
+}
+export function registryRoute(record, key) {
+  if (!record) return null;
+  const ref = record.aliases[reference(key)];
+  return ref === undefined ? null : (record.owners[ref] ?? null);
+}
+
 function routeKeys(thread, request, binding, claim = false) {
   const key = { t3: String(thread), request: String(request) };
   const aliases = [key];

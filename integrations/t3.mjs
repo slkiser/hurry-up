@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { routeOwners, registryRoute } from './routing.mjs';
 import { T3_DRIVERS, T3_ISSUES, T3Records, source, object, checked, passing, HOOK_REST_MS } from './t3-evidence.mjs';
 import { sameText, AGENT_SENDER } from './t3-text.mjs';
 export { T3_DRIVERS, T3_ISSUES, T3Records, source, T3_KEPT, t3Server, t3Build, t3Housekeeping } from './t3-evidence.mjs';
@@ -111,6 +112,12 @@ function expired(c, parent) {
   if (!limited(receipt) || recoveryIssue(receipt)) return true;
   const state = receipt.state;
   tick(state, runtime.now());
+  return state.triggered || reached(state.intent.rule, values(state));
+}
+function expiredReceipt(c, parent, receipt) {
+  if (!limited(receipt)) return true;
+  const state = receipt.state;
+  tick(state, c.runtimeFor(parent).now());
   return state.triggered || reached(state.intent.rule, values(state));
 }
 // T3's forkedFrom points at the subagent node, itself under the attempt which
@@ -1062,7 +1069,11 @@ function ownsLifecycle(c, binding, name, args, limited) {
         );
       }
       const thread = args?.threadId ?? t3.thread;
-      if (!relayId(thread) || (thread !== t3.thread && !ownHelper(c, binding, records, thread))) return false;
+      if (!relayId(thread)) return false;
+      if (thread !== t3.thread && !ownHelper(c, binding, records, thread)) {
+        if (name !== 't3_thread_organize' || args?.action !== 'settle') return false;
+        return settleOther(c, binding, records, thread, db) ? 'settle-task' : false;
+      }
       if (name === 't3_thread_interrupt' && args?.runId !== undefined && records.activeRun(db, thread) !== args.runId) return false;
       if (name === 't3_workflow_stop') {
         const task = relayId(args?.subagentId) && records.cancellation(db, args.subagentId);
@@ -1084,6 +1095,61 @@ function ownsLifecycle(c, binding, name, args, limited) {
   } catch {
     return false;
   }
+}
+// T3 permits settling an unrelated idle top-level thread. This is deliberately
+// task work, so limited callers still pass through the ordinary budget check.
+// Every fact about T3 is collected from the one records snapshot above.
+function settleOther(c, binding, records, thread, db) {
+  const t3 = binding?.t3;
+  if (!relayId(t3?.thread) || !relayId(t3?.run) || binding.parent) return false;
+  const workspace = records.workspace(db, t3.thread, false);
+  if (records.delegated(db, t3.thread) || workspace?.delegatedFrom != null) return false;
+  if (!records.topLevel(db, thread)) return false;
+  const runs = records.settleRuns(db, thread);
+  if (records.liveWork(db, thread, runs)) return false;
+  const registry = routeOwners(c.t3Store, thread);
+  const owners = new Map(Object.values(registry?.owners ?? {}).map(owner => [hash(owner.root), owner]));
+  const latest = runs.find(run => !String(run.id).startsWith('idle-compact:')) ?? runs[0];
+  let latestRoot,
+    continuation,
+    unresolved = false;
+  // Individual routes can predate the registry, even on a thread with newer owners.
+  for (const run of runs) {
+    if (!relayId(run.id) || !Number.isSafeInteger(run.ordinal)) return false;
+    let owner = registryRoute(registry, { t3: String(thread), run: String(run.id) }) ?? c.t3Run(thread, run.id);
+    if (!owner) {
+      let request;
+      try {
+        continuation ??= records.fits(db, 'continuation');
+        if (continuation) request = records.request(db, thread, run.ordinal);
+      } catch (error) {
+        if (!['incomplete', 'predecessor'].includes(error.code)) throw error;
+      }
+      // A registry may link a pruned continuation to a protected request.
+      if (!request) unresolved = true;
+      if (request) owner = registryRoute(registry, { t3: String(thread), request: String(request) }) ?? c.t3Root(thread, request);
+    }
+    if (!owner) owner = c.t3Root(thread, run.id);
+    if (!owner) continue;
+    if (!object(owner.root) || Array.isArray(owner.root)) return false;
+    const key = hash(owner.root);
+    if (run === latest) latestRoot = key;
+    if (!owners.has(key)) owners.set(key, owner);
+  }
+  if (unresolved && (registry || owners.size > 0)) return false;
+  for (const [key, held] of owners) {
+    const receipt = c.runtimeFor(held).receipt(held.root);
+    const state = receipt.state;
+    if (
+      receipt.awaiting ||
+      Object.values(state?.people ?? {}).some(person => person?.active) ||
+      Object.keys(state?.inflight ?? {}).length ||
+      recoveryIssue(receipt) ||
+      (latestRoot === key && limited(receipt) && latest.status !== 'completed' && !expiredReceipt(c, held, receipt))
+    )
+      return false;
+  }
+  return true;
 }
 // t3_thread_organize (0.1.2 and later; environmentId since 0.1.7), by action. T3 resumes a thread a provider's usage limit
 // stopped once that limit resets (UsageLimitRecoveryWorker, 'Continue where you left off.') unless the thread is archived,
@@ -1138,7 +1204,9 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } 
     const kind = typeof action === 'string' && Object.hasOwn(ORGANIZE, action) ? ORGANIZE[action] : null;
     if (!kind) return outsideWork();
     if (kind === 'list') return { work: 'task' };
-    if (!owned()) return refused();
+    const ownership = owned();
+    if (!ownership) return refused();
+    if (ownership === 'settle-task') return { work: 'task' };
     const indefinite =
       action === 'snooze' &&
       args.snoozedUntil == null &&

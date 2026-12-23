@@ -772,11 +772,11 @@ export function reduce(original, event) {
             ? 'estimated spend settling'
             : dollars(String(nano(v.cost.limit) - costReserve(s, v.cost.limit) - nano(v.cost.used))) + ' estimated API spend'
         );
-      const prefix = `HURRYUP: ${left.join(' or ')} until ${reserve(s) ? 'wrap-up' : 'the limit'} (check ${who.stopBounces}/${stopCap(s, v)}). `;
+      const prefix = `PERSIST: ${left.join(' or ')} until ${reserve(s) ? 'wrap-up' : 'the limit'} (check ${who.stopBounces}/${stopCap(s, v)}). `;
       const guidance =
         who.emptyBounces === 1
           ? 'If nothing useful remains, report any gaps and finish without another tool call. Otherwise, use a tool to check one remaining risk or verify a fix within the original request.'
-          : 'Which part of the request is least proven? Test a real use case or edge case. If needed, try one small change and retest. Undo it unless it clearly helps or simplifies. No busywork.';
+          : 'Stay strictly inside the original request. Test the least-proven behavior or edge case, make one small targeted improvement, and retest. Revert unless it clearly improves quality or simplicity. No bloat, scope creep, or busywork.';
       messages.push({ agent: event.agent, text: fitSentences(prefix + guidance, s.capabilities.reminderChars) });
     }
   }

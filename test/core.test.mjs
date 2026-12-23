@@ -1058,8 +1058,9 @@ test('persistent language in task text never sets a target', () => {
     assert.equal(read(text, { explicit: true }).persistent, false, text);
   assert.equal(read('within 5 minutes', { explicit: true, persistent: true }).persistent, false);
 });
-const normalBounce =
-  'Which part of the request is least proven? Test a real use case or edge case. If needed, try one small change and retest. Undo it unless it clearly helps or simplifies. No busywork.';
+const fittedBounce =
+  'Stay strictly inside the original request. Test the least-proven behavior or edge case, make one small targeted improvement, and retest. Revert unless it clearly improves quality or simplicity.';
+const normalBounce = fittedBounce + ' No bloat, scope creep, or busywork.';
 const emptyBounce =
   'If nothing useful remains, report any gaps and finish without another tool call. Otherwise, use a tool to check one remaining risk or verify a fix within the original request.';
 
@@ -1070,8 +1071,10 @@ test('persistent stop attempts bounce exactly until reserve entry, with idempote
   const r = reduce(s, attempt);
   assert.equal(r.allowStop, false);
   assert.equal(r.allow, false);
-  assert.equal(r.messages[0].text, `HURRYUP: 53s until wrap-up (check 1/12). ${normalBounce}`);
-  assert.ok(r.messages[0].text.length <= 256);
+  assert.equal(r.messages[0].text, `PERSIST: 53s until wrap-up (check 1/12). ${normalBounce}`);
+  const capped = reduce({ ...s, capabilities: { ...s.capabilities, reminderChars: 256 } }, attempt);
+  assert.equal(capped.messages[0].text, `PERSIST: 53s until wrap-up (check 1/12). ${fittedBounce}`);
+  assert.ok(capped.messages[0].text.length <= 256);
   assert.equal(s.people.root.stopBounces, undefined);
   const replay = reduce(r.state, attempt);
   assert.equal(replay.allowStop, false);
@@ -1135,7 +1138,7 @@ test('persistent cap scales by requested duration and preserves explicit overrid
 test('the second empty stop exits even after clock, status, model, failed and denied work', () => {
   const first = reduce(floorSession({ wrapUpReserveFraction: 0 }), step('first', 1000, 'stop-attempt'));
   assert.equal(first.allowStop, false);
-  assert.equal(first.messages[0].text, `HURRYUP: 59s until the limit (check 1/12). ${emptyBounce}`);
+  assert.equal(first.messages[0].text, `PERSIST: 59s until the limit (check 1/12). ${emptyBounce}`);
   assert.ok(first.messages[0].text.length <= 256);
   let s = reduce(first.state, step('first', 1000, 'stop-attempt')).state;
   assert.equal(s.people.root.emptyBounces, 1);
@@ -1165,12 +1168,12 @@ test('task, delegation and successful outcomes each restart the empty stop count
     assert.equal(second.allowStop, false);
     assert.equal(second.state.people.root.emptyBounces, 0);
     assert.equal(second.state.people.root.workedSinceBounce, false);
-    assert.match(second.messages[0].text, /check 2\/12.*Which part of the request is least proven\?/);
+    assert.match(second.messages[0].text, /check 2\/12.*Stay strictly inside the original request\./);
     assert.equal(reduce(second.state, step('three', 4, 'stop-attempt')).allowStop, false);
   }
 });
 
-test('long durations and a large custom counter preserve both full reminders on Grok', () => {
+test('Grok fits persistent reminders to complete sentences with long durations and a large counter', () => {
   for (const [hours, elapsed, left] of [
     [2, 60000, '1h 59m'],
     [12, 1000, '11h 59m 59s']
@@ -1181,11 +1184,11 @@ test('long durations and a large custom counter preserve both full reminders on 
     const worked = reduce(s, step('task', 500, 'boundary', { work: 'task' })).state;
     for (const [state, guidance] of [
       [s, emptyBounce],
-      [worked, normalBounce]
+      [worked, fittedBounce]
     ]) {
       const text = reduce(state, step('stop', elapsed, 'stop-attempt')).messages[0].text;
       assert.ok(text.length <= 256);
-      assert.equal(text, `HURRYUP: ${left} until the limit (check 100000/100000). ${guidance}`);
+      assert.equal(text, `PERSIST: ${left} until the limit (check 100000/100000). ${guidance}`);
     }
   }
 });

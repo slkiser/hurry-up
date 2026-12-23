@@ -115,7 +115,9 @@ async function handleCursor(c, input, name) {
       clearFollowup();
       const current = c.lookup(session);
       if (
-        (pending.hash === hash(input.prompt) || input.prompt.trimStart().startsWith('HURRYUP:')) &&
+        (pending.hash === hash(input.prompt) ||
+          pending.hash === hash(input.prompt.trim()) ||
+          /^(?:HURRYUP|PERSIST):/.test(input.prompt.trimStart())) &&
         current &&
         !current.parent &&
         hash(current.root) === hash(pending.root) &&

@@ -378,11 +378,11 @@ test('Cursor + Grok dual install: Grok Terminal UI loading .cursor/hooks.json st
   assert.equal(uninstall(c.options, c.deps).registered, false);
   assert.equal(uninstall(g.options, g.deps).registered, false);
 
-  // Whitespace-modified HURRYUP: follow-up on Cursor still continues the active Persistent request without asking.
+  // Whitespace-modified PERSIST: follow-up on Cursor still continues the active Persistent request without asking.
   const cf = controllerFixture(t);
   await handleGrok(cf.c, baseCursor({ hook_event_name: 'beforeSubmitPrompt', prompt: 'PERSIST 30m' }));
   const stopped = await handleGrok(cf.c, baseCursor({ hook_event_name: 'stop', status: 'completed' }));
-  assert.match(stopped.followup_message, /^HURRYUP:/);
+  assert.match(stopped.followup_message, /^PERSIST:/);
   await handleGrok(
     cf.c,
     baseCursor({ hook_event_name: 'beforeSubmitPrompt', generation_id: 'g-trimmed', prompt: `  ${stopped.followup_message}  ` })

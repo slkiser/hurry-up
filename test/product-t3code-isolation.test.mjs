@@ -178,11 +178,21 @@ test('relay grant saturation is an explicit failure and retries are idempotent',
   assert.equal(grant(0), 'authorized');
 });
 
+test('missing helper status disables settle without affecting delegation', t => {
+  const db = t3(temp(t), { renamed: [[P + 'subagents', 'status', 'old_status']] });
+  const records = new T3Records(db.stateDir);
+  records.read(d => {
+    assert.equal(records.fits(d), true);
+    assert.equal(records.fits(d, 'delegation'), true);
+    assert.equal(records.fits(d, 'settle'), false);
+  });
+});
+
 for (const schema of [SCHEMA, CURRENT_SCHEMA])
-  test(schema.app + ' supports the human, continuation, delegation, queue and relay contracts', async t => {
+  test(schema.app + ' supports the human, continuation, delegation, queue, relay and settle contracts', async t => {
     const { db, c, b } = await setup(t, limit, { schema });
     const records = new T3Records(db.stateDir);
-    for (const capability of ['human', 'continuation', 'delegation', 'queue', 'relay'])
+    for (const capability of ['human', 'continuation', 'delegation', 'queue', 'relay', 'settle'])
       assert.ok(
         records.read(d => records.fits(d, capability)),
         capability
