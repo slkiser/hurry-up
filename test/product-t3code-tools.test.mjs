@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { rmSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { Controller } from '../integrations/common.mjs';
+import { handle } from '../integrations/antigravity.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { pendingKey } from '../integrations/ownership.mjs';
 import { contract } from '../integrations/registry.mjs';
@@ -22,6 +23,7 @@ test('T3 Code: cancelling work through T3 is allowed even when the cost so far i
   assert.equal(limited(c, 'session-a').intent.limits.cost !== undefined, true);
   assert.equal((await tool(c, 'session-a', 'p1', 'Bash')).hookSpecificOutput.permissionDecision, 'deny', 'no price: task work is refused');
   store.subagent({ id: 't', parent: 'thread-a', run: 'run-1', child: 'owned-child' });
+  assert.deepEqual(t3Work(c, c.lookup('session-a'), 'mcp__t3-code__task_cancel', { taskId: 't', threadId: 'bad id' }), { work: 'close' });
   for (const name of ['mcp__t3-code__task_cancel', 'mcp__t3_code__t3_thread_interrupt'])
     assert.equal((await tool(c, 'session-a', 'p1', name, { taskId: 't' })).hookSpecificOutput.permissionDecision, undefined, name);
 });
@@ -639,6 +641,310 @@ test('T3 Code: under a limit, organizing another thread in a way that may resume
       issue: T3_ISSUES.ownership
     });
   assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action: 'mark_unread' }), { work: 'task' });
+});
+
+const topLevel = { lineage: { parentThreadId: null, relationshipToParent: null } };
+const organizeTool = 'mcp__t3-code__t3_thread_organize';
+const settle = threadId => ({ threadId, action: 'settle' });
+
+async function settleFixture(t, text = 'List the files.') {
+  const dir = temp(t),
+    store = t3(dir),
+    c = controller(dir, store);
+  turn(store, { text });
+  await prompt(c, 'session-a', 'p1', text);
+  store.thread('thread-idle', topLevel);
+  const caller = c.lookup('session-a');
+  const classify = thread => t3Work(c, caller, organizeTool, settle(thread));
+  return { c, store, caller, classify };
+}
+
+test('T3 Code: Antigravity can settle an idle top-level thread only on the local server', async t => {
+  const dir = temp(t),
+    store = t3(dir),
+    c = controller(dir, store, 'antigravity', 'antigravity acp');
+  writeFileSync(join(store.stateDir, 'environment-id'), 'env-local\n');
+  const text = 'List the files.',
+    transcriptPath = join(dir, 'session-a');
+  turn(store, { text, driver: 'antigravity' });
+  store.thread('thread-idle', topLevel);
+  writeFileSync(
+    transcriptPath,
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` })
+  );
+  const send = event => handle(c, { conversationId: 'session-a', workspacePaths: [dir], transcriptPath, ...event });
+  await send({ hook_event_name: 'PreInvocation', invocationNum: 0, initialNumSteps: 1 });
+  const call = environmentId =>
+    send({
+      hook_event_name: 'PreToolUse',
+      stepIdx: nextCall(),
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 't3-code', ToolName: 't3_thread_organize', Arguments: { ...settle('thread-idle'), environmentId } }
+      }
+    });
+  assert.deepEqual(await call('env-local'), {});
+  assert.equal((await call('env-remote')).decision, 'deny');
+});
+
+test('T3 Code: settling an idle top-level thread is task work, while other lifecycle actions remain owned', async t => {
+  const { c, store, classify } = await settleFixture(t);
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  store.thread('thread-fork', { lineage: { parentThreadId: 'thread-old', relationshipToParent: 'fork' } });
+  const call = async args => (await tool(c, 'session-a', 'p1', organizeTool, args)).hookSpecificOutput ?? {};
+  assert.equal((await call(settle('thread-idle'))).permissionDecision, undefined);
+  assert.equal(
+    (
+      await tool(c, 'session-a', 'p1', 'mcp__t3-code__tool_call', {
+        name: 't3_thread_organize',
+        arguments: settle('thread-idle')
+      })
+    ).hookSpecificOutput?.permissionDecision,
+    undefined
+  );
+  assert.equal((await call(settle('thread-fork'))).permissionDecision, 'deny');
+  for (const action of ['archive', 'snooze', 'unsnooze', 'unarchive', 'unsettle', 'pin'])
+    assert.equal((await call({ threadId: 'thread-idle', action })).permissionDecision, 'deny', action);
+  for (const name of ['task_cancel', 't3_thread_interrupt', 't3_thread_force_stop', 't3_queue_cancel']) {
+    const args = { threadId: 'thread-idle', taskId: 'thread-idle', queuedRunId: 'thread-idle' };
+    assert.equal((await tool(c, 'session-a', 'p1', 'mcp__t3-code__' + name, args)).hookSpecificOutput.permissionDecision, 'deny', name);
+  }
+});
+
+test('T3 Code: idle compaction cannot hide an unexpired cancelled limited run', async t => {
+  const { c, store, classify } = await settleFixture(t);
+  turn(store, { thread: 'compact-limited', native: 'limited', run: 'limited-run', text: 'HURRY UP 10m\nReview.' });
+  await prompt(c, 'limited', 'p2', 'HURRY UP 10m\nReview.');
+  store.db.exec("UPDATE orchestration_v2_projection_runs SET status='cancelled' WHERE run_id='limited-run'");
+  assert.equal(classify('compact-limited').issue, T3_ISSUES.ownership);
+  store.run({
+    id: 'idle-compact:compact-limited:2',
+    thread: 'compact-limited',
+    ordinal: 2,
+    providerThread: 'pt-thread-a',
+    status: 'completed',
+    message: 'missing'
+  });
+  assert.equal(classify('compact-limited').issue, T3_ISSUES.ownership);
+});
+
+test('T3 Code: an idle compaction completion cannot hide a failed run', async t => {
+  const { store, classify } = await settleFixture(t);
+  store.thread('compact-target', topLevel);
+  store.run({
+    id: 'failed-run',
+    thread: 'compact-target',
+    ordinal: 1,
+    providerThread: 'pt-thread-a',
+    status: 'failed',
+    message: 'missing'
+  });
+  store.run({
+    id: 'idle-compact:compact-target:2',
+    thread: 'compact-target',
+    ordinal: 2,
+    providerThread: 'pt-thread-a',
+    status: 'completed',
+    message: 'missing'
+  });
+  assert.equal(classify('compact-target').issue, T3_ISSUES.ownership);
+});
+
+test('T3 Code: settle protects recoverable runs until a later run completes or is cancelled', async t => {
+  const { store, classify } = await settleFixture(t);
+  for (const status of ['failed', 'interrupted']) {
+    store.thread(status, topLevel);
+    store.run({ id: status, thread: status, ordinal: 1, providerThread: 'pt-thread-a', status, message: 'missing' });
+    assert.equal(classify(status).issue, T3_ISSUES.ownership);
+    turn(store, { thread: status, run: 'next-' + status, ordinal: 2, text: 'Read the docs.' });
+    store.finish('next-' + status);
+    assert.deepEqual(classify(status), { work: 'task' });
+    store.db.prepare("UPDATE orchestration_v2_projection_runs SET status='cancelled' WHERE thread_id=? AND ordinal=2").run(status);
+    assert.deepEqual(classify(status), { work: 'task' });
+  }
+});
+
+test('T3 Code: settling with unreadable continuation history requires an absent ownership registry', async t => {
+  const { c, store, classify } = await settleFixture(t);
+  store.run({ id: 'pruned', thread: 'thread-idle', ordinal: 2, providerThread: 'pt-thread-a', status: 'completed', message: 'missing' });
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  const key = { ownership: 'thread-idle' };
+  c.t3Store.transaction(key, () => ({ value: { owners: {}, aliases: {} } }));
+  assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+  store.thread('ordinary', topLevel);
+  turn(store, { thread: 'ordinary', native: 'other', run: 'done', text: 'Read the docs.' });
+  store.finish('done');
+  assert.deepEqual(classify('ordinary'), { work: 'task' });
+  store.db.exec('ALTER TABLE orchestration_v2_projection_messages RENAME COLUMN payload_json TO old_payload');
+  assert.deepEqual(classify('ordinary'), { work: 'task' });
+  assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+});
+
+test('T3 Code: settling another thread obeys caller limits while settling owned work stays available', async t => {
+  for (const limit of ['10m', '$5']) {
+    const { c, store, classify } = await settleFixture(t, `HURRY UP ${limit}\nShip it.`);
+    store.subagent({ id: 'mine', parent: 'thread-a', run: 'run-1', child: 'helper' });
+    const call = async thread => (await tool(c, 'session-a', 'p1', organizeTool, settle(thread))).hookSpecificOutput;
+    assert.deepEqual(classify('thread-idle'), { work: 'task' });
+    if (limit === '10m') {
+      assert.equal((await call('thread-idle')).permissionDecision, undefined);
+      c.runtime.now = () => ({ wall: 602000, mono: 602000, boot: 'boot' });
+    }
+    const refused = await call('thread-idle');
+    assert.equal(refused.permissionDecision, 'deny', limit);
+    assert.match(refused.permissionDecisionReason, limit === '10m' ? /limit|exceeded/ : /price|cost/i);
+    for (const thread of ['thread-a', 'helper']) {
+      assert.deepEqual(classify(thread), { work: 'close' });
+      assert.equal((await call(thread)).permissionDecision, undefined, thread);
+    }
+  }
+});
+
+test('T3 Code: settle requires a recorded top-level target with no live runs or booting children', async t => {
+  const { store, classify } = await settleFixture(t);
+  const denied = thread => assert.equal(classify(thread).issue, T3_ISSUES.ownership, String(thread));
+  store.thread('bad id', topLevel);
+  for (const thread of ['missing', '', '  ', 42, {}, 'bad id']) denied(thread);
+  for (const status of ['running', 'starting', 'queued', 'preparing', 'waiting']) {
+    store.thread(status, topLevel);
+    store.run({ id: status, thread: status, ordinal: 1, providerThread: 'pt-thread-a', status, message: 'm-' + status });
+    denied(status);
+  }
+  for (const [thread, payload] of [
+    ['subagent', { lineage: { parentThreadId: 'elsewhere', relationshipToParent: 'subagent' } }],
+    ['node', { ...topLevel, forkedFrom: { type: 'node' } }],
+    ['delegated', { ...topLevel, delegatedFrom: { threadId: 'elsewhere' } }]
+  ]) {
+    store.thread(thread, payload);
+    denied(thread);
+  }
+  turn(store, { thread: 'thread-idle', native: 'other', run: 'parent', text: 'Review' });
+  store.finish('parent');
+  store.thread('child', topLevel);
+  store.subagent({ id: 'task', parent: 'thread-idle', run: 'parent', child: 'child' });
+  store.db.exec("UPDATE orchestration_v2_projection_subagents SET status='completed', completion_delivery_state='delivered'");
+  denied('thread-idle');
+  turn(store, { thread: 'child', native: 'helper', run: 'review', text: 'Review' });
+  denied('thread-idle');
+  store.finish('review');
+  store.db.exec("UPDATE orchestration_v2_projection_subagents SET status='running'");
+  denied('child');
+  denied('thread-idle');
+  store.db.exec("UPDATE orchestration_v2_projection_subagents SET status='completed', completion_delivery_state='delivered'");
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+});
+
+test('T3 Code: settle waits for helpers without child threads and their completion delivery', async t => {
+  const { store, classify } = await settleFixture(t);
+  const denied = () => assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+  store.subagent({ id: 'native', parent: 'thread-idle', run: null, child: null, origin: 'native' });
+  denied();
+  const update = store.db.prepare('UPDATE orchestration_v2_projection_subagents SET status=?, completion_delivery_state=?');
+  for (const delivery of [null, 'pending', 'unknown']) {
+    update.run('completed', delivery);
+    denied();
+  }
+  for (const delivery of ['delivered', 'disposed']) {
+    update.run('running', delivery);
+    denied();
+    update.run('completed', delivery);
+    assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  }
+  store.db.exec('ALTER TABLE orchestration_v2_projection_subagents RENAME COLUMN completion_delivery_state TO old_delivery');
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+});
+
+test('T3 Code: settle protects a live limit, pending usage, an unfinished limited run and pending ownership', async t => {
+  const { c, store, classify } = await settleFixture(t);
+  const text = 'HURRY UP 10m\nReview.';
+  turn(store, { thread: 'thread-idle', native: 'other', run: 'review', text });
+  await prompt(c, 'other', 'p2', text);
+  store.finish('review');
+  const other = c.lookup('other');
+  const denied = () => assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+  assert.equal(limited(c, 'other').people[other.agent].active, true);
+  denied();
+  c.runtime.store.transaction(other.root, value => ({ value: { ...value, recovered: true } }));
+  denied();
+  c.runtime.store.transaction(other.root, value => ({ value: { ...value, recovered: false } }));
+  await stop(c, 'other', 'p2');
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  c.runtime.store.transaction(other.root, value => {
+    value.state.inflight.review = other.agent;
+    return { value };
+  });
+  denied();
+  c.runtime.store.transaction(other.root, value => {
+    delete value.state.inflight.review;
+    return { value };
+  });
+  // The server continued this request without a new hook binding.
+  turn(store, {
+    thread: 'thread-idle',
+    run: 'resume',
+    ordinal: 2,
+    text: 'Continue',
+    createdBy: 'agent',
+    creationSource: 'server',
+    notification: {}
+  });
+  store.db.exec("UPDATE orchestration_v2_projection_runs SET status='failed' WHERE run_id='resume'");
+  denied();
+  store.db.exec("UPDATE orchestration_v2_projection_runs SET status='cancelled' WHERE run_id='resume'");
+  denied();
+  c.runtime.now = () => ({ wall: 602000, mono: 602000, boot: 'boot' });
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  c.t3Store.transaction({ ownership: 'thread-idle' }, value => ({ value: { ...value, intent: other } }));
+  denied();
+});
+
+test('T3 Code: settle cannot close another thread awaiting clarification', async t => {
+  const { c, store, classify } = await settleFixture(t);
+  const text = 'HURRY UP 1m 2m\nHURRY UP fix this soon';
+  turn(store, { thread: 'thread-idle', native: 'other', run: 'review', text });
+  await prompt(c, 'other', 'p2', text);
+  store.finish('review');
+  const owner = c.lookup('other');
+  assert.ok(c.runtime.receipt(owner.root).awaiting);
+  assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+  turn(store, { thread: 'thread-idle', run: 'later', ordinal: 2, text: 'List files.' });
+  store.finish('later');
+  c.t3Store.transaction({ ownership: 'thread-idle' }, () => ({ value: null }));
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  c.t3Store.transaction({ t3: 'thread-idle', request: 'review' }, () => ({ value: owner }));
+  assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+  c.t3Store.transaction({ t3: 'thread-idle', request: 'review' }, () => ({ value: null }));
+  c.t3Store.transaction({ t3: 'thread-idle', run: 'review' }, () => ({ value: owner }));
+  assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+});
+
+test('T3 Code: settle rejects unresolved or corrupt ownership aliases', async t => {
+  const { c, caller, classify } = await settleFixture(t);
+  for (const owners of [{}, { wrong: caller }]) {
+    c.t3Store.transaction({ ownership: 'thread-idle' }, () => ({ value: { owners, aliases: { alias: 'wrong' } } }));
+    assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+  }
+});
+
+test('T3 Code: a remote helper cannot settle another thread', async t => {
+  const { store, classify } = await settleFixture(t);
+  store.thread('thread-a', { ...topLevel, delegatedFrom: { threadId: 'remote' } });
+  assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+});
+
+test('T3 Code: helper, replaced and stale callers cannot settle an unrelated idle thread', async t => {
+  const { c, store, caller, classify } = await settleFixture(t);
+  const helper = c.attach(caller, 'helper', 'p2', { t3: caller.t3 });
+  assert.equal(t3Work(c, helper, organizeTool, settle('thread-idle')).issue, T3_ISSUES.ownership);
+  assert.deepEqual(classify('thread-idle'), { work: 'task' });
+  const replacement = { ...caller, session: 'replacement' };
+  c.t3Root('thread-a', 'run-1', replacement);
+  assert.ok(c.replaced(caller));
+  assert.equal(classify('thread-idle').issue, T3_ISSUES.ownership);
+  const current = () => t3Work(c, replacement, organizeTool, settle('thread-idle'));
+  assert.deepEqual(current(), { work: 'task' });
+  store.finish('run-1');
+  assert.equal(current().issue, T3_ISSUES.ownership);
 });
 
 function workflowInHelper(store) {

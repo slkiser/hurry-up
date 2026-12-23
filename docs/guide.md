@@ -36,8 +36,10 @@ For scripts, pass the host and scope with `--yes`. The installer keeps a shared 
 
 ```sh
 pnpm dlx hurry-up install --host all --scope global --yes
+pnpm dlx hurry-up install --host all --scope global --mcp --yes
 pnpm add --global hurry-up
 hurry-up install --host claude --scope global --dry-run
+hurry-up install --host claude --scope global --yes
 hurry-up install --host claude --scope global --mcp --yes
 hurry-up verify --host claude --scope global
 hurry-up uninstall --host claude --scope global --yes
@@ -51,7 +53,11 @@ hurry-up uninstall --host claude --scope global --yes
 
 Name the skill and ask for it directly. For a deadline or cap, say “Use hurry-up so this refactor stays under $2” or “Use hurry up to finish within ten minutes.” To keep improving after the goal is met, say “Use persist to keep improving test coverage until $2 of API spend.”
 
-A time or dollar amount alone does not request a skill. Neither do quotes, examples, explanations, negations or pasted text. The agent decides whether a named request fits the skill. Codex 0.176 and newer hide skill descriptions by default. Explicitly choose `$hurry-up` or `$persist` in Codex, `/hurry-up` or `/persist` in Claude Code, or the corresponding skill in your host.
+A time or dollar amount alone does not request a skill. Neither do quotes, examples, explanations, negations or pasted text. The agent decides whether a named request fits the skill. Codex 0.176 and newer hide skill descriptions by default. Choose a skill directly when you want to be explicit.
+
+- Codex and T3 Code use `$hurry-up` or `$persist`.
+- Claude Code uses `/hurry-up` or `/persist`.
+- Pi uses `/skill:hurry-up` or `/skill:persist`. OpenCode v2 uses `@hurry-up` or `@persist`.
 
 For immediate activation with automatic detection enabled, put a shortcut or a complete named request on the first line. Put the task on the next line. Capitalization is flexible. One final period or exclamation mark is optional. A question mark prevents activation.
 

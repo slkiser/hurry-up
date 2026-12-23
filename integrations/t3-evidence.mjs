@@ -557,14 +557,45 @@ export class T3Records {
   }
   // Top-level linked threads may have linkOrigin. A remote helper also has
   // delegatedFrom, even when there is no local subagent row or parent lineage.
-  independent(db, thread) {
-    const w = this.workspace(db, thread, false);
+  independent(db, thread, w = this.workspace(db, thread, false)) {
     return (
       w?.lineage?.parentThreadId === null &&
       w.lineage.relationshipToParent === null &&
       w.delegatedFrom == null &&
       !db.prepare(`SELECT 1 FROM ${P}subagents WHERE child_thread_id=? LIMIT 1`).get(thread)
     );
+  }
+  topLevel(db, thread) {
+    this.require(db, 'settle');
+    const workspace = this.workspace(db, thread, false);
+    const fork = workspace?.fork;
+    return this.independent(db, thread, workspace) && (fork == null || (object(fork) && !Array.isArray(fork) && fork.type !== 'node'));
+  }
+  settleRuns(db, thread) {
+    return db.prepare(`SELECT run_id AS id, ordinal, status FROM ${P}runs WHERE thread_id=? ORDER BY ordinal DESC`).all(thread);
+  }
+  liveWork(db, thread, runs = this.settleRuns(db, thread)) {
+    const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+    if (runs.some(run => !terminal.has(run.status))) return true;
+    // Only the latest failure or interruption can still trigger automatic recovery.
+    const latest = runs.find(run => !String(run.id).startsWith('idle-compact:')) ?? runs[0];
+    if (latest?.status === 'failed' || latest?.status === 'interrupted') return true;
+    const delivery = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name='completion_delivery_state'").get(P + 'subagents');
+    const helpers = db
+      .prepare(
+        `SELECT child_thread_id AS child, status${delivery ? ', completion_delivery_state AS delivery' : ''} FROM ${P}subagents WHERE thread_id=?`
+      )
+      .all(thread);
+    const childRuns = db.prepare(`SELECT status FROM ${P}runs WHERE thread_id=?`);
+    for (const helper of helpers) {
+      if (!['completed', 'failed', 'cancelled'].includes(helper.status)) return true;
+      if (delivery && !['delivered', 'disposed'].includes(helper.delivery)) return true;
+      if (helper.child === null) continue;
+      if (typeof helper.child !== 'string' || !helper.child) return true;
+      const child = childRuns.all(helper.child);
+      if (!child.length || child.some(run => !terminal.has(run.status))) return true;
+    }
+    return false;
   }
   // null means independent. An unresolved child must never be handled as a new root.
   delegated(db, child, task = null) {
