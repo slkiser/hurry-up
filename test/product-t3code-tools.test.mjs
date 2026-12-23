@@ -7,7 +7,7 @@ import { handle } from '../integrations/antigravity.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { pendingKey } from '../integrations/ownership.mjs';
 import { contract } from '../integrations/registry.mjs';
-import { T3_ISSUES, t3Work, t3ShellWork } from '../integrations/t3.mjs';
+import { T3_ISSUES, planTool, t3Work, t3ShellWork } from '../integrations/t3.mjs';
 import { syncTranscript } from '../integrations/transcript.mjs';
 import { ROOT_WAITING } from '../integrations/codex-lifecycle.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
@@ -613,7 +613,7 @@ test('T3 Code: under a limit, organizing another thread in a way that may resume
   // Records that cannot be read refuse an end in another thread.
   c.t3Found = { ...c.t3Found, stateDir: join(dir, 'missing') };
   await refused({ threadId: 'thread-z', action: 'archive' });
-  // An unlimited request still needs authority over its target.
+  // An unlimited request can use lifecycle tools without ownership checks.
   c.t3Found = { ...c.t3Found, stateDir: store.stateDir };
   store.finish('run-1');
   await stop(c, 'session-a', 'p1');
@@ -626,20 +626,16 @@ test('T3 Code: under a limit, organizing another thread in a way that may resume
   ]) {
     const classify = async target =>
       (await tool(c, 'session-a', 'p2', 'mcp__t3-code__t3_thread_organize', target)).hookSpecificOutput?.permissionDecision;
-    assert.equal(await classify(args), 'deny', JSON.stringify(args));
+    assert.equal(await classify(args), undefined, JSON.stringify(args));
     assert.equal(await classify({ ...args, threadId: 'thread-a', environmentId: 'env-local' }), undefined, JSON.stringify(args));
   }
   const plain = { install: { host: 'claude' }, runtime: { receipt: () => ({ state: null }) }, t3: () => null },
     b = { root: {}, parent: null, t3: { thread: 'a' } };
   assert.deepEqual(t3Work(c, c.lookup('session-a'), 'mcp__t3-code__t3_thread_organize', { threadId: 'thread-a', action: 'archive' }), {
-    work: 'close'
+    work: 'task'
   });
   for (const action of ['archive', 'unsnooze'])
-    assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action }), {
-      work: 'delegate',
-      unjoinable: true,
-      issue: T3_ISSUES.ownership
-    });
+    assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action }), { work: 'task' });
   assert.deepEqual(t3Work(plain, b, 'mcp__t3-code__t3_thread_organize', { threadId: 'z', action: 'mark_unread' }), { work: 'task' });
 });
 
@@ -647,7 +643,7 @@ const topLevel = { lineage: { parentThreadId: null, relationshipToParent: null }
 const organizeTool = 'mcp__t3-code__t3_thread_organize';
 const settle = threadId => ({ threadId, action: 'settle' });
 
-async function settleFixture(t, text = 'List the files.') {
+async function settleFixture(t, text = 'HURRY UP 10m\nReview.') {
   const dir = temp(t),
     store = t3(dir),
     c = controller(dir, store);
@@ -664,7 +660,7 @@ test('T3 Code: Antigravity can settle an idle top-level thread only on the local
     store = t3(dir),
     c = controller(dir, store, 'antigravity', 'antigravity acp');
   writeFileSync(join(store.stateDir, 'environment-id'), 'env-local\n');
-  const text = 'List the files.',
+  const text = 'HURRY UP 10m\nReview.',
     transcriptPath = join(dir, 'session-a');
   turn(store, { text, driver: 'antigravity' });
   store.thread('thread-idle', topLevel);
@@ -1199,7 +1195,7 @@ test('T3 Code: under a limit, reordering queued messages, which changes the work
       'mcp__t3-code__t3_queue_reorder',
       {}
     ),
-    { work: 'delegate', unjoinable: true, issue: T3_ISSUES.ownership }
+    { work: 'task' }
   );
   store.run({ id: 'own-queue', thread: 'thread-a', ordinal: 2, providerThread: 'pt-thread-a', status: 'queued', message: 'queued' });
   assert.deepEqual(t3Work(c, c.lookup('session-a'), 'mcp__t3-code__t3_queue_reorder', { queuedRunId: 'own-queue' }), {
@@ -1485,8 +1481,8 @@ test("T3 Code: T3 tool names are classified only for T3's server", async t => {
     "a helper's own helper could not join"
   );
   for (const name of ['t3_thread_interrupt', 't3_workflow_stop'])
-    assert.deepEqual(t3Work(c, b, `mcp__t3-code__${name}`, {}), { work: 'delegate', unjoinable: true, issue: T3_ISSUES.ownership }, name);
-  // Without a limit, closing still requires proof on the target machine.
+    assert.deepEqual(t3Work(c, b, `mcp__t3-code__${name}`, {}), { work: 'close' }, name);
+  // Without a limit, closing is ordinary T3 work and needs no ownership proof.
   const dir = temp(t),
     db = t3(dir),
     local = controller(dir, db);
@@ -1501,11 +1497,7 @@ test("T3 Code: T3 tool names are classified only for T3's server", async t => {
     ['t3_queue', { action: 'cancel', queuedRunId: 'q' }],
     ['t3_queue_cancel', { queuedRunId: 'q' }]
   ]) {
-    assert.deepEqual(
-      t3Work(c, b, `mcp__t3-code__${name}`, { ...args, environmentId: 'env-remote' }),
-      { work: 'delegate', unjoinable: true, issue: T3_ISSUES.ownership },
-      name
-    );
+    assert.deepEqual(t3Work(c, b, `mcp__t3-code__${name}`, { ...args, environmentId: 'env-remote' }), { work: 'close' }, name);
     assert.deepEqual(t3Work(local, local.lookup('session-a'), `mcp__t3-code__${name}`, args), { work: 'close' }, name);
   }
   for (const name of ['write_pull_request_guides', 't3_pending_request_respond'])
@@ -2508,4 +2500,81 @@ test('T3 exact schedule pause and indefinite snooze close work without admitting
     { ...snooze, environmentId: 'remote' }
   ])
     assert.equal(work('t3_thread_organize', args).unjoinable, true);
+});
+
+test('unlimited schedule and lifecycle mutations are allowed across T3 hosts and tool proxies', () => {
+  const binding = { root: {}, parent: null, t3: { thread: 'thread-a', run: 'run-a', request: 'run-a', instance: 'agent' } };
+  for (const [host, direct, proxyTool] of [
+    ['claude', 'mcp__t3_code__', 'mcp__t3-code__tool_call'],
+    ['codex', 'mcp__t3_code__', 'mcp__t3-code__tool_call'],
+    ['antigravity', 'mcp_t3-code_', 'mcp__t3-code__tool_call'],
+    ['antigravity', 't3-code.', 't3-code.tool_call']
+  ]) {
+    const c = { install: { host }, runtime: { receipt: () => ({ state: null }) }, t3: () => null };
+    for (const proxy of [false, true]) {
+      const call = (name, args) => t3Work(c, binding, proxy ? proxyTool : direct + name, proxy ? { name, arguments: args } : args);
+      assert.deepEqual(call('schedule_task', { scheduledTaskId: 'existing', prompt: 'change' }), { work: 'task' });
+      assert.deepEqual(call('update_scheduled_task', { scheduledTaskId: 'existing', prompt: 'change' }), { work: 'task' });
+      assert.deepEqual(call('schedule_task', { scheduledTaskId: 'existing', enabled: false, clientRequestId: null, prompt: null }), {
+        work: 'close'
+      });
+      assert.deepEqual(call('delete_scheduled_task', { scheduledTaskId: 'existing' }), { work: 'close' });
+      for (const [name, args] of [
+        ['unwatch_pull_request', { url: 'https://github.com/example/project/pull/1' }],
+        ['t3_environment_unlink', { environmentId: 'other' }],
+        ['t3_project_delete', { force: true }],
+        ['t3_workflow', { action: 'cancel' }],
+        ['t3_thread_organize', { threadId: 'other', action: 'archive' }],
+        ['t3_queue_edit', { queuedRunId: 'other' }],
+        ['t3_queue_reorder', { queuedRunId: 'other' }]
+      ])
+        assert.deepEqual(call(name, args), { work: 'task' }, `${host} ${proxy} ${name}`);
+      for (const name of ['task_cancel', 't3_thread_interrupt', 't3_thread_force_stop', 't3_queue_cancel', 't3_workflow_stop'])
+        assert.deepEqual(call(name, {}), { work: 'close' }, `${host} ${proxy} ${name}`);
+    }
+  }
+});
+
+test('schedule edits leave no uncovered helpers on inactive turns or after HURRY UP OFF', async t => {
+  for (const off of [false, true]) {
+    const dir = temp(t),
+      store = t3(dir),
+      c = controller(dir, store),
+      text = off ? 'HURRY UP 10m' : 'Edit the schedule.';
+    turn(store, { text });
+    await prompt(c, 'session-a', 'p1', text);
+    const receipt = () => c.runtime.receipt(c.lookup('session-a').root);
+    if (off) {
+      store.message({ thread: 'thread-a', run: 'run-1', id: 'steer', text: 'HURRY UP OFF' });
+      await prompt(c, 'session-a', 'p2', 'HURRY UP OFF');
+      assert.equal(receipt().closed.reason, 'user-withdrawn');
+    } else assert.equal(receipt().state, null);
+    const result = await tool(c, 'session-a', off ? 'p2' : 'p1', 'mcp__t3-code__schedule_task', {
+      scheduledTaskId: 'existing',
+      prompt: 'change'
+    });
+    assert.equal(result.hookSpecificOutput.permissionDecision, undefined);
+    assert.equal(receipt().uncoveredHelpers, undefined);
+  }
+});
+
+test('active schedule edits are outside work, exact pauses require ownership, and review-only admission is inert', () => {
+  const binding = { root: {}, parent: null, t3: { thread: 'thread-a', run: 'run-a', request: 'run-a', instance: 'agent' } };
+  const c = { install: { host: 'claude' }, runtime: { receipt: () => ({ state: {} }) }, t3: () => null };
+  assert.deepEqual(t3Work(c, binding, 'mcp__t3-code__schedule_task', { scheduledTaskId: 'existing', prompt: 'change' }), {
+    work: 'delegate',
+    unjoinable: true
+  });
+  assert.equal(
+    t3Work(c, binding, 'mcp__t3-code__schedule_task', { scheduledTaskId: 'existing', enabled: false, clientRequestId: 'request' }).issue,
+    T3_ISSUES.ownership
+  );
+  for (const [name, args] of [
+    ['schedule_task', { scheduledTaskId: 'other', enabled: false }],
+    ['t3_thread_interrupt', { threadId: 'other' }]
+  ]) {
+    const plan = planTool(c, binding, 'mcp__t3-code__' + name, args, undefined, 'call', false);
+    assert.equal(plan.work.issue, T3_ISSUES.ownership, name);
+    assert.equal(plan.admit(), null, name);
+  }
 });
