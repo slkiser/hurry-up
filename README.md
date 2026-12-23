@@ -1,9 +1,8 @@
 <p align="center">
   <a href="https://github.com/slkiser/hurry-up">
-    <img src="https://shawnkiser.com/hurry-up/hurry-up-readme-logo.webp" alt="Hurry Up parody: apply directly to agent" width="480" />
+    <img src="https://shawnkiser.com/hurry-up/hurry-up-readme-logo.webp" alt="Hurry Up" width="480" />
   </a>
 </p>
-<p align="center"><sub>AI-generated parody. Not affiliated with or endorsed by the person shown.</sub></p>
 <p align="center">Enforceable deadlines, keep-going runs, and optional estimated spend caps for your coding agent, enforced by native hooks.</p>
 <p align="center">
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" /></a>
@@ -13,7 +12,7 @@
 ## Install
 
 ```sh
-pnpm dlx hurry-up install
+pnpm dlx @slkiser/hurry-up install
 ```
 
 Confirm the agents and T3 Code profiles you want to use. See [install options and uninstall instructions](docs/guide.md#cli-options).

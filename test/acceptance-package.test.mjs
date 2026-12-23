@@ -53,29 +53,18 @@ test('ACC-package: packaging and offline verification use only the current integ
     );
   }
 });
-test('ACC-package: the public CLI wrapper pins the matching product and has no lifecycle scripts', () => {
-  const wrapper = JSON.parse(read('packages/hurry-up/package.json'));
-  assert.equal(wrapper.name, 'hurry-up');
-  assert.equal(wrapper.version, pkg.version);
-  assert.equal(wrapper.private, undefined);
-  assert.deepEqual(wrapper.publishConfig, { access: 'public' });
-  assert.deepEqual(wrapper.dependencies, { '@slkiser/hurry-up': pkg.version });
-  assert.equal(wrapper.scripts, undefined);
-  assert.deepEqual(wrapper.bin, pkg.bin);
-  assert.deepEqual(wrapper.files, ['bin', 'README.md', 'LICENSE']);
-  assert.deepEqual(wrapper.engines, pkg.engines);
-  assert.equal(read('packages/hurry-up/LICENSE'), read('LICENSE'));
-});
-test('ACC-package: the unscoped executable forwards --help to the product CLI', () => {
-  const help = dir => execFileSync(process.execPath, [path.join(root, dir, pkg.bin['hurry-up']), '--help'], { encoding: 'utf8' });
-  const output = help('packages/hurry-up');
+test('ACC-package: the scoped package provides the hurry-up command documented for installation', () => {
+  assert.equal(pkg.name, '@slkiser/hurry-up');
+  const output = execFileSync(process.execPath, [path.join(root, pkg.bin['hurry-up']), '--help'], { encoding: 'utf8' });
   assert.match(output, /Usage: hurry-up /);
-  assert.equal(output, help('.'));
+  for (const file of ['README.md', 'docs/guide.md']) assert.ok(read(file).includes(`pnpm dlx ${pkg.name} install`));
+  assert.ok(read('docs/guide.md').includes(`pnpm add --global ${pkg.name}`));
 });
 test('ACC-package: installer dependencies are required, exact and locked', () => {
   assert.equal(fs.existsSync(path.join(root, 'package-lock.json')), false, 'pnpm is the only lockfile');
   assert.equal(pkg.optionalDependencies, undefined);
   const pnpm = parse(read('pnpm-lock.yaml'));
+  assert.deepEqual(Object.keys(pnpm.importers), ['.']);
   assert.deepEqual(Object.keys(pnpm.importers['.'].dependencies).sort(), Object.keys(pkg.dependencies).sort());
   for (const [name, version] of Object.entries(pkg.dependencies)) {
     assert.equal(pnpm.importers['.'].dependencies[name].specifier, version);
@@ -261,10 +250,8 @@ test('ACC-CI: Check runs once before classifying changes with full history', () 
 test('ACC-CI: only allowlisted additions and modifications can skip the matrix', () => {
   const allowed = [
     'README.md',
-    'packages/hurry-up/README.md',
     'CHANGELOG.md',
     'LICENSE',
-    'packages/hurry-up/LICENSE',
     '.github/CONTRIBUTING.md',
     '.github/SECURITY.md',
     'docs/guide/intro.md',
@@ -272,12 +259,9 @@ test('ACC-CI: only allowlisted additions and modifications can skip the matrix',
   ];
   const paths = parseNameStatusZ(allowed.map((path, i) => `${i ? 'A' : 'M'}\0${path}\0`).join(''));
   assert.deepEqual(paths, allowed);
-  assert.equal(classifyDocsOnly(paths, Buffer.from('same'), Buffer.from('same')), true);
-  for (const path of ['LICENSE', 'packages/hurry-up/LICENSE']) {
-    assert.equal(classifyDocsOnly([path], Buffer.from('root'), Buffer.from('wrapper')), false);
-    assert.equal(classifyDocsOnly([path], Buffer.from('root')), false);
-    assert.equal(classifyDocsOnly([path], Buffer.alloc(0), Buffer.alloc(0)), false);
-  }
+  assert.equal(classifyDocsOnly(paths, Buffer.from('license')), true);
+  assert.equal(classifyDocsOnly(['LICENSE']), false);
+  assert.equal(classifyDocsOnly(['LICENSE'], Buffer.alloc(0)), false);
   assert.equal(classifyDocsOnly(['README.md']), true);
   for (const path of [
     'skills/hurry-up/SKILL.md',
@@ -369,8 +353,8 @@ test('ACC-CI: Git diffs drive the classifier and GitHub output', t => {
   check({ 'docs/guide.md': 'guide' }, true, true);
   check({ 'src/app.mjs': 'export {}' }, false);
   check({ 'README.md': null }, false);
-  check({ LICENSE: 'same', 'packages/hurry-up/LICENSE': 'same' }, true);
-  check({ LICENSE: 'different' }, false);
+  check({ LICENSE: 'license' }, true);
+  check({ LICENSE: '' }, false);
 });
 
 test('ACC-CI: PRs cancel whole runs and branch pushes cancel only eligible jobs', () => {
@@ -477,7 +461,6 @@ test('ACC-CI: the offline bench checks relevant PR paths on Linux and runs macOS
     'test/product-contracts.test.mjs',
     'test/run-suite.mjs',
     'bin/',
-    'packages/',
     'src/',
     'installer/',
     'integrations/',
@@ -616,13 +599,10 @@ test('ACC-release: pinned, credential-free setup precedes release validation in 
   }
 });
 
-test('ACC-release: verify packs both packages and reuses the tested product archive', () => {
+test('ACC-release: verify packs the scoped package once and reuses the tested archive', () => {
   const [check, pack, ci, archive, inventory] = verifyJob.steps.slice(4);
   assert.equal(check.run, 'pnpm run check');
-  assert.deepEqual(pack.run.trim().split('\n'), [
-    'pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"',
-    'pnpm --dir packages/hurry-up pack --config.ignore-scripts=true --out "$RUNNER_TEMP/wrapper.tgz"'
-  ]);
+  assert.equal(pack.run, 'pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"');
   for (const step of [pack, ci, archive]) assert.deepEqual(step.env, { HURRY_UP_PACKED_TARBALL: '${{ runner.temp }}/hurry-up.tgz' });
   assert.equal(ci.run, 'pnpm run test:ci');
   assert.equal(archive.run, 'pnpm run test:package --archive "$HURRY_UP_PACKED_TARBALL"');
@@ -630,65 +610,59 @@ test('ACC-release: verify packs both packages and reuses the tested product arch
   for (const step of verifyJob.steps) assert.equal(step.if, undefined);
 });
 
-test('ACC-release: dry runs extract notes and preview both packages without entering live steps', () => {
+test('ACC-release: dry runs extract notes and preview the scoped package without entering live steps', () => {
   const [notes, preview, ...live] = publishJob.steps.slice(4);
   assert.equal(notes.if, undefined);
   assert.equal(notes.run, 'node .github/scripts/release.mjs notes "$TAG" > "$RUNNER_TEMP/notes.md"');
   assert.equal(preview.if, "env.DRY_RUN == 'true'");
-  assert.deepEqual(preview.run.trim().split('\n'), [
-    'pnpm --dir . publish --dry-run --access public --no-git-checks --ignore-scripts',
-    'pnpm --dir packages/hurry-up publish --dry-run --access public --no-git-checks --ignore-scripts'
-  ]);
+  assert.equal(preview.run, 'pnpm publish --dry-run --access public --no-git-checks --ignore-scripts');
   for (const step of live) assert.equal(step.if, "env.DRY_RUN == 'false'");
 });
 
-test('ACC-release: verify remote tag, publish and wait in dependency order, then create the release once', () => {
+test('ACC-release: verify remote tag, publish and wait for the scoped package, then create the release once', () => {
   const [tag, publish, create] = publishJob.steps.slice(6);
   for (const step of [tag, create]) assert.deepEqual(step.env, { GH_TOKEN: '${{ github.token }}' });
   assert.match(tag.run, /commits\/refs\/tags\/\$TAG.*\nif .*git rev-parse HEAD/);
   assert.equal(publish.env, undefined);
-  assert.match(publish.run, /PRERELEASE.*--tag next/);
-  const commands = publish.run.split('\n').map(line => line.trim());
-  const status = commands.indexOf('state=$(node .github/scripts/release.mjs status "$name" "$TAG")');
-  assert.ok(status >= 0);
-  assert.deepEqual(commands.slice(status + 1, status + 5), [
-    'if [[ "$state" == missing ]]; then',
-    'pnpm --dir "$dir" publish --access public --provenance --no-git-checks --ignore-scripts "${dist_tag[@]}"',
-    'fi',
-    'node .github/scripts/release.mjs wait "$name" "$TAG"'
-  ]);
-  assert.ok(publish.run.endsWith('publish @slkiser/hurry-up .\npublish hurry-up packages/hurry-up\n'));
+  assert.deepEqual(
+    publish.run
+      .trim()
+      .split('\n')
+      .map(line => line.trim()),
+    [
+      'dist_tag=()',
+      'if [[ "$PRERELEASE" == true ]]; then dist_tag=(--tag next); fi',
+      'state=$(node .github/scripts/release.mjs status @slkiser/hurry-up "$TAG")',
+      'if [[ "$state" == missing ]]; then',
+      'pnpm publish --access public --provenance --no-git-checks --ignore-scripts "${dist_tag[@]}"',
+      'fi',
+      'node .github/scripts/release.mjs wait @slkiser/hurry-up "$TAG"'
+    ]
+  );
   assert.match(create.run, /if gh release view "\$TAG".*exit 0/);
   assert.match(create.run, /--generate-notes[^]*-s "\$RUNNER_TEMP\/notes.md".*--notes-file/);
   assert.match(create.run, /PRERELEASE.*--prerelease/);
   assert.ok(create.run.includes('gh release create "$TAG" --verify-tag "${args[@]}"'));
 });
 
-const wrapper = JSON.parse(read('packages/hurry-up/package.json'));
 const pnpmVersion = pkg.packageManager.split('@')[1];
 
-test('ACC-release: manual defaults and version tags validate against the two real manifests', () => {
+test('ACC-release: manual defaults and version tags validate against the root manifest', () => {
   for (const input of ['', 'v' + pkg.version]) {
-    assert.deepEqual(validateRelease(pkg, wrapper, input, pnpmVersion), { tag: 'v' + pkg.version, prerelease: pkg.version.includes('-') });
+    assert.deepEqual(validateRelease(pkg, input, pnpmVersion), { tag: 'v' + pkg.version, prerelease: pkg.version.includes('-') });
   }
 });
 
-test('ACC-release: mismatched package names, pins, versions, tags or pnpm fail before publishing', () => {
-  assert.throws(() => validateRelease(pkg, wrapper, '', '0.0.0'), /Expected pnpm/);
-  assert.throws(() => validateRelease({ ...pkg, name: 'other' }, wrapper, '', pnpmVersion), /names/);
-  assert.throws(() => validateRelease(pkg, { ...wrapper, name: 'other' }, '', pnpmVersion), /names/);
-  assert.throws(() => validateRelease(pkg, { ...wrapper, version: '9.0.0' }, '', pnpmVersion), /Wrapper/);
-  for (const pin of [undefined, '9.0.0', '^' + pkg.version]) {
-    assert.throws(() => validateRelease(pkg, { ...wrapper, dependencies: { [pkg.name]: pin } }, '', pnpmVersion), /dependency/);
-  }
+test('ACC-release: mismatched package name, tag or pnpm version fail before publishing', () => {
+  assert.throws(() => validateRelease(pkg, '', '0.0.0'), /Expected pnpm/);
+  assert.throws(() => validateRelease({ ...pkg, name: 'hurry-up' }, '', pnpmVersion), /package name/);
   for (const input of [pkg.version, 'v9.0.0', 'v' + pkg.version + '\nKEY=value']) {
-    assert.throws(() => validateRelease(pkg, wrapper, input, pnpmVersion), /tag/);
+    assert.throws(() => validateRelease(pkg, input, pnpmVersion), /tag/);
   }
 });
 
-test('ACC-release: canonical prereleases select next and malformed versions are rejected even if all pins match', () => {
-  const validate = version =>
-    validateRelease({ ...pkg, version }, { ...wrapper, version, dependencies: { [pkg.name]: version } }, '', pnpmVersion);
+test('ACC-release: canonical prereleases select next and malformed versions are rejected', () => {
+  const validate = version => validateRelease({ ...pkg, version }, '', pnpmVersion);
   assert.deepEqual(validate('1.2.3'), { tag: 'v1.2.3', prerelease: false });
   assert.deepEqual(validate('1.2.3-rc.1'), { tag: 'v1.2.3-rc.1', prerelease: true });
   for (const version of ['1.0', '01.2.3', '1.2.3-', '1.2.3-rc..1', '1.2.3-01', '1.2.3+build', '1.2.3\nTAG=x']) {
@@ -721,11 +695,11 @@ test('ACC-release: readiness checks the exact scoped version and its tarball imm
 });
 
 test('ACC-release: only a missing version permits publication, pending archives and registry errors do not', async () => {
-  const status = code => registryStatus(wrapper.name, wrapper.version, async () => new Response(null, { status: code }));
+  const status = code => registryStatus(pkg.name, pkg.version, async () => new Response(null, { status: code }));
   assert.equal(await status(404), 'missing');
   await assert.rejects(status(503), /HTTP 503/);
   await assert.rejects(
-    registryStatus(wrapper.name, wrapper.version, async () => metadata()),
+    registryStatus(pkg.name, pkg.version, async () => Response.json({ name: 'hurry-up', version: pkg.version, dist: { tarball } })),
     /metadata/
   );
   const pending = async url => (url === tarball ? new Response(null, { status: 404 }) : metadata());
@@ -742,7 +716,7 @@ test('ACC-release: readiness retries missing metadata and non-200 tarballs until
 test('ACC-release: registry polling stops at its deadline and reports the unavailable version', async () => {
   const request = async () => new Response(null, { status: 404 });
   await assert.rejects(
-    waitForRegistry(wrapper.name, wrapper.version, { request, timeoutMs: 20, intervalMs: 5 }),
-    /Timed out waiting for hurry-up@.*missing/
+    waitForRegistry(pkg.name, pkg.version, { request, timeoutMs: 20, intervalMs: 5 }),
+    /Timed out waiting for @slkiser\/hurry-up@.*missing/
   );
 });

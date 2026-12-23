@@ -8,7 +8,6 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 export function codeFingerprint(root) {
   const files = [];
   function walk(relative) {
-    if (relative === 'packages/hurry-up/node_modules') return;
     const full = path.join(root, relative),
       stat = lstatSync(full);
     if (stat.isSymbolicLink()) throw new Error('Acceptance input contains a symbolic link.');
@@ -21,7 +20,6 @@ export function codeFingerprint(root) {
     'integrations',
     'installer',
     'bin',
-    'packages/hurry-up',
     'skills',
     'bench',
     'test',
