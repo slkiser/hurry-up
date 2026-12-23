@@ -1124,6 +1124,39 @@ for (const host of ['ag', 'claude', 'codex']) {
   });
 }
 
+test('Antigravity tool launch without a limit records the root for a delegated Codex helper', async t => {
+  const f = server(t),
+    p = f.add('ag'),
+    child = f.add('codex');
+  const event = {
+    conversationId: 'session-a',
+    workspacePaths: [f.cwd],
+    transcriptPath: join(f.cwd, 'transcript'),
+    artifactDirectoryPath: '/home/.gemini/antigravity-acp/brain/session'
+  };
+  const text = 'Check the results.';
+  turn(f.db, { text, driver: p.driver, instance: p.instance, createdBy: 'agent', creationSource: 'mcp' });
+  write(event.transcriptPath, {
+    step_index: 0,
+    type: 'USER_INPUT',
+    source: 'USER_EXPLICIT',
+    content: "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n" + text
+  });
+  assert.deepEqual(await handle(p.c, { ...event, hook_event_name: 'PreInvocation', invocationNum: 0, initialNumSteps: 1 }), {});
+  assert.equal(p.c.t3Root('thread-a', 'run-1')?.session, 'session-a');
+  const args = { task, target: { providerInstanceId: 'codex' } };
+  assert.deepEqual(
+    await handle(p.c, { ...event, hook_event_name: 'PreToolUse', stepIdx: 2, toolCall: { name: 'mcp_t3-code_delegate_task', args } }),
+    {}
+  );
+  f.record(child);
+  assert.deepEqual(
+    await hook(child.c, { hook_event_name: 'UserPromptSubmit', session_id: 'session-b', turn_id: 'first', cwd: f.cwd, prompt: task }),
+    {}
+  );
+  assert.equal(child.c.runtime.read(child.c.require('session-b').root), null);
+});
+
 for (const linked of [false, true]) {
   test(`Antigravity ACP routes a ${linked ? 'linked' : 'local'} agent wake before transcript delivery to a delegated Codex child`, async t => {
     const f = server(t),

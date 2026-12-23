@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { routeOwners, registryRoute } from './routing.mjs';
 import { T3_DRIVERS, T3_ISSUES, T3Records, source, object, checked, passing, HOOK_REST_MS } from './t3-evidence.mjs';
-import { sameText, AGENT_SENDER } from './t3-text.mjs';
+import { sameText, AGENT_SENDER, AGENT_TOOL } from './t3-text.mjs';
 export { T3_DRIVERS, T3_ISSUES, T3Records, source, T3_KEPT, t3Server, t3Build, t3Housekeeping } from './t3-evidence.mjs';
 export { sameText, acpVariants } from './t3-text.mjs';
 export { t3ShellWork } from './t3-shell.mjs';
@@ -519,8 +519,11 @@ function relayBody(p) {
   if (!relayId(senderThreadId) || (p.senderThreadId != null && p.senderThreadId !== senderThreadId)) return null;
   const text = p.text.replaceAll('\r\n', '\n');
   const prefix = AGENT_SENDER.exec(text);
-  if (prefix && prefix[1] !== senderThreadId) return null;
-  return { ...p, senderThreadId, text: prefix ? text.slice(prefix[0].length) : text };
+  if (prefix) {
+    if (prefix[1] !== senderThreadId || (prefix[2] !== undefined && p.linkedSender?.environmentId !== prefix[2])) return null;
+    return { ...p, senderThreadId, text: text.slice(prefix[0].length) };
+  }
+  return { ...p, senderThreadId, text: text.startsWith(AGENT_TOOL) ? text.slice(AGENT_TOOL.length) : text };
 }
 function relayInput(c, found, prompt) {
   const {

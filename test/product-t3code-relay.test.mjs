@@ -297,6 +297,31 @@ for (const [name, changes] of [
   });
 }
 
+for (const saved of [true, false]) {
+  test('Linked provenance checks the environment in the ' + (saved ? 'saved message' : 'provider prompt'), async t => {
+    const f = fixture(t);
+    await f.start('target', 'Start.');
+    const deliver = (environment, step) => {
+      const sent = wrapped(task, 'there').replace(' sent this', ' on linked environment "' + environment + '" sent this');
+      return f.steer(saved ? sent : task, remote, sent, step);
+    };
+    await deliver('wrong', 1);
+    assert.equal(f.receipt().state, null);
+    await deliver('other', 2);
+    assert.equal(f.receipt().state?.intent.limits.timeMs, 300000);
+  });
+}
+
+test('Saved tool provenance preserves a structured remote sender', async t => {
+  const f = fixture(t);
+  await f.start(
+    'target',
+    "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n" + task,
+    remote
+  );
+  assert.equal(f.receipt().state?.intent.limits.timeMs, 300000);
+});
+
 test('Unknown local environment and forged linked wrappers cannot establish a remote sender', async t => {
   const f = fixture(t, 'claude', { environment: false });
   await f.start('target', task, remote);
