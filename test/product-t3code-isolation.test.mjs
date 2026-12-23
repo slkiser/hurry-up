@@ -293,7 +293,7 @@ test('a verified continuation with missing historical evidence cannot escape int
   assert.equal(c.active(b), true);
 });
 
-test('unlimited work cannot cancel an unrelated run through the deferred proxy', async t => {
+test('unlimited work can use lifecycle tools through the deferred proxy', async t => {
   const { c, db, b } = await setup(t, 'Ordinary work.');
   turn(db, { thread: 'other', run: 'foreign', native: 'foreign', text: limit });
   db.subagent({ id: 'theirs', parent: 'other', run: 'foreign', child: 'kid' });
@@ -302,8 +302,7 @@ test('unlimited work cannot cancel an unrelated run through the deferred proxy',
     ['t3_thread_interrupt', { threadId: 'other' }]
   ]) {
     const result = await tool(c, b.session, b.turn, 'mcp__t3_code__tool_call', { name, arguments: args });
-    assert.equal(result.hookSpecificOutput.permissionDecision, 'deny');
-    assert.match(result.hookSpecificOutput.permissionDecisionReason, /owns the cancellation/);
+    assert.equal(result.hookSpecificOutput?.permissionDecision, undefined);
   }
 });
 
@@ -376,7 +375,7 @@ for (const text of [limit, 'Ordinary work.']) {
       const result = await tool(c, b.session, b.turn, 'mcp__t3_code__tool_call', { name, arguments: args });
       if (result.hookSpecificOutput?.permissionDecision !== 'deny') allowed.push([name, args.action]);
     }
-    assert.deepEqual(allowed, []);
+    assert.deepEqual(allowed, text === limit ? [] : attempts.map(([name, args]) => [name, args.action]));
   });
 }
 test('a previous request cannot close the new run of its former thread', async t => {

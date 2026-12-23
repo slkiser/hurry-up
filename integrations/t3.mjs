@@ -770,7 +770,8 @@ async function classify(c, input, participant, { wait = ms => new Promise(r => s
 // a message or answer to another thread, a scheduled or continued run, an edited, promoted or reordered queued message,
 // a pull request watch that wakes this thread later, pull request review guides T3 writes with hooks off): refused while a
 // limit is set. The closing tools stop work (an interrupt, a cancelled queued message or a stopped workflow only where it
-// starts none, t3Work). t3_thread_organize is read by its action (ORGANIZE). Every other tool is task work.
+// starts none, t3Work). With no active limit these lifecycle tools are ordinary T3 work. t3_thread_organize is read by its
+// action (ORGANIZE). Every other tool is task work.
 const T3_SERVER = '(?:t3-code(?:-direct)?|t3_code(?:_direct)?|t3code)';
 const T3_TOOL = new RegExp(`^(?:mcp__${T3_SERVER}__|mcp_${T3_SERVER}_|${T3_SERVER}[.])([a-z0-9_]+)$`);
 const T3_LAZY = new RegExp(`^${T3_SERVER}[.]`);
@@ -1175,9 +1176,9 @@ const REMOTE = 'Delegation must stay on this T3 server. Remove the remote enviro
 const remoteIssue = c => (localEnvironment(c) ? REMOTE : T3_ISSUES.environment);
 const outsideWork = issue => ({ work: 'delegate', unjoinable: true, ...(issue ? { issue } : {}) });
 /**
- * The work a T3 tool call is: { work, unjoinable? }, or null for a tool that is not T3's. Lifecycle changes require
- * verified ownership even without a limit. claim: a PreToolUse of a turn Hurry Up kept
- * under its request (joinIssue).
+ * The work a T3 tool call is: { work, unjoinable? }, or null for a tool that is not T3's. Lifecycle ownership and
+ * isolation checks apply while a Hurry Up or Persist limit is active. claim is a PreToolUse of a turn kept under its
+ * request (joinIssue).
  */
 export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } = {}) {
   const unwrapped = t3Unwrap(tool, raw);
@@ -1204,6 +1205,7 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } 
     const kind = typeof action === 'string' && Object.hasOwn(ORGANIZE, action) ? ORGANIZE[action] : null;
     if (!kind) return outsideWork();
     if (kind === 'list') return { work: 'task' };
+    if (!limit()) return { work: 'task' };
     const ownership = owned();
     if (!ownership) return refused();
     if (ownership === 'settle-task') return { work: 'task' };
@@ -1223,15 +1225,19 @@ export function t3Work(c, binding, tool, raw, { claim = false, cwd, plan = {} } 
     (name === 't3_project_delete' && args?.force === true) ||
     (name === 't3_workflow' && ['cancel', 'withdraw'].includes(action))
   )
-    return refused();
+    return limit() ? refused() : { work: 'task' };
   if (name === 'update_scheduled_task' || (name === 'schedule_task' && args?.scheduledTaskId != null)) {
-    if (!owned()) return refused();
-    return args.enabled === false && Object.keys(args).every(k => ['scheduledTaskId', 'enabled', 'environmentId'].includes(k))
-      ? { work: 'close' }
-      : outsideWork();
+    const pause =
+      args?.enabled === false &&
+      Object.entries(args).every(
+        ([key, value]) => ['scheduledTaskId', 'enabled', 'environmentId', 'clientRequestId'].includes(key) || value == null
+      );
+    if (!limit()) return pause ? { work: 'close' } : { work: 'task' };
+    return !pause ? outsideWork() : owned() ? { work: 'close' } : refused();
   }
-  if (['t3_queue_edit', 't3_queue_promote_to_steer', 't3_queue_reorder'].includes(name)) return owned() ? outsideWork() : refused();
-  if (CLOSE.has(name)) return owned() ? { work: 'close' } : refused();
+  if (['t3_queue_edit', 't3_queue_promote_to_steer', 't3_queue_reorder'].includes(name))
+    return limit() ? (owned() ? outsideWork() : refused()) : { work: 'task' };
+  if (CLOSE.has(name)) return limit() ? (owned() ? { work: 'close' } : refused()) : { work: 'close' };
   if (remote) return outsideWork(name === 'delegate_task' && limit() ? remoteIssue(c) : null);
   const target = args && typeof args === 'object' ? args.target : null;
   if (name === 'delegate_task') {
@@ -1289,8 +1295,8 @@ export function planTool(c, binding, tool, args, cwd, callId, executing = true) 
   const plan = { callId };
   const work = t3Work(c, binding, tool, args, { claim: executing && binding.keptTurn === binding.turn, cwd, plan });
   const admit = () => {
-    if (work?.issue === T3_ISSUES.ownership) return work.issue;
     if (!executing || !work) return null;
+    if (work?.issue === T3_ISSUES.ownership) return work.issue;
     if (work.unjoinable) return t3Sending(c, binding, tool, args, callId);
     if (work.work === 'delegate') return t3Delegating(c, binding, tool, args, cwd, plan);
     return null;
