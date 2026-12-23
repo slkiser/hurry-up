@@ -4,7 +4,7 @@
   </a>
 </p>
 <p align="center"><sub>AI-generated parody. Not affiliated with or endorsed by the person shown.</sub></p>
-<p align="center">Deadlines, estimated spend caps, and keep-going runs for your coding agent, enforced by hooks.</p>
+<p align="center">Enforceable deadlines, keep-going runs, and optional estimated spend caps for your coding agent, enforced by native hooks.</p>
 <p align="center">
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" /></a>
   <img alt="Node.js 22.16+" src="https://img.shields.io/badge/Node.js-22.16%2B-339933?style=flat-square" />
@@ -26,15 +26,15 @@ Choose one first line and put your task on the next line.
 
 ```text
 HURRY UP 30m
-PERSIST $5
+PERSIST 30m
 use hurry up for 30 minutes
 ```
 
-**HURRY UP** sets a limit. The agent can finish early. **PERSIST** keeps the agent testing and improving the same task toward the target, reserving the final 10% for wrap-up.
+**HURRY UP** sends countdown reminders and blocks tool calls at the limit so the agent wraps up (it can still finish early). **PERSIST** nudges the agent to keep testing and improving the same task until wrap-up, reserving the final 10% to finish cleanly.
 
 Look for confirmation that the limit is active. Send `HURRY UP OFF` to remove it or use your agent’s Stop button to cancel the run.
 
-Dollar limits use estimated public API prices. They don’t track subscription quota, and calls already in flight can finish over the limit.
+Optional estimated API spend caps (for example `HURRY UP $5` or `PERSIST $5`) use public API prices. They don’t track subscription quota, and calls already in flight can finish over the limit.
 
 ## Supported harnesses
 
