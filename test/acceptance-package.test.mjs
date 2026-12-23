@@ -1,3 +1,4 @@
+import { classifyDocsOnly, diffRange, docsOnly, isDocsOnlyPath, parseNameStatusZ } from '../.github/scripts/ci-paths.mjs';
 import { validateRelease, releaseNotes, registryStatus, waitForRegistry } from '../.github/scripts/release.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -194,7 +195,7 @@ test('ACC-CI: read-only jobs run offline with pinned tools and frozen installs',
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(workflow.defaults.run.shell, 'bash');
   assert.equal(workflow.env.HURRYUP_NATIVE_CONSENT, '');
-  assert.deepEqual(Object.keys(jobs).sort(), ['bench', 'unix', 'windows-fast', 'windows-full']);
+  assert.deepEqual(Object.keys(jobs).sort(), ['bench', 'check', 'unix', 'windows-fast', 'windows-full']);
   for (const job of Object.values(jobs)) {
     const actions = job.steps.filter(step => step.uses);
     for (const step of actions) assert.match(step.uses, /@[a-f0-9]{40}$/);
@@ -228,24 +229,185 @@ test('ACC-CI: read-only jobs run offline with pinned tools and frozen installs',
   }
 });
 
-test('ACC-CI: only ordinary pull requests take the fast Windows path, main and releases keep every run', () => {
+test('ACC-CI: Check runs once before classifying changes with full history', () => {
+  const job = jobs.check;
+  assert.equal(job.name, 'Check');
+  assert.equal(job['runs-on'], 'ubuntu-latest');
+  assert.equal(job['timeout-minutes'], 10);
+  assert.equal(job.if, undefined);
+  assert.deepEqual(job.outputs, { docs_only: '${{ steps.changes.outputs.docs_only }}' });
+  const [checkout, node, , check, changes] = job.steps;
+  assert.equal(checkout.with['fetch-depth'], 0);
+  assert.equal(node.with['node-version'], '24');
+  for (const step of job.steps) assert.equal(step.if, undefined);
+  assert.equal(check.run, 'pnpm run check');
+  assert.deepEqual(
+    Object.values(jobs).flatMap(job => job.steps.filter(step => step.run === check.run)),
+    [check]
+  );
+  assert.equal(changes.id, 'changes');
+  assert.equal(changes.run, 'node .github/scripts/ci-paths.mjs');
+  assert.deepEqual(changes.env, {
+    EVENT_NAME: '${{ github.event_name }}',
+    REF_TYPE: '${{ github.ref_type }}',
+    BASE: '${{ github.event.pull_request.base.sha }}',
+    HEAD: '${{ github.event.pull_request.head.sha }}',
+    BEFORE: '${{ github.event.before }}',
+    AFTER: '${{ github.event.after }}',
+    FULL_WINDOWS: "${{ contains(github.event.pull_request.labels.*.name, 'full-windows') }}"
+  });
+});
+
+test('ACC-CI: only allowlisted additions and modifications can skip the matrix', () => {
+  const allowed = [
+    'README.md',
+    'packages/hurry-up/README.md',
+    'CHANGELOG.md',
+    'LICENSE',
+    'packages/hurry-up/LICENSE',
+    '.github/CONTRIBUTING.md',
+    '.github/SECURITY.md',
+    'docs/guide/intro.md',
+    'docs/a b.png'
+  ];
+  const paths = parseNameStatusZ(allowed.map((path, i) => `${i ? 'A' : 'M'}\0${path}\0`).join(''));
+  assert.deepEqual(paths, allowed);
+  assert.equal(classifyDocsOnly(paths, Buffer.from('same'), Buffer.from('same')), true);
+  for (const path of ['LICENSE', 'packages/hurry-up/LICENSE']) {
+    assert.equal(classifyDocsOnly([path], Buffer.from('root'), Buffer.from('wrapper')), false);
+    assert.equal(classifyDocsOnly([path], Buffer.from('root')), false);
+    assert.equal(classifyDocsOnly([path], Buffer.alloc(0), Buffer.alloc(0)), false);
+  }
+  assert.equal(classifyDocsOnly(['README.md']), true);
+  for (const path of [
+    'skills/hurry-up/SKILL.md',
+    'src/index.mjs',
+    'package.json',
+    '.github/workflows/test.yml',
+    '.github/scripts/ci-paths.mjs',
+    'docs/../src/index.mjs',
+    'docs/',
+    'docs//x',
+    'docs/a\nb.png',
+    'docs/faq?.md',
+    'docs/notes:v2.md',
+    'docs/trailing.',
+    'docs/trailing /guide.md',
+    './README.md',
+    'other.md'
+  ]) {
+    assert.equal(isDocsOnlyPath(path), false, path);
+    assert.equal(classifyDocsOnly(['README.md', path]), false, path);
+  }
+  for (const record of ['', 'M\0README.md', 'D\0LICENSE\0', 'T\0README.md\0', 'R100\0docs/a\0docs/b\0', 'C100\0docs/a\0docs/b\0']) {
+    assert.equal(classifyDocsOnly(parseNameStatusZ(record)), false, record);
+  }
+  assert.equal(classifyDocsOnly(parseNameStatusZ('M\0README.md\0D\0docs/CHANGELOG.md\0')), false);
+});
+
+test('ACC-CI: protected events and inconclusive Git comparisons run the matrix', () => {
+  const from = 'a'.repeat(40),
+    to = 'b'.repeat(40);
+  const push = { EVENT_NAME: 'push', REF_TYPE: 'branch', BEFORE: from, AFTER: to };
+  const pr = { EVENT_NAME: 'pull_request', FULL_WINDOWS: 'false', BASE: from, HEAD: to };
+  assert.equal(diffRange(push), `${from}..${to}`);
+  assert.equal(diffRange(pr), `${from}...${to}`);
+  for (const env of [
+    { ...push, REF_TYPE: 'tag' },
+    { ...push, EVENT_NAME: 'schedule' },
+    { ...push, EVENT_NAME: 'workflow_dispatch' },
+    { ...pr, FULL_WINDOWS: 'true' },
+    { ...pr, HEAD: '' },
+    { ...pr, BASE: '' },
+    { ...push, AFTER: '' },
+    { ...push, BEFORE: '' },
+    { ...push, BEFORE: '0'.repeat(40) },
+    { ...push, BEFORE: 'invalid' }
+  ])
+    assert.equal(diffRange(env), null);
+  assert.equal(docsOnly(push), false);
+  assert.equal(docsOnly(pr), false);
+});
+
+test('ACC-CI: Git diffs drive the classifier and GitHub output', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hurry-up-ci-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // A pre-push hook can export Git variables pointing at the invoking repository.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--object-format=sha1');
+  git('config', 'user.name', 'CI test');
+  git('config', 'user.email', 'ci@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.hooksPath', '.git/no-hooks');
+  const script = '.github/scripts/ci-paths.mjs';
+  const output = path.join(dir, '.git', 'output');
+  const commit = changes => {
+    for (const [name, content] of Object.entries(changes)) {
+      const file = path.join(dir, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (content === null) fs.unlinkSync(file);
+      else fs.writeFileSync(file, content);
+    }
+    git('add', '-A');
+    git('commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  let before = commit({ [script]: read(script) });
+  const check = (changes, expected, pr = false) => {
+    const after = commit(changes);
+    const event = pr
+      ? { EVENT_NAME: 'pull_request', FULL_WINDOWS: 'false', BASE: before, HEAD: after }
+      : { EVENT_NAME: 'push', REF_TYPE: 'branch', BEFORE: before, AFTER: after };
+    assert.equal(docsOnly(event, dir, env), expected);
+    fs.writeFileSync(output, '');
+    execFileSync(process.execPath, [script], { cwd: dir, env: { ...env, ...event, GITHUB_OUTPUT: output } });
+    assert.equal(readFileSync(output, 'utf8'), `docs_only=${expected}\n`);
+    before = after;
+  };
+  check({ 'README.md': 'readme' }, true);
+  check({ 'docs/guide.md': 'guide' }, true, true);
+  check({ 'src/app.mjs': 'export {}' }, false);
+  check({ 'README.md': null }, false);
+  check({ LICENSE: 'same', 'packages/hurry-up/LICENSE': 'same' }, true);
+  check({ LICENSE: 'different' }, false);
+});
+
+test('ACC-CI: PRs cancel whole runs and branch pushes cancel only eligible jobs', () => {
   assert.deepEqual(workflow.on.push, { branches: ['main'], tags: ['v*'] });
   assert.deepEqual(workflow.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled']);
   assert.deepEqual(workflow.on.schedule, [{ cron: '0 6 * * *' }]);
   const input = workflow.on.workflow_dispatch.inputs.full_matrix;
   assert.equal(input.type, 'boolean');
   assert.equal(input.default, true);
-  const cancel = "github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref != 'refs/heads/main')";
-  assert.equal(workflow.concurrency['cancel-in-progress'], '${{ ' + cancel + ' }}');
-  assert.ok(workflow.concurrency.group.includes(`(${cancel}) && 'latest' || github.run_id`));
-  assert.equal(jobs.unix.if, undefined);
+  assert.deepEqual(workflow.concurrency, {
+    group: "hurry-up-tests-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'latest' || github.run_id }}",
+    'cancel-in-progress': "${{ github.event_name == 'pull_request' }}"
+  });
+  assert.equal(jobs.check.concurrency, undefined);
+  assert.equal(jobs['windows-fast'].concurrency, undefined);
+  const branch = "github.event_name == 'push' && github.ref_type == 'branch'";
+  for (const [name, axes] of Object.entries({
+    unix: '${{ matrix.os }}-${{ matrix.node }}-',
+    'windows-full': '${{ matrix.node }}-${{ matrix.shard }}-',
+    bench: ''
+  })) {
+    assert.deepEqual(jobs[name].concurrency, {
+      group: 'hurry-up-tests-' + name + '-${{ github.ref }}-' + axes + '${{ (' + branch + ") && 'latest' || github.run_id }}",
+      'cancel-in-progress': '${{ ' + branch + ' }}'
+    });
+  }
+  const guard = "needs.check.outputs.docs_only != 'true'";
+  for (const name of ['unix', 'bench', 'windows-fast', 'windows-full']) assert.equal(jobs[name].needs, 'check');
+  assert.equal(jobs.unix.if, guard);
+  assert.equal(jobs.bench.if, guard);
   const labeled = "contains(github.event.pull_request.labels.*.name, 'full-windows')";
-  assert.equal(jobs['windows-fast'].if, `github.event_name == 'pull_request' && !${labeled}`);
+  assert.equal(jobs['windows-fast'].if, `${guard} && github.event_name == 'pull_request' && !${labeled}`);
   assert.equal(
     jobs['windows-full'].if,
-    "github.event_name == 'push' || github.event_name == 'schedule' || " +
+    `${guard} && (github.event_name == 'push' || github.event_name == 'schedule' || ` +
       "(github.event_name == 'workflow_dispatch' && inputs.full_matrix) || " +
-      `(github.event_name == 'pull_request' && ${labeled})`
+      `(github.event_name == 'pull_request' && ${labeled}))`
   );
   assert.equal(jobs['windows-full']['timeout-minutes'], 45);
   assert.equal(jobs['windows-full'].env.SHARD, '${{ matrix.shard }}');
@@ -274,24 +436,24 @@ test('ACC-CI: all three operating systems run shared checks without file-existen
     assert.deepEqual(
       job.steps.filter(step => step.run).map(step => step.run),
       [
-        'pnpm run check',
         full ? pack + '\necho "HURRY_UP_PACKED_TARBALL=$HURRY_UP_PACKED_TARBALL" >> "$GITHUB_ENV"\n' : pack,
         command,
         'pnpm run test:package --archive "$HURRY_UP_PACKED_TARBALL"',
         'pnpm run test:inventory'
       ]
     );
-    for (const step of job.steps.slice(0, 4)) assert.equal(step.if, undefined, name);
-    assert.equal(job.steps[4].if, full ? 'matrix.shard == 1' : undefined);
-    assert.equal(job.steps[5].if, undefined, name);
-    for (const step of job.steps.slice(6, 8)) assert.equal(step.if, full ? 'matrix.shard == 1' : undefined);
-    assert.deepEqual(job.steps[4].env, archive);
-    assert.deepEqual(job.steps[5].env, full ? undefined : archive);
-    assert.deepEqual(job.steps[6].env, archive);
+    assert.equal(job.steps[0].with['fetch-depth'], undefined);
+    for (const step of job.steps.slice(0, 3)) assert.equal(step.if, undefined, name);
+    const [archiveStep, product, packageStep, inventory] = job.steps.slice(3);
+    for (const step of [archiveStep, packageStep, inventory]) assert.equal(step.if, full ? 'matrix.shard == 1' : undefined);
+    assert.equal(product.if, undefined, name);
+    assert.deepEqual(archiveStep.env, archive);
+    assert.deepEqual(product.env, full ? undefined : archive);
+    assert.deepEqual(packageStep.env, archive);
     assert.equal(job.steps.find(step => step.name === 'Retain dependency-resolution evidence').with.path, 'pnpm-lock.yaml');
     const results = job.steps.find(step => step.name === 'Retain test results');
     assert.equal(results.with.path, 'test-results/*.tap');
-    for (const step of job.steps.slice(8)) {
+    for (const step of job.steps.slice(7)) {
       assert.ok(step.with.name.endsWith("${{ github.job }}-${{ matrix.os }}-${{ matrix.node }}-${{ env.SHARD || 'all' }}"));
     }
     assert.ok(!job.steps.some(step => /test:bench/.test(step.run)));
@@ -300,7 +462,6 @@ test('ACC-CI: all three operating systems run shared checks without file-existen
 
 test('ACC-CI: the offline bench checks relevant PR paths on Linux and runs macOS sandbox tests on every other trigger', () => {
   const job = jobs.bench;
-  assert.equal(job.if, undefined);
   assert.equal(job['runs-on'], "${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}");
   const [checkout, node, changes, install, bench, upload] = job.steps;
   assert.equal(checkout.with['fetch-depth'], 0);
