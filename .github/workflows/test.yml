@@ -16,9 +16,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Distinct groups also protect queued main, tag and scheduled runs from being replaced.
-  group: hurry-up-tests-${{ github.ref }}-${{ (github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref != 'refs/heads/main')) && 'latest' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref != 'refs/heads/main') }}
+  # Cancel superseded PR runs; branch-push matrix jobs cancel per-job so docs-only pushes never cancel an active code matrix.
+  group: hurry-up-tests-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'latest' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   HURRYUP_NATIVE_CONSENT: ''
   NO_COLOR: '1'
@@ -28,7 +28,51 @@ defaults:
     shell: bash
 
 jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.changes.outputs.docs_only }}
+    steps:
+      - &history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &node24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - &install
+        name: Install dependencies without lifecycle scripts
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+        with: &vp-options
+          node-manager: false
+          cache: true
+          run-install: |
+            args: ["--frozen-lockfile", "--ignore-scripts"]
+      - name: Check formatting and lint
+        run: pnpm run check
+      - name: Classify changed paths
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          FULL_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'full-windows') }}
+        run: node .github/scripts/ci-paths.mjs
+
   unix:
+    needs: check
+    if: needs.check.outputs.docs_only != 'true'
+    concurrency:
+      group: hurry-up-tests-unix-${{ github.ref }}-${{ matrix.os }}-${{ matrix.node }}-${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'latest' || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -47,17 +91,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
-      - &install
-        name: Install dependencies without lifecycle scripts
-        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
-        with: &vp-options
-          node-manager: false
-          cache: true
-          run-install: |
-            args: ["--frozen-lockfile", "--ignore-scripts"]
-      - &check
-        name: Check formatting and lint
-        run: pnpm run check
+      - *install
       - &pack
         name: Pack once for archive, evidence and installer checks
         env: &archive
@@ -92,7 +126,10 @@ jobs:
           retention-days: 7
 
   windows-fast:
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-windows')
+    needs: check
+    if: >-
+      needs.check.outputs.docs_only != 'true' &&
+      github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-windows')
     name: Windows gate / Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -105,7 +142,6 @@ jobs:
       - *checkout
       - *node
       - *install
-      - *check
       - *pack
       - name: Windows gate
         env: *archive
@@ -116,10 +152,15 @@ jobs:
       - *results
 
   windows-full:
+    needs: check
     if: >-
-      github.event_name == 'push' || github.event_name == 'schedule' ||
+      needs.check.outputs.docs_only != 'true' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.full_matrix) ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-windows'))
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-windows')))
+    concurrency:
+      group: hurry-up-tests-windows-full-${{ github.ref }}-${{ matrix.node }}-${{ matrix.shard }}-${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'latest' || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     name: Windows / Node ${{ matrix.node }} / shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -135,7 +176,6 @@ jobs:
       - *checkout
       - *node
       - *install
-      - *check
       - name: Pack once for archive, evidence and installer checks
         if: matrix.shard == 1
         env: *archive
@@ -155,18 +195,17 @@ jobs:
       - *results
 
   bench:
+    needs: check
+    if: needs.check.outputs.docs_only != 'true'
+    concurrency:
+      group: hurry-up-tests-bench-${{ github.ref }}-${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'latest' || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     name: Offline bench
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
+      - *history
+      - *node24
       - name: Check pull request paths
         id: changes
         if: github.event_name == 'pull_request'
