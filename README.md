@@ -22,19 +22,24 @@ Confirm the agents and T3 Code profiles you want to use. See [install options an
 
 ## Use
 
-Choose one first line and put your task on the next line.
+Start your prompt with a limit, then write your task below it:
 
 ```text
 HURRY UP 30m
-PERSIST 30m
-use hurry up for 30 minutes
+Fix the failing checkout tests.
 ```
 
-**HURRY UP** sends countdown reminders and blocks tool calls at the limit so the agent wraps up (it can still finish early). **PERSIST** nudges the agent to keep testing and improving the same task until wrap-up, reserving the final 10% to finish cleanly.
+```text
+PERSIST 30m
+Test the checkout flow and fix edge cases.
+```
 
-Look for confirmation that the limit is active. Send `HURRY UP OFF` to remove it or use your agent’s Stop button to cancel the run.
+- **HURRY UP** sends countdown reminders and blocks tool calls at the limit so the agent wraps up (it can finish early).
+- **PERSIST** nudges the agent to keep testing and improving the same task until wrap-up, reserving the final 10% to finish cleanly.
 
-Optional estimated API spend caps (for example `HURRY UP $5` or `PERSIST $5`) use public API prices. They don’t track subscription quota, and calls already in flight can finish over the limit.
+You can also ask in natural language (such as `use hurry up for 30 minutes` on the first line, or anywhere in your prompt via the installed skills), or add an optional estimated API spend cap like `HURRY UP $5` or `PERSIST $5`.
+
+Look for confirmation that the limit is active. Send `HURRY UP OFF` to clear it, or use your agent’s Stop button to cancel. Dollar caps use public API prices, don’t track subscription quota, and calls already in flight can finish over.
 
 ## Supported harnesses
 
