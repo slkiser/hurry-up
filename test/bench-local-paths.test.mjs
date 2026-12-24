@@ -61,17 +61,15 @@ test('bench paths may live under the ignored in-repo .bench-local folder only', 
   assert.throws(() => external(path.join(linkedRepo, '.bench-local', 'x'), linkedRepo), { code: 'LINK_PATH' });
 });
 
-test('acceptance fingerprints include the CLI wrapper and exclude its generated workspace link', t => {
+test('acceptance fingerprints include the root package manifest and exclude installed dependencies', t => {
   const repo = fakeRepo(temporary(t)),
-    wrapper = path.join(repo, 'packages/hurry-up'),
     before = codeFingerprint(repo);
-  fs.mkdirSync(wrapper, { recursive: true });
-  fs.writeFileSync(path.join(wrapper, 'package.json'), '{"name":"hurry-up"}');
-  const withWrapper = codeFingerprint(repo);
-  assert.notEqual(withWrapper, before);
-  fs.mkdirSync(path.join(wrapper, 'node_modules'));
-  fs.symlinkSync(repo, path.join(wrapper, 'node_modules', 'product'), process.platform === 'win32' ? 'junction' : 'dir');
-  assert.equal(codeFingerprint(repo), withWrapper);
+  fs.writeFileSync(path.join(repo, 'package.json'), '{"name":"@slkiser/hurry-up"}');
+  const withManifest = codeFingerprint(repo);
+  assert.notEqual(withManifest, before);
+  fs.mkdirSync(path.join(repo, 'node_modules'));
+  fs.symlinkSync(repo, path.join(repo, 'node_modules', 'product'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(codeFingerprint(repo), withManifest);
 });
 
 test('files under .bench-local and references never change build fingerprints or package contents', async t => {

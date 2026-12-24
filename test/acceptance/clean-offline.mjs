@@ -24,7 +24,6 @@ try {
     'integrations',
     'installer',
     'bin',
-    'packages/hurry-up',
     'skills',
     'bench',
     'test',
@@ -41,14 +40,7 @@ try {
     '.gitattributes'
   ]) {
     const from = path.join(source, name);
-    if (fs.existsSync(from))
-      fs.cpSync(from, path.join(root, name), {
-        recursive: true,
-        errorOnExist: true,
-        force: false,
-        // pnpm recreates the wrapper's link to the workspace root on install.
-        filter: file => file !== path.join(source, 'packages/hurry-up/node_modules')
-      });
+    if (fs.existsSync(from)) fs.cpSync(from, path.join(root, name), { recursive: true, errorOnExist: true, force: false });
   }
   assert.equal(codeFingerprint(root), before, 'snapshot changed during copy');
   assert.equal(fs.existsSync(path.join(root, 'node_modules')), false);

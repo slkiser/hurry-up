@@ -4,17 +4,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 /**
  * @param {{name: string, version: string, packageManager: string}} root
- * @param {{name: string, version: string, dependencies: Record<string, string>}} wrapper
  * @param {string} requestedTag
  * @param {string} pnpmVersion
  */
-export function validateRelease(root, wrapper, requestedTag, pnpmVersion) {
+export function validateRelease(root, requestedTag, pnpmVersion) {
   if (root.packageManager !== `pnpm@${pnpmVersion}`) throw new Error(`Expected ${root.packageManager}, got pnpm@${pnpmVersion}`);
-  if (root.name !== '@slkiser/hurry-up' || wrapper.name !== 'hurry-up') throw new Error('Unexpected release package names');
+  if (root.name !== '@slkiser/hurry-up') throw new Error('Unexpected release package name');
   const { version } = root;
-  if (wrapper.version !== version || wrapper.dependencies?.[root.name] !== version) {
-    throw new Error(`Wrapper version and dependency on ${root.name} must both equal ${version}`);
-  }
 
   // Use canonical npm versions only. Build metadata does not distinguish registry versions.
   const tag = requestedTag || `v${version}`;
@@ -86,8 +82,7 @@ if (import.meta.main) {
   const [command, arg, value] = process.argv.slice(2);
   if (command === 'validate') {
     const root = JSON.parse(readFileSync('package.json', 'utf8'));
-    const wrapper = JSON.parse(readFileSync('packages/hurry-up/package.json', 'utf8'));
-    const { tag, prerelease } = validateRelease(root, wrapper, arg, value);
+    const { tag, prerelease } = validateRelease(root, arg, value);
     console.log(`TAG=${tag}\nPRERELEASE=${prerelease}`);
   } else if (command === 'notes') {
     const file = 'docs/CHANGELOG.md';

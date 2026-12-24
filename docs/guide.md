@@ -9,7 +9,7 @@ Use **hurry-up** to set a deadline or estimated API spend cap. Use **persist** t
 With Node.js 22.16 or newer and pnpm, run
 
 ```sh
-pnpm dlx hurry-up install
+pnpm dlx @slkiser/hurry-up install
 ```
 
 Review the detected CLIs and T3 Code profiles. Confirm once to install for all listed profiles or choose a subset. Defaults are **global**, **Stop and report** and **CLI only**. The installer adds both skills plus host hooks or a native extension. It keeps a private runtime copy and tracks each owned change.
@@ -32,12 +32,12 @@ Use `--host-home` with an absolute configuration folder to target one profile. U
 
 ### CLI options
 
-For scripts, pass the host and scope with `--yes`. The installer keeps a shared launcher at `~/.hurry-up/bin/hurry-up.mjs` until the last profile is removed. Session commands work after the temporary package is gone. Use `node ~/.hurry-up/bin/hurry-up.mjs` for `arm`, `clock` and `status --current`. In shells without tilde expansion use a quoted absolute path with forward slashes. For installer commands use `pnpm dlx hurry-up` or install the full CLI globally for the short `hurry-up` command.
+For scripts, pass the host and scope with `--yes`. The installer keeps a shared launcher at `~/.hurry-up/bin/hurry-up.mjs` until the last profile is removed. Session commands work after the temporary package is gone. Use `node ~/.hurry-up/bin/hurry-up.mjs` for `arm`, `clock` and `status --current`. In shells without tilde expansion use a quoted absolute path with forward slashes. For installer commands use `pnpm dlx @slkiser/hurry-up` or install the full CLI globally for the short `hurry-up` command.
 
 ```sh
-pnpm dlx hurry-up install --host all --scope global --yes
-pnpm dlx hurry-up install --host all --scope global --mcp --yes
-pnpm add --global hurry-up
+pnpm dlx @slkiser/hurry-up install --host all --scope global --yes
+pnpm dlx @slkiser/hurry-up install --host all --scope global --mcp --yes
+pnpm add --global @slkiser/hurry-up
 hurry-up install --host claude --scope global --dry-run
 hurry-up install --host claude --scope global --yes
 hurry-up install --host claude --scope global --mcp --yes

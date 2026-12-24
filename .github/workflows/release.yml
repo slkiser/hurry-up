@@ -50,17 +50,15 @@ jobs:
           run-install: |
             args: ["--frozen-lockfile", "--ignore-scripts"]
       - &validate
-        name: Verify pnpm, tag and package versions
+        name: Verify pnpm, tag and package version
         env:
           REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: node .github/scripts/release.mjs validate "$REQUESTED_TAG" "$(pnpm --version)" >> "$GITHUB_ENV"
       - run: pnpm run check
-      - name: Pack both packages
+      - name: Pack @slkiser/hurry-up
         env: &archive
           HURRY_UP_PACKED_TARBALL: ${{ runner.temp }}/hurry-up.tgz
-        run: |
-          pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"
-          pnpm --dir packages/hurry-up pack --config.ignore-scripts=true --out "$RUNNER_TEMP/wrapper.tgz"
+        run: pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"
       - run: pnpm run test:ci
         env: *archive
       - run: pnpm run test:package --archive "$HURRY_UP_PACKED_TARBALL"
@@ -83,11 +81,9 @@ jobs:
       - *validate
       - name: Extract changelog notes
         run: node .github/scripts/release.mjs notes "$TAG" > "$RUNNER_TEMP/notes.md"
-      - name: Preview both publications
+      - name: Preview @slkiser/hurry-up publication
         if: env.DRY_RUN == 'true'
-        run: |
-          pnpm --dir . publish --dry-run --access public --no-git-checks --ignore-scripts
-          pnpm --dir packages/hurry-up publish --dry-run --access public --no-git-checks --ignore-scripts
+        run: pnpm publish --dry-run --access public --no-git-checks --ignore-scripts
       - name: Confirm the remote tag points to the verified checkout
         if: env.DRY_RUN == 'false'
         env:
@@ -98,21 +94,16 @@ jobs:
             echo "Refusing to publish $TAG from a different commit" >&2
             exit 1
           fi
-      - name: Publish the product before its wrapper using trusted publishing
+      - name: Publish @slkiser/hurry-up using trusted publishing
         if: env.DRY_RUN == 'false'
         run: |
           dist_tag=()
           if [[ "$PRERELEASE" == true ]]; then dist_tag=(--tag next); fi
-          publish() {
-            local name=$1 dir=$2 state
-            state=$(node .github/scripts/release.mjs status "$name" "$TAG")
-            if [[ "$state" == missing ]]; then
-              pnpm --dir "$dir" publish --access public --provenance --no-git-checks --ignore-scripts "${dist_tag[@]}"
-            fi
-            node .github/scripts/release.mjs wait "$name" "$TAG"
-          }
-          publish @slkiser/hurry-up .
-          publish hurry-up packages/hurry-up
+          state=$(node .github/scripts/release.mjs status @slkiser/hurry-up "$TAG")
+          if [[ "$state" == missing ]]; then
+            pnpm publish --access public --provenance --no-git-checks --ignore-scripts "${dist_tag[@]}"
+          fi
+          node .github/scripts/release.mjs wait @slkiser/hurry-up "$TAG"
       - name: Create GitHub Release
         if: env.DRY_RUN == 'false'
         env:

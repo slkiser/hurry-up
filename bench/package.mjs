@@ -231,6 +231,7 @@ export async function packageTest(repo, { archive } = {}) {
     }
     const extracted = directory(path.join(root, 'unpacked'));
     const contents = unpackArchive(archive, extracted);
+    check(readJSON(path.join(extracted, 'package.json')).name === '@slkiser/hurry-up', 'PACKAGE_NAME', 'Expected @slkiser/hurry-up.', 1);
     for (const file of contents.files)
       check(
         !/(?:^|\/)(?:prompt-exports|node_modules|\.env|auth\.json|record\.json|prepared\.json)(?:\/|$)/i.test(file),

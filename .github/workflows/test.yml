@@ -220,7 +220,7 @@ jobs:
           // A rename out of the suite is a deletion. Run the bench whenever the comparison is inconclusive.
           const diff = spawnSync('git', ['diff', '--quiet', '--no-renames', BASE + '...' + HEAD, '--',
             'bench/', 'test/bench*', 'test/acceptance*', 'test/fixtures/', 'test/product-contracts.test.mjs',
-            'test/run-suite.mjs', 'bin/', 'packages/', 'src/', 'installer/', 'integrations/', 'package.json', 'pnpm-lock.yaml',
+            'test/run-suite.mjs', 'bin/', 'src/', 'installer/', 'integrations/', 'package.json', 'pnpm-lock.yaml',
             'pnpm-workspace.yaml', '.github/workflows/test.yml'
           ], { stdio: 'inherit' });
           if (diff.status === 0) {

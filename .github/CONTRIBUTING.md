@@ -40,7 +40,7 @@ node test/acceptance/install-bench-clis.mjs --allow-downloads
 ### Continuous integration
 
 - Check runs formatting and lint once on Linux with Node 24. Branch pushes and pull requests stop there for additions
-  or edits limited to `docs/`, project and wrapper READMEs, matching non-empty licenses, the root changelog, and the
+  or edits limited to `docs/`, the project README, a non-empty license, the root changelog, and the
   contributing and security guides. Windows-incompatible characters or trailing dots or spaces in documentation paths
   trigger the matrix. The `full-windows` label overrides this shortcut.
 - Linux and macOS run the full product suite on Node 22, 24 and 26. By default, pull requests also run a fast Windows gate
@@ -50,7 +50,7 @@ node test/acceptance/install-bench-clis.mjs --allow-downloads
   jobs. Docs-only pushes leave active code runs alone. Each Node version uses three parallel shards. Shard 1 packs
   once for archive exclusions, build identity and disposable installation. Windows support is still unverified (see the guide).
 - The offline bench runs on Node 24. Pull requests run it on Linux when paths in the workflow filter change, including
-  the CLI, wrapper, product code, bench and acceptance tests. Other triggers run it on macOS.
+  the CLI, product code, bench and acceptance tests. Other triggers run it on macOS.
 
 ## Vite+ formatting, lint and hooks
 

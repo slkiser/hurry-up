@@ -1,6 +1,3 @@
-packages:
-  - packages/hurry-up
-linkWorkspacePackages: true
 allowBuilds:
   esbuild: true
   msgpackr-extract: true
