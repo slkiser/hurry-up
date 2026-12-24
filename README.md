@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://github.com/slkiser/hurry-up">
-    <img src="https://shawnkiser.com/hurry-up/hurry-up-readme-logo.webp" alt="Hurry Up" width="480" />
+    <img src="https://shawnkiser.com/hurry-up/hurry-up-title-logo.webp" alt="Hurry Up" width="480" />
   </a>
 </p>
 <p align="center">Enforceable deadlines, keep-going runs, and optional estimated spend caps for your coding agent, enforced by native hooks.</p>
