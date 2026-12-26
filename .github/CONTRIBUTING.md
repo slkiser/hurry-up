@@ -73,7 +73,10 @@ including packages with missing publication times. The `vite` alias and override
 `pnpm run hooks:install` runs `vp config --no-agent --hooks-dir .github/hooks`; no install runs it on its own, so
 installing Hurry Up from GitHub never downloads Vite+ or sets up Git hooks. The pre-commit hook runs `vp staged` to
 format and lint staged files and restage fixes, with Vite+'s default backup and rollback for partial staging and failures.
-The pre-push hook runs `pnpm verify:fast`. Run `pnpm verify` for full local product verification. It packs once with
+The pre-push hook runs `pnpm verify:fast`. If the optional `vmtest` command is installed and its `hurry-up.toml`
+profile exists under `${XDG_CONFIG_HOME:-$HOME/.config}/vmtest/`, the hook offloads that verification to `vmtest`.
+Set `HURRY_UP_PREPUSH_LOCAL=1` to force local execution.
+Run `pnpm verify` for full local product verification. It packs once with
 `pnpm pack --config.ignore-scripts=true` and uses the same archive for product and package checks. The package allowlist
 excludes the Vite+ and TypeScript configs, workspace file and hooks.
 
