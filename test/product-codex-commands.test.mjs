@@ -63,14 +63,11 @@ for (const when of ['started', 'not started', 'dropped'])
     });
   }
 
-test('Codex: under a limit, a shell exec_command starts on its terminal is refused, since write_stdin types into it unseen', t => {
+test('Codex: under a limit, a shell exec_command starts on its terminal is refused, since write_stdin types into it unseen', async t => {
   // Tagged Codex 0.163.0, 0.164.0 and 0.166.0 unified_exec/write_stdin.rs: write_stdin runs no PreToolUse ("continues a command that
   // already ran PreToolUse as Bash"), and its PostToolUse names that command, not the text typed later.
-  const f = installedFixture(t);
+  const f = await fixture(t);
   // A hook call usually takes 0.1–0.3 s; each gets 60 s, so a loaded or briefly sleeping machine does not fail it.
-  const bash = (command, id) =>
-    f.send({ ...f.root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command } }, 60000)
-      .hookSpecificOutput ?? {};
   const typed = [
     'env -S "bash -l"',
     'stdbuf -oL bash',
@@ -793,6 +790,9 @@ test('Codex: under a limit, a shell exec_command starts on its terminal is refus
   // Every case is checked against the detector the hook calls (hooks.mjs: codexTypedShell on the tool input), in this process.
   for (const command of typed) assert.equal(codexTypedShell('Bash', { command }), true, command);
   for (const command of given) assert.equal(codexTypedShell('Bash', { command }), false, command);
+  const inProcessBash = async (command, id) =>
+    (await f.send({ ...f.root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command } }))
+      .hookSpecificOutput ?? {};
   // A sample, at least one per program family, refused and allowed, also goes through the installed hook end to end.
   const refused = [
     'bash',
@@ -904,15 +904,24 @@ test('Codex: under a limit, a shell exec_command starts on its terminal is refus
   ];
   for (const [k, command] of refused.entries()) {
     assert.ok(typed.includes(command), command);
-    const out = bash(command, `typed-${k}`);
+    const out = await inProcessBash(command, `typed-${k}`);
     assert.equal(out.permissionDecision, 'deny', command);
     assert.match(out.permissionDecisionReason, /outside the shared limit/, command);
     assert.match(out.permissionDecisionReason, /write_stdin/, command);
   }
   for (const [k, command] of allowed.entries()) {
     assert.ok(given.includes(command), command);
-    assert.notEqual(bash(command, `given-${k}`).permissionDecision, 'deny', command);
+    assert.notEqual((await inProcessBash(command, `given-${k}`)).permissionDecision, 'deny', command);
   }
+  // Keep a focused real process-boundary smoke test for the installed hook and its JSON envelope.
+  const installed = installedFixture(t);
+  const installedBash = (command, id) =>
+    installed.send({ ...installed.root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command } }, 60000)
+      .hookSpecificOutput ?? {};
+  const installedDenied = installedBash('bash', 'installed-typed');
+  assert.equal(installedDenied.permissionDecision, 'deny');
+  assert.match(installedDenied.permissionDecisionReason, /write_stdin/);
+  assert.notEqual(installedBash('npm test', 'installed-given').permissionDecision, 'deny');
   // Without a limit nothing is refused.
   const plain = installedFixture(t, false);
   assert.notEqual(
@@ -934,14 +943,23 @@ test('Codex: under a limit, a shell exec_command starts on its terminal is refus
     }),
     true
   );
-  const long = bash(deep, 'deep');
+  const long = await inProcessBash(deep, 'deep');
   assert.equal(long.permissionDecision, 'deny');
   assert.match(long.permissionDecisionReason, /outside the shared limit/);
   assert.match(long.permissionDecisionReason, /write_stdin/);
+  const plainInProcess = await fixture(t, false);
   assert.notEqual(
-    plain.send(
-      { ...plain.root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'plain-deep', tool_input: { command: deep } },
-      60000
+    (
+      await plainInProcess.send(
+        {
+          ...plainInProcess.root,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Bash',
+          tool_use_id: 'plain-deep',
+          tool_input: { command: deep }
+        },
+        60000
+      )
     ).hookSpecificOutput?.permissionDecision,
     'deny'
   );
