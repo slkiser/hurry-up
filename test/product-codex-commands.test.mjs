@@ -67,7 +67,6 @@ test('Codex: under a limit, a shell exec_command starts on its terminal is refus
   // Tagged Codex 0.163.0, 0.164.0 and 0.166.0 unified_exec/write_stdin.rs: write_stdin runs no PreToolUse ("continues a command that
   // already ran PreToolUse as Bash"), and its PostToolUse names that command, not the text typed later.
   const f = await fixture(t);
-  // A hook call usually takes 0.1–0.3 s; each gets 60 s, so a loaded or briefly sleeping machine does not fail it.
   const typed = [
     'env -S "bash -l"',
     'stdbuf -oL bash',
@@ -793,7 +792,7 @@ test('Codex: under a limit, a shell exec_command starts on its terminal is refus
   const inProcessBash = async (command, id) =>
     (await f.send({ ...f.root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command } }))
       .hookSpecificOutput ?? {};
-  // A sample, at least one per program family, refused and allowed, also goes through the installed hook end to end.
+  // A sample, at least one per program family, refused and allowed, exercises the full hook path in-process (fixture(t)).
   const refused = [
     'bash',
     'exec $SHELL',
@@ -915,11 +914,13 @@ test('Codex: under a limit, a shell exec_command starts on its terminal is refus
   }
   // Keep a focused real process-boundary smoke test for the installed hook and its JSON envelope.
   const installed = installedFixture(t);
+  // A hook call usually takes 0.1–0.3 s; each gets 60 s, so a loaded or briefly sleeping machine does not fail it.
   const installedBash = (command, id) =>
     installed.send({ ...installed.root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command } }, 60000)
       .hookSpecificOutput ?? {};
   const installedDenied = installedBash('bash', 'installed-typed');
   assert.equal(installedDenied.permissionDecision, 'deny');
+  assert.match(installedDenied.permissionDecisionReason, /outside the shared limit/);
   assert.match(installedDenied.permissionDecisionReason, /write_stdin/);
   assert.notEqual(installedBash('npm test', 'installed-given').permissionDecision, 'deny');
   // Without a limit nothing is refused.
@@ -947,12 +948,11 @@ test('Codex: under a limit, a shell exec_command starts on its terminal is refus
   assert.equal(long.permissionDecision, 'deny');
   assert.match(long.permissionDecisionReason, /outside the shared limit/);
   assert.match(long.permissionDecisionReason, /write_stdin/);
-  const plainInProcess = await fixture(t, false);
   assert.notEqual(
     (
-      await plainInProcess.send(
+      await plain.send(
         {
-          ...plainInProcess.root,
+          ...plain.root,
           hook_event_name: 'PreToolUse',
           tool_name: 'Bash',
           tool_use_id: 'plain-deep',
