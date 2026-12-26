@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import fs, {
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -17,6 +17,7 @@ import {
   renameSync,
   lstatSync
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -82,6 +83,46 @@ test('corrupt state causes a model-safe denial and never restarts the budget', t
   assert.equal(r.allow, false);
   assert.match(r.messages[0].text, /integrity/);
   assert.doesNotMatch(r.messages[0].text, /stack|password|\/tmp/);
+});
+test('a transaction reads the receipt once and leaves identical bytes in place', t => {
+  const store = new Store(join(temp(t), 'state')),
+    path = store.path(root);
+  store.transaction(root, () => ({ value: { n: 1 } }));
+  const open = t.mock.method(fs, 'openSync'),
+    sync = t.mock.method(fs, 'fsyncSync');
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const result = store.transaction(root, previous => {
+    assert.equal(open.mock.calls.filter(call => call.arguments[0] === path).length, 1);
+    return { value: { ...previous }, result: 'unchanged' };
+  });
+  assert.equal(result, 'unchanged');
+  assert.equal(
+    open.mock.calls.some(call => String(call.arguments[0]).startsWith(path + '.')),
+    false
+  );
+  assert.equal(sync.mock.callCount(), 0);
+});
+test('a changed transaction atomically replaces the receipt and refuses a conflicting edit', t => {
+  const store = new Store(join(temp(t), 'state')),
+    path = store.path(root);
+  store.transaction(root, () => ({ value: 1 }));
+  const before = statSync(path);
+  store.transaction(root, n => ({ value: n + 1 }));
+  assert.notEqual(statSync(path).ino, before.ino);
+  assert.equal(store.read(root), 2);
+  assert.throws(
+    () =>
+      store.transaction(root, n => {
+        writeFileSync(path, 'external edit');
+        return { value: n + 1 };
+      }),
+    { code: 'conflict' }
+  );
+  assert.equal(read(path), 'external edit');
 });
 test('atomic writes detect a changed file without replacing it', t => {
   const path = join(temp(t), 'config');

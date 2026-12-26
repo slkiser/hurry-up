@@ -39,6 +39,7 @@ import {
   stop,
   limited,
   SCHEMA,
+  CURRENT_SCHEMA,
   BUILD,
   nextCall,
   hold,
@@ -849,6 +850,57 @@ test('T3 Code: a prompt Hurry Up cannot match, or records it cannot read, refuse
     e = controller(third, plain);
   plain.providerThread({ id: 'pt-thread-a', thread: 'thread-a', native: 'session-a' });
   assert.equal((await prompt(e, 'session-a', 'p1', 'List the files.')).hookSpecificOutput, undefined);
+});
+
+for (const schema of [SCHEMA, CURRENT_SCHEMA]) {
+  test(`T3 Code: native thread lookup ignores malformed rows and uses the available index (${schema.app})`, t => {
+    const store = t3(temp(t), { schema }),
+      records = new T3Records(store.stateDir),
+      table = 'orchestration_v2_projection_provider_threads',
+      index = table + '_native_id_idx';
+    // The 0.1.16 fixture records only tables. Reproduce T3's partial expression index.
+    if (schema === CURRENT_SCHEMA) {
+      const native = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END";
+      store.db.exec(`CREATE INDEX ${index} ON ${table}(driver, provider_instance_id, ${native}, thread_id) WHERE (${native}) IS NOT NULL`);
+    }
+    store.providerThread({ id: 'a', thread: 'thread-a', native: 'session' });
+    store.providerThread({ id: 'b', thread: 'thread-b', native: 'session', driver: 'codex' });
+    store.providerThread({ id: 'c', thread: 'thread-c', native: 'other' });
+    store.providerThread({ id: 'bad', thread: 'thread-d', native: 'session' });
+    store.db.exec(`UPDATE ${table} SET payload_json = '{' WHERE provider_thread_id = 'bad'`);
+    records.read(db => {
+      const prepare = t.mock.method(db, 'prepare');
+      assert.deepEqual(records.thread(db, ['session'], 'claudeAgent'), {
+        thread: 'thread-a',
+        providers: [{ id: 'a', thread: 'thread-a', instance: 'claudeAgent', native: 'session' }]
+      });
+      if (schema === CURRENT_SCHEMA) {
+        const sql = prepare.mock.calls[0].arguments[0];
+        const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all('claudeAgent', 'session');
+        assert.ok(
+          plan.some(row => row.detail.includes('SEARCH') && row.detail.includes(index)),
+          JSON.stringify(plan)
+        );
+      }
+    });
+  });
+}
+
+test('T3 Code: overlapping capability checks read columns once per table and refresh on the next snapshot', t => {
+  const store = t3(temp(t)),
+    records = new T3Records(store.stateDir);
+  records.read(db => {
+    const prepare = t.mock.method(db, 'prepare');
+    assert.equal(records.fits(db, 'human'), true);
+    assert.equal(records.fits(db, 'continuation'), true);
+    assert.equal(records.fits(db, 'human'), true);
+    assert.equal(prepare.mock.callCount(), 3);
+  });
+  store.db.exec('ALTER TABLE orchestration_v2_projection_runs RENAME COLUMN provider_thread_id TO provider_session_id');
+  records.read(db => {
+    assert.equal(records.fits(db, 'continuation'), true);
+    assert.equal(records.fits(db, 'human'), false);
+  });
 });
 
 test('T3 Code: no record of the session refuses a limit after waiting for it', async t => {
