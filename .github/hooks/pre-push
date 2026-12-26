@@ -1,1 +1,6 @@
-pnpm verify:fast
+#!/bin/sh
+
+if [ "${HURRY_UP_PREPUSH_LOCAL:-0}" != "1" ] && command -v vmtest >/dev/null 2>&1 && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/vmtest/hurry-up.toml" ]; then
+  exec vmtest -- pnpm verify:fast
+fi
+exec pnpm verify:fast

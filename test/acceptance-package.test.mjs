@@ -115,11 +115,60 @@ test('ACC-package: Vite+ stays in contributor tooling with strict dependency pol
   }))
     assert.equal(pkg.scripts[script], command);
   assert.equal(read('.github/hooks/pre-commit').trim(), 'vp staged');
-  assert.equal(read('.github/hooks/pre-push').trim(), 'pnpm verify:fast');
+  assert.equal(
+    read('.github/hooks/pre-push').trim(),
+    `#!/bin/sh
+
+if [ "\${HURRY_UP_PREPUSH_LOCAL:-0}" != "1" ] && command -v vmtest >/dev/null 2>&1 && [ -f "\${XDG_CONFIG_HOME:-$HOME/.config}/vmtest/hurry-up.toml" ]; then
+  exec vmtest -- pnpm verify:fast
+fi
+exec pnpm verify:fast`
+  );
   const { default: config } = await import('../vite.config.mjs');
   assert.deepEqual(config.staged, { '*.{js,cjs,mjs,json,jsonc,css,toml,yaml,yml}': 'vp check --fix --no-error-on-unmatched-pattern' });
   assert.equal(config.test, undefined, 'node --test owns the tests');
 });
+test('ACC-package: pre-push hook selects local or vmtest verification deterministically', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hurryup-pre-push-'));
+  const bin = path.join(temp, 'bin');
+  const localBin = path.join(temp, 'local-bin');
+  const config = path.join(temp, 'config');
+  const log = path.join(temp, 'calls.log');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(localBin);
+  fs.mkdirSync(path.join(config, 'vmtest'), { recursive: true });
+  const stub = (name, body) => {
+    const file = path.join(bin, name);
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    fs.chmodSync(file, 0o755);
+  };
+  stub('pnpm', 'printf "pnpm %s\\n" "$*" >> "$HOOK_LOG"');
+  fs.copyFileSync(path.join(bin, 'pnpm'), path.join(localBin, 'pnpm'));
+  fs.chmodSync(path.join(localBin, 'pnpm'), 0o755);
+  stub('vmtest', 'printf "vmtest %s\\n" "$*" >> "$HOOK_LOG"');
+  const hook = path.join(root, '.github/hooks/pre-push');
+  const run = (extra = {}) =>
+    execFileSync('/bin/sh', [hook], {
+      env: { ...process.env, PATH: bin, HOOK_LOG: log, XDG_CONFIG_HOME: config, ...extra },
+      encoding: 'utf8'
+    });
+  const calls = () => fs.readFileSync(log, 'utf8').trim().split('\n');
+  try {
+    fs.rmSync(path.join(config, 'vmtest', 'hurry-up.toml'), { force: true });
+    run({ PATH: localBin });
+    assert.deepEqual(calls(), ['pnpm verify:fast']);
+
+    fs.writeFileSync(path.join(config, 'vmtest', 'hurry-up.toml'), 'profile = "hurry-up"\n');
+    run();
+    assert.deepEqual(calls(), ['pnpm verify:fast', 'vmtest -- pnpm verify:fast']);
+
+    run({ HURRY_UP_PREPUSH_LOCAL: '1' });
+    assert.deepEqual(calls(), ['pnpm verify:fast', 'vmtest -- pnpm verify:fast', 'pnpm verify:fast']);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('ACC-package: strict JSDoc checks use Vite+ and development-only Node 22 types', async () => {
   const { default: config } = await import('../vite.config.mjs');
   assert.equal(config.lint.options.typeAware, true);
