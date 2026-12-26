@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, truncateSync } from 'node:fs';
+import fs, { writeFileSync, truncateSync, statSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { uninstall, status } from '../installer/lifecycle.mjs';
 import { hash } from '../src/value.mjs';
-import { codexParticipant } from '../integrations/codex-lifecycle.mjs';
+import { codexParticipant, nativeTurn } from '../integrations/codex-lifecycle.mjs';
 import { hook } from '../integrations/hooks.mjs';
-import { timeLeft } from '../src/store.mjs';
+import { setDeadline, timeLeft } from '../src/store.mjs';
 import { fixture as direct, installedFixture as fixture } from './codex-test-helpers.mjs';
 
 // Synthetic shapes from tagged Codex 0.147.0 hook_runtime.rs and protocol.rs.
@@ -494,6 +496,101 @@ test('Codex waits briefly for a delayed rollout, then uses the verified particip
   await hook(f.c, input);
   assert.equal(f.c.require('late-thread').agent, 'late-thread');
 });
+
+const turnTranscript = (turn, id = 'child') =>
+  [
+    { type: 'session_meta', payload: { session_id: 'family', id } },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: turn } }
+  ]
+    .map(row => JSON.stringify(row) + '\n')
+    .join('');
+
+test('nativeTurn skips unchanged transcript reads and sees a delayed append', async t => {
+  const f = await direct(t, false),
+    path = join(f.dir, 'native-turn-delayed.jsonl'),
+    appended = JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-new' } }) + '\n';
+  writeFileSync(path, turnTranscript('turn-old'));
+  const writer = new Worker(
+    `
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { appendFileSync } = require('node:fs');
+      parentPort.postMessage('ready');
+      setTimeout(() => appendFileSync(workerData.path, workerData.row), 120);
+    `,
+    { eval: true, workerData: { path, row: appended } }
+  );
+  t.after(() => writer.terminate());
+  await new Promise((resolve, reject) => {
+    writer.once('message', resolve);
+    writer.once('error', reject);
+  });
+
+  const originalReadSync = fs.readSync;
+  let fullReads = 0;
+  fs.readSync = (...args) => {
+    fullReads++;
+    return originalReadSync(...args);
+  };
+  syncBuiltinESMExports();
+  let found;
+  try {
+    found = nativeTurn(path, 'child', 'turn-new');
+  } finally {
+    fs.readSync = originalReadSync;
+    syncBuiltinESMExports();
+  }
+
+  assert.equal(found?.turn, 'turn-new');
+  assert.ok(fullReads >= 1 && fullReads <= 3, `expected stat caching to keep full reads between 1 and 3, got ${fullReads}`);
+});
+
+test('nativeTurn detects a same-size transcript replacement', async t => {
+  const f = await direct(t, false),
+    path = join(f.dir, 'native-turn-replaced.jsonl'),
+    before = turnTranscript('turn-old'),
+    after = turnTranscript('turn-new');
+  assert.equal(Buffer.byteLength(before), Buffer.byteLength(after));
+  writeFileSync(path, before);
+  const oldInode = fs.lstatSync(path, { bigint: true }).ino;
+  const oldSize = statSync(path).size;
+  const writer = new Worker(
+    `
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { writeFileSync, renameSync } = require('node:fs');
+      parentPort.postMessage('ready');
+      setTimeout(() => {
+        const next = workerData.path + '.next';
+        writeFileSync(next, workerData.data);
+        renameSync(next, workerData.path);
+      }, 120);
+    `,
+    { eval: true, workerData: { path, data: after } }
+  );
+  t.after(() => writer.terminate());
+  await new Promise((resolve, reject) => {
+    writer.once('message', resolve);
+    writer.once('error', reject);
+  });
+  const found = nativeTurn(path, 'child', 'turn-new');
+  assert.equal(found?.turn, 'turn-new');
+  assert.equal(statSync(path).size, oldSize, 'replacement stays the same size');
+  assert.notEqual(fs.lstatSync(path, { bigint: true }).ino, oldInode, 'replacement changes the file identity');
+});
+
+test('nativeTurn stops polling when the hook deadline arrives', async t => {
+  const f = await direct(t, false),
+    path = join(f.dir, 'native-turn-deadline.jsonl');
+  writeFileSync(path, turnTranscript('turn-old'));
+  const started = performance.now();
+  setDeadline(started + 1200);
+  try {
+    assert.equal(nativeTurn(path, 'child', 'turn-missing'), null);
+  } finally {
+    setDeadline();
+  }
+  assert.ok(performance.now() - started < 1000, 'nativeTurn leaves time for the hook response');
+});
+
 test('Codex SessionEnd shortens its deadline before lookup and restores the caller budget', async t => {
   const f = await direct(t),
     c = f.c;

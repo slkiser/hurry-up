@@ -220,26 +220,49 @@ function ownTurns(path, thread) {
 // One turn of a helper as its own session file records it, once that turn has started: its task_started (the last naming it: a
 // fork's copied history comes first), whether it is the helper's latest turn (no later task_started), and whether it has ended
 // (a task_complete, or a turn_aborted: a native interrupt, after which Codex runs no stop hook for a helper). The file is
-// re-read every 20 ms (within the hook's time budget, at most about 2 s) while the turn is not in it yet and it records turns.
-// null: not written in time, or not the helper's file.
-function nativeTurn(path, thread, turn) {
+// polled with a bounded backoff (within the hook's time budget, at most about 2 s) while the turn is not in it yet and the
+// transcript records turns. An unchanged file identity, size, mtimeNs, and ctimeNs skips a full parse. null: not written in
+// time, or not the helper's file.
+export function nativeTurn(path, thread, turn) {
   let turns = false;
+  let previous;
+  const unchanged = stat =>
+    previous &&
+    stat.dev === previous.dev &&
+    stat.ino === previous.ino &&
+    stat.size === previous.size &&
+    stat.mtimeNs === previous.mtimeNs &&
+    stat.ctimeNs === previous.ctimeNs;
   const read = () => {
+    let stat;
+    try {
+      stat = lstatSync(path, { bigint: true });
+    } catch {
+      return null;
+    }
+    if (!stat.isFile()) return null;
+    if (unchanged(stat)) return undefined;
     let records;
     try {
       ({ records } = readTranscript(path));
     } catch {
       return null;
     }
+    previous = stat;
     const rollout = decodeRollout(records, thread);
     turns = Boolean(rollout?.last);
     return rollout?.turn(turn) ?? null;
   };
   if (typeof path !== 'string') return null;
-  let found = read();
-  for (const until = budget(); !found && turns && performance.now() < until;) {
-    sleep(20);
-    found = read();
+  let found = read(),
+    delay = 20;
+  for (const until = budget(); !found && turns;) {
+    const remaining = until - performance.now();
+    if (remaining <= 0) break;
+    sleep(Math.min(delay, remaining));
+    delay = Math.min(delay * 2, 100);
+    const next = read();
+    if (next !== undefined) found = next;
   }
   return found;
 }
