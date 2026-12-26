@@ -357,6 +357,9 @@ test('ACC-CI: Git diffs drive the classifier and GitHub output', t => {
   check({ LICENSE: '' }, false);
 });
 
+const fullWindowsLabel = "contains(github.event.pull_request.labels.*.name, 'full-windows')";
+const ordinaryPr = `github.event_name == 'pull_request' && !${fullWindowsLabel}`;
+
 test('ACC-CI: PRs cancel whole runs and branch pushes cancel only eligible jobs', () => {
   assert.deepEqual(workflow.on.push, { branches: ['main'] });
   assert.deepEqual(workflow.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled']);
@@ -369,11 +372,11 @@ test('ACC-CI: PRs cancel whole runs and branch pushes cancel only eligible jobs'
     'cancel-in-progress': "${{ github.event_name == 'pull_request' }}"
   });
   assert.equal(jobs.check.concurrency, undefined);
-  assert.equal(jobs['windows-fast'].concurrency, undefined);
+  assert.equal(jobs['windows-full'].concurrency, undefined);
   const branch = "github.event_name == 'push' && github.ref_type == 'branch'";
   for (const [name, axes] of Object.entries({
     unix: '${{ matrix.os }}-${{ matrix.node }}-',
-    'windows-full': '${{ matrix.node }}-${{ matrix.shard }}-',
+    'windows-fast': '${{ matrix.os }}-${{ matrix.node }}-',
     bench: ''
   })) {
     assert.deepEqual(jobs[name].concurrency, {
@@ -385,19 +388,23 @@ test('ACC-CI: PRs cancel whole runs and branch pushes cancel only eligible jobs'
   for (const name of ['unix', 'bench', 'windows-fast', 'windows-full']) assert.equal(jobs[name].needs, 'check');
   assert.equal(jobs.unix.if, guard);
   assert.equal(jobs.bench.if, guard);
-  const labeled = "contains(github.event.pull_request.labels.*.name, 'full-windows')";
-  assert.equal(jobs['windows-fast'].if, `${guard} && github.event_name == 'pull_request' && !${labeled}`);
+  assert.equal(jobs['windows-fast'].if, `${guard} && (github.event_name == 'push' || (${ordinaryPr}))`);
   assert.equal(
     jobs['windows-full'].if,
-    `${guard} && (github.event_name == 'push' || github.event_name == 'schedule' || ` +
+    `${guard} && (github.event_name == 'schedule' || ` +
       "(github.event_name == 'workflow_dispatch' && inputs.full_matrix) || " +
-      `(github.event_name == 'pull_request' && ${labeled}))`
+      `(github.event_name == 'pull_request' && ${fullWindowsLabel}))`
   );
   assert.equal(jobs['windows-full']['timeout-minutes'], 45);
   assert.equal(jobs['windows-full'].env.SHARD, '${{ matrix.shard }}');
 });
 
 test('ACC-CI: all three operating systems run shared checks without file-existence skips or inference', () => {
+  const versions = {
+    unix: `\${{ fromJSON((${ordinaryPr}) && '["24"]' || '["22","24","26"]') }}`,
+    'windows-fast': ['24'],
+    'windows-full': ['22', '24', '26']
+  };
   const tap = '--tap=test-results/${{ matrix.os }}-${{ matrix.node }}.tap';
   const archive = { HURRY_UP_PACKED_TARBALL: '${{ runner.temp }}/hurry-up.tgz' };
   const pack = 'pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"';
@@ -413,7 +420,7 @@ test('ACC-CI: all three operating systems run shared checks without file-existen
     assert.equal(job.strategy['fail-fast'], false);
     assert.deepEqual(job.strategy.matrix, {
       os: name === 'unix' ? ['ubuntu-latest', 'macos-latest'] : ['windows-latest'],
-      node: ['22', '24', '26'],
+      node: versions[name],
       ...(full ? { shard: [1, 2, 3] } : {})
     });
     assert.equal(job.steps[1].with['node-version'], '${{ matrix.node }}');
