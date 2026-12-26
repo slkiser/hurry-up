@@ -182,7 +182,7 @@ jobs:
           pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"
           echo "HURRY_UP_PACKED_TARBALL=$HURRY_UP_PACKED_TARBALL" >> "$GITHUB_ENV"
       - name: Product shard
-        run: node test/run-suite.mjs product --shard ${{ matrix.shard }}/3 --concurrency=3 --tap=test-results/windows-${{ matrix.node }}-shard-${{ matrix.shard }}.tap
+        run: node test/run-suite.mjs product --shard ${{ matrix.shard }}/3 --tap=test-results/windows-${{ matrix.node }}-shard-${{ matrix.shard }}.tap
       - name: Package, disposable installer, and archive tests
         if: matrix.shard == 1
         env: *archive

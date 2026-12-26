@@ -73,13 +73,12 @@ const weights = new Map(
     [20, 'product-installer', 'product-t3code-tools'],
     [19, 'product-t3code-requests'],
     [17, 'product-codex-helpers'],
-    [16, 'product-t3code-delegation'],
+    [16, 'product-t3code-delegation', 'product-codex-commands'],
     [14, 'product-codex-accounting'],
     [11, 'product-transcript', 'product-codex-lifecycle'],
     [10, 'product-claude-lifecycle'],
     [8, 'product-pi-semantics', 'product-question-forms'],
     [7, 'product-activation', 'product-coexist', 'product-opencode2', 'product-reading', 'product-v2-wiring'],
-    [16, 'product-codex-commands'],
     [6, 'product-tool-classes'],
     [5, 'product-grok-lifecycle', 'product-integrations', 'product-recovery'],
     [4, 'acceptance-observations', 'product-copilot', 'product-install-all'],
@@ -99,10 +98,7 @@ const weights = new Map(
   ].flatMap(([cost, ...names]) => files(names).map(file => [file, cost]))
 );
 const weight = file => weights.get(file) ?? 1;
-const heavyProductFile = file =>
-  /product-(?:codex-(?:accounting|commands|helpers|lifecycle)|t3code-(?:requests|tools|delegation)|claude-lifecycle|installer)\.test\.mjs$/.test(
-    file
-  );
+export const getProductShardLoad = productFiles => productFiles.reduce((load, file) => load + weight(file), 0);
 
 export function defaultConcurrency(parallelism = availableParallelism()) {
   return Math.max(1, Math.min(4, parallelism - 1));
@@ -110,8 +106,9 @@ export function defaultConcurrency(parallelism = availableParallelism()) {
 
 export function getProductShards(count = 3, productFiles = discoverSuites().product) {
   if (!Number.isSafeInteger(count) || count < 1 || count > productFiles.length) throw new Error('Invalid product shard count');
-  const shards = Array.from({ length: count }, () => ({ files: [], load: 0, heavy: 0 }));
-  if (count === 3) shards[0].load = 12;
+  const shards = Array.from({ length: count }, () => ({ files: [], load: 0 }));
+  const nonArchiveFiles = productFiles.filter(file => !archiveChecks.has(file));
+  if (count === 3 && nonArchiveFiles.length >= count - 1 && productFiles.some(file => archiveChecks.has(file))) shards[0].load = 12;
   // Assign the longest files first, breaking ties by filename and then shard index.
   for (const file of [...productFiles].sort().sort((a, b) => weight(b) - weight(a))) {
     // Only the first Windows shard packs the archive used by these tests and test:package.
@@ -119,12 +116,10 @@ export function getProductShards(count = 3, productFiles = discoverSuites().prod
       count === 3 && archiveChecks.has(file)
         ? shards[0]
         : shards.reduce((best, current) => {
-            if (heavyProductFile(file) && current.heavy !== best.heavy) return current.heavy < best.heavy ? current : best;
             return current.load < best.load ? current : best;
           });
     shard.files.push(file);
     shard.load += weight(file);
-    if (heavyProductFile(file)) shard.heavy++;
   }
   return shards.map(shard => shard.files);
 }
