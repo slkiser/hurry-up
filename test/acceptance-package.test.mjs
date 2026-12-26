@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'node:url';
-import { discoverSuites, getProductShards, selectFiles, verify } from './run-suite.mjs';
+import { defaultConcurrency, discoverSuites, getProductShardLoad, getProductShards, selectFiles, verify } from './run-suite.mjs';
 import { checkInventory } from './acceptance/inventory.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -102,8 +102,8 @@ test('ACC-package: Vite+ stays in contributor tooling with strict dependency pol
     'verify:fast': 'pnpm run check && pnpm run test:pre-push && pnpm run test:inventory',
     test: 'node test/run-suite.mjs product',
     'test:product': 'node test/run-suite.mjs product',
-    'test:ci': 'node test/run-suite.mjs product --concurrency=2 --tap=node_modules/.test-results.tap',
-    'test:pre-push': 'node test/run-suite.mjs pre-push --concurrency=3',
+    'test:ci': 'node test/run-suite.mjs product --tap=node_modules/.test-results.tap',
+    'test:pre-push': 'node test/run-suite.mjs pre-push',
     'test:windows-gate': 'node test/run-suite.mjs windows-gate --concurrency=2',
     'test:bench': 'node test/run-suite.mjs bench --concurrency=1',
     'test:concurrency': 'node test/run-suite.mjs concurrency --concurrency=1',
@@ -358,9 +358,9 @@ test('ACC-CI: Git diffs drive the classifier and GitHub output', t => {
 });
 
 test('ACC-CI: PRs cancel whole runs and branch pushes cancel only eligible jobs', () => {
-  assert.deepEqual(workflow.on.push, { branches: ['main'], tags: ['v*'] });
+  assert.deepEqual(workflow.on.push, { branches: ['main'] });
   assert.deepEqual(workflow.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled']);
-  assert.deepEqual(workflow.on.schedule, [{ cron: '0 6 * * *' }]);
+  assert.deepEqual(workflow.on.schedule, [{ cron: '0 6 * * 0' }]);
   const input = workflow.on.workflow_dispatch.inputs.full_matrix;
   assert.equal(input.type, 'boolean');
   assert.equal(input.default, true);
@@ -405,7 +405,7 @@ test('ACC-CI: all three operating systems run shared checks without file-existen
     unix: 'pnpm run test:ci ' + tap,
     'windows-fast': 'pnpm run test:windows-gate ' + tap,
     'windows-full':
-      'node test/run-suite.mjs product --shard ${{ matrix.shard }}/3 --concurrency=2 --tap=test-results/windows-${{ matrix.node }}-shard-${{ matrix.shard }}.tap'
+      'node test/run-suite.mjs product --shard ${{ matrix.shard }}/3 --tap=test-results/windows-${{ matrix.node }}-shard-${{ matrix.shard }}.tap'
   })) {
     const job = jobs[name],
       full = name === 'windows-full';
@@ -444,9 +444,12 @@ test('ACC-CI: all three operating systems run shared checks without file-existen
   }
 });
 
-test('ACC-CI: the offline bench checks relevant PR paths on Linux and runs macOS sandbox tests on every other trigger', () => {
+test('ACC-CI: the offline bench runs on Ubuntu for pull requests and pushes and on macOS for schedules and manual dispatches', () => {
   const job = jobs.bench;
-  assert.equal(job['runs-on'], "${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}");
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-latest' || 'macos-latest' }}"
+  );
   const [checkout, node, changes, install, bench, upload] = job.steps;
   assert.equal(checkout.with['fetch-depth'], 0);
   assert.equal(node.with['node-version'], '24');
@@ -521,11 +524,25 @@ test('ACC-CI: the three deterministic Windows shards cover the product exactly o
     assert.equal(steps.find(step => step.run?.startsWith(prefix)).if, 'matrix.shard == 1');
   }
   for (const name of ['product-contracts', 'product-evidence']) assert.ok(shards[0].includes(`test/${name}.test.mjs`), name);
-  const heavy =
-    /product-(?:codex-(?:accounting|commands|helpers|lifecycle)|t3code-(?:requests|tools|delegation)|claude-lifecycle|installer)\.test\.mjs$/;
-  for (const shard of shards) assert.equal(shard.filter(file => heavy.test(file)).length, 3);
+  const loads = shards.map(getProductShardLoad);
+  assert.ok(loads[0] < loads[1] && loads[0] < loads[2], `expected Shard 1 to be lighter: ${loads.join(', ')}`);
+  assert.deepEqual(
+    getProductShards(3, ['test/a.test.mjs', 'test/b.test.mjs', 'test/c.test.mjs']).map(shard => shard.length),
+    [1, 1, 1]
+  );
   for (const invalid of ['0/3', '1/0', '4/3', '1.5/3', '1/3x']) assert.throws(() => selectFiles('product', invalid));
   assert.throws(() => selectFiles('bench', '1/3'));
+});
+
+test('ACC-CI: default test concurrency leaves one core free and shards balance product weight', () => {
+  assert.equal(defaultConcurrency(1), 1);
+  assert.equal(defaultConcurrency(2), 1);
+  assert.equal(defaultConcurrency(3), 2);
+  assert.equal(defaultConcurrency(4), 3);
+  assert.equal(defaultConcurrency(8), 4);
+  const shards = [1, 2, 3].map(index => selectFiles('product', `${index}/3`));
+  const loads = shards.map(getProductShardLoad);
+  assert.ok(Math.max(...loads) - Math.min(...loads) <= 12, `expected balanced product weight: ${loads.join(', ')}`);
 });
 
 test('ACC-CI: both fast gates include core, contract, activation, skill and package checks, with real OS and T3 coverage on Windows', () => {

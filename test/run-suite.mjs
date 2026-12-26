@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { privateDirectory } from '../src/store.mjs';
@@ -73,13 +73,13 @@ const weights = new Map(
     [20, 'product-installer', 'product-t3code-tools'],
     [19, 'product-t3code-requests'],
     [17, 'product-codex-helpers'],
-    [16, 'product-t3code-delegation'],
+    [16, 'product-t3code-delegation', 'product-codex-commands'],
     [14, 'product-codex-accounting'],
     [11, 'product-transcript', 'product-codex-lifecycle'],
     [10, 'product-claude-lifecycle'],
     [8, 'product-pi-semantics', 'product-question-forms'],
     [7, 'product-activation', 'product-coexist', 'product-opencode2', 'product-reading', 'product-v2-wiring'],
-    [6, 'product-codex-commands', 'product-tool-classes'],
+    [6, 'product-tool-classes'],
     [5, 'product-grok-lifecycle', 'product-integrations', 'product-recovery'],
     [4, 'acceptance-observations', 'product-copilot', 'product-install-all'],
     [3, 'acceptance-transcript', 'product-host-version', 'product-observations', 'product-runtime', 'product-skills'],
@@ -98,15 +98,26 @@ const weights = new Map(
   ].flatMap(([cost, ...names]) => files(names).map(file => [file, cost]))
 );
 const weight = file => weights.get(file) ?? 1;
+export const getProductShardLoad = productFiles => productFiles.reduce((load, file) => load + weight(file), 0);
+
+export function defaultConcurrency(parallelism = availableParallelism()) {
+  return Math.max(1, Math.min(4, parallelism - 1));
+}
 
 export function getProductShards(count = 3, productFiles = discoverSuites().product) {
   if (!Number.isSafeInteger(count) || count < 1 || count > productFiles.length) throw new Error('Invalid product shard count');
   const shards = Array.from({ length: count }, () => ({ files: [], load: 0 }));
+  const nonArchiveFiles = productFiles.filter(file => !archiveChecks.has(file));
+  if (count === 3 && nonArchiveFiles.length >= count - 1 && productFiles.some(file => archiveChecks.has(file))) shards[0].load = 12;
   // Assign the longest files first, breaking ties by filename and then shard index.
   for (const file of [...productFiles].sort().sort((a, b) => weight(b) - weight(a))) {
     // Only the first Windows shard packs the archive used by these tests and test:package.
     const shard =
-      count === 3 && archiveChecks.has(file) ? shards[0] : shards.reduce((best, current) => (current.load < best.load ? current : best));
+      count === 3 && archiveChecks.has(file)
+        ? shards[0]
+        : shards.reduce((best, current) => {
+            return current.load < best.load ? current : best;
+          });
     shard.files.push(file);
     shard.load += weight(file);
   }
@@ -172,10 +183,9 @@ async function main([suite, ...args]) {
     const selected = selectFiles(suite, shard);
     if (!selected.length) throw new Error(`Empty suite: ${suite}`);
     const flags = ['--test'];
-    if (concurrency !== undefined) {
-      if (!/^[1-9]\d*$/.test(concurrency)) throw new Error('Expected --concurrency=<positive integer>');
-      flags.push(`--test-concurrency=${concurrency}`);
-    }
+    const selectedConcurrency = concurrency === undefined ? defaultConcurrency() : concurrency;
+    if (!/^[1-9]\d*$/.test(String(selectedConcurrency))) throw new Error('Expected --concurrency=<positive integer>');
+    flags.push(`--test-concurrency=${selectedConcurrency}`);
     if (tap !== undefined) {
       if (!tap) throw new Error('Expected --tap=<path>');
       const destination = resolve(tap);
