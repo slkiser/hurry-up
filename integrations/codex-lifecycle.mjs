@@ -220,14 +220,19 @@ function ownTurns(path, thread) {
 // One turn of a helper as its own session file records it, once that turn has started: its task_started (the last naming it: a
 // fork's copied history comes first), whether it is the helper's latest turn (no later task_started), and whether it has ended
 // (a task_complete, or a turn_aborted: a native interrupt, after which Codex runs no stop hook for a helper). The file is
-// Polls with a bounded backoff (within the hook's time budget, at most about 2 s) while the turn is not in it yet and the
-// transcript records turns. An unchanged file identity and size skips a full parse. null: not written in time, or not the
-// helper's file.
+// polled with a bounded backoff (within the hook's time budget, at most about 2 s) while the turn is not in it yet and the
+// transcript records turns. An unchanged file identity, size, mtimeNs, and ctimeNs skips a full parse. null: not written in
+// time, or not the helper's file.
 export function nativeTurn(path, thread, turn) {
   let turns = false;
   let previous;
   const unchanged = stat =>
-    previous && stat.dev === previous.dev && stat.ino === previous.ino && stat.size === previous.size && stat.mtimeNs === previous.mtimeNs;
+    previous &&
+    stat.dev === previous.dev &&
+    stat.ino === previous.ino &&
+    stat.size === previous.size &&
+    stat.mtimeNs === previous.mtimeNs &&
+    stat.ctimeNs === previous.ctimeNs;
   const read = () => {
     let stat;
     try {
@@ -251,7 +256,7 @@ export function nativeTurn(path, thread, turn) {
   if (typeof path !== 'string') return null;
   let found = read(),
     delay = 20;
-  for (const until = budget(); !found && turns && performance.now() < until;) {
+  for (const until = budget(); !found && turns;) {
     const remaining = until - performance.now();
     if (remaining <= 0) break;
     sleep(Math.min(delay, remaining));

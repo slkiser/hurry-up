@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { writeFileSync, truncateSync, statSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { uninstall, status } from '../installer/lifecycle.mjs';
@@ -510,17 +510,24 @@ test('nativeTurn skips unchanged transcript reads and sees a delayed append', as
     path = join(f.dir, 'native-turn-delayed.jsonl'),
     appended = JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-new' } }) + '\n';
   writeFileSync(path, turnTranscript('turn-old'));
-  const writer = spawn(
-    process.execPath,
-    [
-      '-e',
-      "import { appendFileSync } from 'node:fs'; const path = process.argv[1], row = process.argv[2]; setTimeout(() => appendFileSync(path, row), 120);",
-      path,
-      appended
-    ],
-    { stdio: 'ignore' }
+  const writer = new Worker(
+    `
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { appendFileSync } = require('node:fs');
+      parentPort.postMessage('ready');
+      setTimeout(() => appendFileSync(workerData.path, workerData.row), 120);
+    `,
+    { eval: true, workerData: { path, row: appended } }
   );
-  t.after(() => writer.kill());
+  t.after(async () => {
+    const exited = new Promise(resolve => writer.once('exit', resolve));
+    await writer.terminate();
+    await exited;
+  });
+  await new Promise((resolve, reject) => {
+    writer.once('message', resolve);
+    writer.once('error', reject);
+  });
 
   const originalReadSync = fs.readSync;
   let fullReads = 0;
@@ -538,8 +545,7 @@ test('nativeTurn skips unchanged transcript reads and sees a delayed append', as
   }
 
   assert.equal(found?.turn, 'turn-new');
-  assert.ok(fullReads <= 3, `expected stat caching to keep full reads low, got ${fullReads}`);
-  console.log(`nativeTurn delayed-write full reads: ${fullReads}`);
+  assert.ok(fullReads >= 1 && fullReads <= 3, `expected stat caching to keep full reads between 1 and 3, got ${fullReads}`);
 });
 
 test('nativeTurn detects a same-size transcript replacement', async t => {
@@ -549,23 +555,34 @@ test('nativeTurn detects a same-size transcript replacement', async t => {
     after = turnTranscript('turn-new');
   assert.equal(Buffer.byteLength(before), Buffer.byteLength(after));
   writeFileSync(path, before);
-  const oldInode = fs.lstatSync(path).ino;
+  const oldInode = fs.lstatSync(path, { bigint: true }).ino;
   const oldSize = statSync(path).size;
-  const writer = spawn(
-    process.execPath,
-    [
-      '-e',
-      "import { writeFileSync, renameSync } from 'node:fs'; const path = process.argv[1], data = process.argv[2]; setTimeout(() => { const next = path + '.next'; writeFileSync(next, data); renameSync(next, path); }, 120);",
-      path,
-      after
-    ],
-    { stdio: 'ignore' }
+  const writer = new Worker(
+    `
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { writeFileSync, renameSync } = require('node:fs');
+      parentPort.postMessage('ready');
+      setTimeout(() => {
+        const next = workerData.path + '.next';
+        writeFileSync(next, workerData.data);
+        renameSync(next, workerData.path);
+      }, 120);
+    `,
+    { eval: true, workerData: { path, data: after } }
   );
-  t.after(() => writer.kill());
+  t.after(async () => {
+    const exited = new Promise(resolve => writer.once('exit', resolve));
+    await writer.terminate();
+    await exited;
+  });
+  await new Promise((resolve, reject) => {
+    writer.once('message', resolve);
+    writer.once('error', reject);
+  });
   const found = nativeTurn(path, 'child', 'turn-new');
   assert.equal(found?.turn, 'turn-new');
   assert.equal(statSync(path).size, oldSize, 'replacement stays the same size');
-  assert.notEqual(fs.lstatSync(path).ino, oldInode, 'replacement changes the file identity');
+  assert.notEqual(fs.lstatSync(path, { bigint: true }).ino, oldInode, 'replacement changes the file identity');
 });
 
 test('nativeTurn stops polling when the hook deadline arrives', async t => {
