@@ -116,7 +116,7 @@ test('ACC-package: Vite+ stays in contributor tooling with strict dependency pol
     assert.equal(pkg.scripts[script], command);
   assert.equal(read('.github/hooks/pre-commit').trim(), 'vp staged');
   assert.equal(
-    read('.github/hooks/pre-push').trim(),
+    read('.github/hooks/pre-push').replaceAll('\r\n', '\n').trim(),
     `#!/bin/sh
 
 if [ "\${HURRY_UP_PREPUSH_LOCAL:-0}" != "1" ] && command -v vmtest >/dev/null 2>&1 && [ -f "\${XDG_CONFIG_HOME:-$HOME/.config}/vmtest/hurry-up.toml" ]; then
@@ -128,7 +128,7 @@ exec pnpm verify:fast`
   assert.deepEqual(config.staged, { '*.{js,cjs,mjs,json,jsonc,css,toml,yaml,yml}': 'vp check --fix --no-error-on-unmatched-pattern' });
   assert.equal(config.test, undefined, 'node --test owns the tests');
 });
-test('ACC-package: pre-push hook selects local or vmtest verification deterministically', () => {
+test('ACC-package: pre-push hook selects local or vmtest verification deterministically', { skip: process.platform === 'win32' }, () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hurryup-pre-push-'));
   const bin = path.join(temp, 'bin');
   const localBin = path.join(temp, 'local-bin');
@@ -149,21 +149,23 @@ test('ACC-package: pre-push hook selects local or vmtest verification determinis
   const hook = path.join(root, '.github/hooks/pre-push');
   const run = (extra = {}) =>
     execFileSync('/bin/sh', [hook], {
-      env: { ...process.env, PATH: bin, HOOK_LOG: log, XDG_CONFIG_HOME: config, ...extra },
+      env: { ...process.env, PATH: bin, HURRY_UP_PREPUSH_LOCAL: '0', HOOK_LOG: log, XDG_CONFIG_HOME: config, ...extra },
       encoding: 'utf8'
     });
   const calls = () => fs.readFileSync(log, 'utf8').trim().split('\n');
   try {
-    fs.rmSync(path.join(config, 'vmtest', 'hurry-up.toml'), { force: true });
-    run({ PATH: localBin });
+    run();
     assert.deepEqual(calls(), ['pnpm verify:fast']);
 
     fs.writeFileSync(path.join(config, 'vmtest', 'hurry-up.toml'), 'profile = "hurry-up"\n');
+    run({ PATH: localBin });
+    assert.deepEqual(calls(), ['pnpm verify:fast', 'pnpm verify:fast']);
+
     run();
-    assert.deepEqual(calls(), ['pnpm verify:fast', 'vmtest -- pnpm verify:fast']);
+    assert.deepEqual(calls(), ['pnpm verify:fast', 'pnpm verify:fast', 'vmtest -- pnpm verify:fast']);
 
     run({ HURRY_UP_PREPUSH_LOCAL: '1' });
-    assert.deepEqual(calls(), ['pnpm verify:fast', 'vmtest -- pnpm verify:fast', 'pnpm verify:fast']);
+    assert.deepEqual(calls(), ['pnpm verify:fast', 'pnpm verify:fast', 'vmtest -- pnpm verify:fast', 'pnpm verify:fast']);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
