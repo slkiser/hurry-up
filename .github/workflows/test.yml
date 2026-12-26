@@ -2,11 +2,10 @@ name: Cross-platform tests
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '0 6 * * 0'
   workflow_dispatch:
     inputs:
       full_matrix:
@@ -183,7 +182,7 @@ jobs:
           pnpm pack --config.ignore-scripts=true --out "$HURRY_UP_PACKED_TARBALL"
           echo "HURRY_UP_PACKED_TARBALL=$HURRY_UP_PACKED_TARBALL" >> "$GITHUB_ENV"
       - name: Product shard
-        run: node test/run-suite.mjs product --shard ${{ matrix.shard }}/3 --concurrency=2 --tap=test-results/windows-${{ matrix.node }}-shard-${{ matrix.shard }}.tap
+        run: node test/run-suite.mjs product --shard ${{ matrix.shard }}/3 --concurrency=3 --tap=test-results/windows-${{ matrix.node }}-shard-${{ matrix.shard }}.tap
       - name: Package, disposable installer, and archive tests
         if: matrix.shard == 1
         env: *archive
@@ -201,7 +200,7 @@ jobs:
       group: hurry-up-tests-bench-${{ github.ref }}-${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'latest' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     name: Offline bench
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-latest' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - *history
