@@ -519,11 +519,7 @@ test('nativeTurn skips unchanged transcript reads and sees a delayed append', as
     `,
     { eval: true, workerData: { path, row: appended } }
   );
-  t.after(async () => {
-    const exited = new Promise(resolve => writer.once('exit', resolve));
-    await writer.terminate();
-    await exited;
-  });
+  t.after(() => writer.terminate());
   await new Promise((resolve, reject) => {
     writer.once('message', resolve);
     writer.once('error', reject);
@@ -570,11 +566,7 @@ test('nativeTurn detects a same-size transcript replacement', async t => {
     `,
     { eval: true, workerData: { path, data: after } }
   );
-  t.after(async () => {
-    const exited = new Promise(resolve => writer.once('exit', resolve));
-    await writer.terminate();
-    await exited;
-  });
+  t.after(() => writer.terminate());
   await new Promise((resolve, reject) => {
     writer.once('message', resolve);
     writer.once('error', reject);
