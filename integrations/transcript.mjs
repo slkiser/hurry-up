@@ -68,9 +68,9 @@ export function codexElsewhere(c, owner, agent, turn) {
 
 // These are version-specific readers, not a claim that JSONL is a stable host API.
 // Never accept a transcript path, session identity, provider or model from a tool argument.
-export function readTranscript(path) {
+export function readTranscript(path, filter = null) {
   try {
-    return readSnapshot(path);
+    return readSnapshot(path, filter);
   } catch (error) {
     // A host may move or clean up its transcript between hooks, even between lstat and open.
     if (error.code === 'ENOENT') return { identity: null, size: 0, records: [] };
@@ -140,22 +140,96 @@ function readHead(fd, stat, rejectOversize) {
 // NTFS can preserve creation time on replacement. Keep file IDs exact, retaining the
 // existing numeric format for IDs that fit safely in a JavaScript Number.
 const fileId = n => (Number.isSafeInteger(Number(n)) ? Number(n) : String(n));
+const contentEvents = new Set([
+  'agent_message',
+  'agent_reasoning',
+  'user_message',
+  'exec_command_begin',
+  'exec_command_end',
+  'exec_command_output_delta'
+]);
+const claudeContentTypes = new Set(['attachment', 'progress', 'file-history-snapshot', 'api-request-shape', 'api-request-blob']);
+const claudeAccountingKeys = [
+  'type',
+  'subtype',
+  'sessionId',
+  'agentId',
+  'uuid',
+  'parentUuid',
+  'promptId',
+  'isApiErrorMessage',
+  'isAbortedMidStream',
+  'isSynthetic',
+  'isVirtual'
+];
+const hasOwn = (row, key) => Object.prototype.hasOwnProperty.call(row, key);
+function retainAccounting(row, filter, state) {
+  if (!filter) return row;
+  if (filter === 'codex-accounting') {
+    if (row?.type === 'session_meta' && !state.seenSessionMeta) {
+      state.seenSessionMeta = true;
+      state.startOrdinal = row.payload?.subagent_history_start_ordinal;
+    }
+    const ordinalProtected = row?.ordinal != null && state.startOrdinal === undefined;
+    const sameStartOrdinal = row?.ordinal != null && row.ordinal === state.startOrdinal;
+    if (ordinalProtected || sameStartOrdinal) return row;
+    if (row?.type === 'event_msg') {
+      const type = row.payload?.type;
+      if (type === 'item_completed') return row.payload?.item?.type === 'SubAgentActivity' ? row : null;
+      if (contentEvents.has(type)) return null;
+    } else if (
+      row?.type === 'response_item' &&
+      ['reasoning', 'message', 'custom_tool_call_output', 'function_call_output'].includes(row.payload?.type)
+    ) {
+      return null;
+    }
+    return row;
+  }
+  if (filter !== 'claude-accounting' || !claudeContentTypes.has(row?.type)) return row;
+  const hasUsage = hasOwn(row, 'usage') || row?.message?.usage !== undefined;
+  const hasSession = row?.sessionId != null;
+  if (!hasSession && !hasUsage) return null;
+  if (hasSession && !row?.message?.usage) {
+    const retained = {};
+    for (const key of claudeAccountingKeys) if (hasOwn(row, key)) retained[key] = row[key];
+    return retained;
+  }
+  return row;
+}
 // Accounting needs a real file identity. A missing file must not establish continuity or clear an expectation.
-function readSnapshot(path) {
+function readSnapshot(path, filter = null) {
   return withTranscript(path, 32 * 1024 * 1024, (fd, stat) => {
     // Read one bounded snapshot even if the native writer continues appending.
-    const bytes = Buffer.alloc(Number(stat.size));
-    let used = 0;
-    while (used < bytes.length) {
-      const count = readSync(fd, bytes, used, bytes.length - used, used);
+    const size = Number(stat.size),
+      records = [];
+    let bytes = Buffer.allocUnsafe(Math.min(size, 256 * 1024)),
+      used = 0,
+      carry = 0,
+      lines = 0,
+      state = { seenSessionMeta: false, startOrdinal: undefined };
+    while (used < size) {
+      // Keep only a partial line between reads. Grow only when one row fills the buffer.
+      if (carry === bytes.length) {
+        const larger = Buffer.allocUnsafe(Math.min(size, 2 * bytes.length));
+        bytes.copy(larger);
+        bytes = larger;
+      }
+      const count = readSync(fd, bytes, carry, Math.min(size - used, bytes.length - carry), used);
       if (!count) break;
       used += count;
+      const chunk = bytes.subarray(0, carry + count);
+      let start = 0;
+      for (let newline = chunk.indexOf(10, carry); newline >= 0; newline = chunk.indexOf(10, start)) {
+        check(++lines <= 100000, 'transcript', 'The native transcript exceeds the supported record count.');
+        const end = bytes[newline - 1] === 13 ? newline - 1 : newline;
+        // Revisions, fork boundaries and accounting gaps use the original nonempty record indices.
+        if (end > start) records.push(retainAccounting(JSON.parse(bytes.toString('utf8', start, end)), filter, state));
+        start = newline + 1;
+      }
+      // An asynchronous writer's incomplete final record never enters the snapshot.
+      carry = chunk.length - start;
+      if (carry && start) chunk.copyWithin(0, start);
     }
-    const text = bytes.subarray(0, used).toString('utf8'),
-      lines = text.split('\n');
-    // An asynchronous native writer may have an incomplete final record.
-    lines.pop();
-    check(lines.length <= 100000, 'transcript', 'The native transcript exceeds the supported record count.');
     return {
       identity: {
         dev: fileId(stat.dev),
@@ -165,7 +239,7 @@ function readSnapshot(path) {
       },
       // The bytes read, the incomplete final record included: the file has changed since only if it has grown past them.
       size: used,
-      records: lines.filter(Boolean).map(line => JSON.parse(line))
+      records
     };
   });
 }
@@ -297,6 +371,7 @@ export function claudeTranscript(records, binding, turns, provider) {
         p.text.startsWith('<fork-boilerplate>') &&
         p.text.includes('</fork-boilerplate>');
     for (const [index, row] of records.entries()) {
+      if (!row) continue;
       if (row.type === 'fork-context-ref' && row.agentId === (binding.serving ? binding.session : binding.agent)) referenced = true;
       if (!mine(row) || !Array.isArray(row.message?.content)) continue;
       const content = row.message.content;
@@ -312,7 +387,7 @@ export function claudeTranscript(records, binding, turns, provider) {
   }
   const start = forked >= 0 ? forked + 1 : referenced ? records.length : 0;
   for (const [index, row] of records.entries()) {
-    if (index < start || !mine(row)) continue;
+    if (!row || index < start || !mine(row)) continue;
     if (row.type === 'user' && row.promptId) current = row.promptId;
     const turn = row.promptId ?? ancestry.get(row.parentUuid) ?? current;
     if (row.uuid) ancestry.set(row.uuid, turn);
@@ -475,6 +550,7 @@ export function codexTranscript(records, binding, turns, start = null, elsewhere
     turnOf.set(activity, turn);
   };
   for (const [index, row] of records.entries()) {
+    if (!row) continue;
     const p = row.payload,
       mine = index >= first;
     if (row.type === 'turn_context') {
@@ -598,9 +674,9 @@ const elsewhereOf = (c, binding) =>
 // turn: the hook's turn, whose usage names the model this CLI process runs (null: any of a Claude child's own file; undefined:
 // none, the hook names no turn). named: the model the hook names itself (namedModel). snapshot: the file as the caller already
 // read it (readTranscript).
-async function ingest(c, binding, path, turns, env, receipt, turn, named, snapshot = readSnapshot(path)) {
+async function ingest(c, binding, path, turns, env, receipt, turn, named, snapshot) {
   const host = c.install.host;
-  const { records, identity } = snapshot;
+  const { records, identity } = snapshot ?? readSnapshot(path, `${host}-accounting`);
   c.bindings.transaction({ transcript: hash([binding.root, binding.agent, path]) }, old => {
     check(!old || hash(old) === hash(identity), 'transcript-replaced', 'The native transcript was replaced; usage continuity is unknown.');
     return { value: identity, result: null };
@@ -709,7 +785,7 @@ export async function readCodexHelper(c, binding, path, { env = process.env, sna
   const receipt = c.runtimeFor(binding).receipt(binding.root),
     costed = limited(receipt) && receipt.state.intent.limits.cost !== undefined;
   try {
-    const read = snapshot ?? readSnapshot(path);
+    const read = snapshot ?? readSnapshot(path, 'codex-accounting');
     check(read.identity !== null, 'transcript', 'The native helper transcript is missing.');
     if (costed) await ingest(c, binding, path, [], env, receipt, undefined, undefined, read);
     else
@@ -839,7 +915,7 @@ export async function syncTranscript(c, binding, input, { env = process.env } = 
     // The hook's turn (none known: undefined); a Claude child's own file is all its own (null).
     const hookTurn =
       host === 'claude' && binding.parent && !binding.t3 ? null : ((host === 'codex' ? input.turn_id : input.prompt_id) ?? undefined);
-    const snapshot = readSnapshot(path),
+    const snapshot = readSnapshot(path, `${host}-accounting`),
       parsed = await ingest(c, binding, path, turns, env, receipt, hookTurn, namedModel(host, input), snapshot);
     read = { path, size: snapshot.size };
     await approximateMissing(c, binding, input, expectation);
