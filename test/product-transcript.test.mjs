@@ -5,7 +5,14 @@ import fs, { rmSync, writeFileSync, appendFileSync, symlinkSync, renameSync } fr
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { Controller } from '../integrations/common.mjs';
-import { claudeProvider, claudeTranscript, codexTranscript, readTranscript, syncTranscript } from '../integrations/transcript.mjs';
+import {
+  claudeProvider,
+  claudeTranscript,
+  codexTranscript,
+  readTranscript,
+  syncTranscript,
+  transcriptVersion
+} from '../integrations/transcript.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { startCodexChild } from '../integrations/codex-lifecycle.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
@@ -580,6 +587,7 @@ test('Codex observations never charge selected-model pricing as verified respons
 test('transcript reader rejects a FIFO without waiting for a writer', { skip: process.platform === 'win32' }, t => {
   const { path } = setup(t);
   execFileSync('mkfifo', [path]);
+  assert.equal(transcriptVersion(path), null);
   assert.throws(() => readTranscript(path), /special|bounded regular file/);
 });
 test('transcript reader refuses symlinks and does not persist prompt content in public observations', async t => {
@@ -588,11 +596,66 @@ test('transcript reader refuses symlinks and does not persist prompt content in 
   const link = `${path}.link`;
   symlinkSync(path, link);
   assert.throws(() => readTranscript(link));
+  assert.equal(transcriptVersion(link), null);
   await syncTranscript(c, b, { hook_event_name: 'PreToolUse', tool_use_id: 'control', transcript_path: path }, { env: {} });
   const { readFileSync } = await import('node:fs');
   const observations = readFileSync(join(c.install.runtimeDirectory, 'observations.jsonl'), 'utf8');
   assert.ok(!observations.includes('private user text'));
   assert.ok(!observations.includes(path));
+});
+
+test('transcriptVersion reads only the last 64 KiB when it contains a string version', t => {
+  const { path } = setup(t);
+  append(path, { version: 'old', text: 'x'.repeat(128 * 1024) }, { version: 'latest' }, { version: 42 });
+  const read = fs.readSync,
+    reads = [];
+  fs.readSync = (fd, buffer, offset, length, position) => {
+    reads.push([position, length]);
+    return read(fd, buffer, offset, length, position);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readSync = read;
+    syncBuiltinESMExports();
+  });
+  assert.equal(transcriptVersion(path), 'latest');
+  assert.deepEqual(reads, [[fs.statSync(path).size - 64 * 1024, 64 * 1024]]);
+});
+
+test('transcriptVersion reaches the first row across several chunks and empty lines', t => {
+  const { path } = setup(t);
+  append(path, { version: 'earlier' }, { text: 'x'.repeat(140 * 1024) });
+  appendFileSync(path, '\n');
+  assert.equal(transcriptVersion(path), 'earlier');
+});
+
+test('transcriptVersion decodes a version split inside a UTF-8 character', t => {
+  const { path } = setup(t);
+  // The final chunk starts with the last two bytes of the four-byte emoji.
+  const suffix = '","text":"' + 'x'.repeat(64 * 1024 - 15) + '"}\n';
+  assert.equal(Buffer.byteLength(suffix), 64 * 1024 - 2);
+  writeFileSync(path, '{"version":"😀' + suffix);
+  assert.equal(transcriptVersion(path), '😀');
+});
+
+test('transcriptVersion ignores the unterminated last row even when it is valid JSON', t => {
+  const { path } = setup(t);
+  append(path, { version: 'earlier' });
+  appendFileSync(path, JSON.stringify({ version: 'partial', text: 'x'.repeat(70 * 1024) }));
+  assert.equal(transcriptVersion(path), 'earlier');
+  writeFileSync(path, '{"version":"partial"');
+  assert.equal(transcriptVersion(path), null);
+});
+
+test('transcriptVersion returns null for missing files, damaged rows and oversized transcripts', t => {
+  const { path } = setup(t);
+  assert.equal(transcriptVersion(path), null);
+  append(path, { version: 'valid' });
+  appendFileSync(path, '{malformed\n');
+  assert.equal(transcriptVersion(path), null);
+  fs.truncateSync(path, 32 * 1024 * 1024);
+  appendFileSync(path, '\n{"version":"too large"}\n');
+  assert.equal(transcriptVersion(path), null);
 });
 
 test('Claude usage Hurry Up cannot read is never counted as zero: another row type with usage, or a count in a field it does not know', () => {
