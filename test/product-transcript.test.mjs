@@ -605,6 +605,39 @@ test('transcript reader refuses symlinks and does not persist prompt content in 
   assert.ok(!observations.includes(path));
 });
 
+test('Codex accounting drops ordinal-bearing content after root session metadata', t => {
+  const { path } = setup(t, 'codex');
+  const meta = rollout.meta('root', '0.166.0');
+  append(
+    path,
+    meta,
+    { ordinal: 1, type: 'event_msg', payload: { type: 'agent_message' } },
+    { ordinal: 2, type: 'response_item', payload: { type: 'reasoning' } }
+  );
+  assert.deepEqual(readTranscript(path, 'codex-accounting').records, [meta, null, null]);
+});
+
+test('Claude accounting strips progress data while preserving accounting fields and top-level usage rows', t => {
+  const { path } = setup(t);
+  const progress = {
+    type: 'progress',
+    subtype: 'tool',
+    sessionId: 'root',
+    agentId: 'child',
+    uuid: 'bridge',
+    parentUuid: 'u',
+    promptId: 'prompt',
+    isApiErrorMessage: false,
+    isAbortedMidStream: true,
+    isSynthetic: false,
+    isVirtual: false
+  };
+  const bulky = { ...progress, data: 'x'.repeat(4096) };
+  const metered = { ...bulky, usage: { input_tokens: 42 } };
+  append(path, bulky, metered);
+  assert.deepEqual(readTranscript(path, 'claude-accounting').records, [progress, metered]);
+});
+
 test('Codex accounting parses every row and preserves fork, tool, attempt and aggregate indices', t => {
   const { b, path } = setup(t, 'codex');
   const event = (type, extra) => ({ type: 'event_msg', payload: { type, ...extra } });
@@ -792,6 +825,7 @@ test('Codex fork decoding stays identical when an earlier skipped row shares the
   const rows = [
     earlier,
     meta,
+    { ...earlier, payload: { type: 'agent_reasoning' } },
     { ordinal: 8, type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: 'child' } },
     { type: 'event_msg', payload: { type: 'task_started', turn_id: 'child-turn', root_turn_id: 'turn' } },
     rollout.turn('child-turn'),
@@ -802,6 +836,7 @@ test('Codex fork decoding stays identical when an earlier skipped row shares the
   const full = readTranscript(path),
     filtered = readTranscript(path, 'codex-accounting');
   assert.equal(filtered.records[0].payload.type, 'agent_message');
+  assert.deepEqual(filtered.records[2], rows[2]);
   const child = { ...b, agent: 'child', session: 'child', parent: 'root', turn: 'attached' };
   const view = records => {
     const rollout = decodeRollout(records, 'child');
@@ -809,6 +844,11 @@ test('Codex fork decoding stays identical when an earlier skipped row shares the
   };
   assert.deepEqual(view(filtered.records), view(full.records));
   assert.deepEqual(codexTranscript(filtered.records, child, []), codexTranscript(full.records, child, []));
+  const elsewhere = (turn, root) => (root === 'turn' ? b : null);
+  const parse = records => codexTranscript(records, child, [], 'child-turn', elsewhere);
+  const result = parse(filtered.records);
+  assert.deepEqual(result, parse(full.records));
+  assert.equal(result.elsewhere.get('child-turn'), b);
 });
 
 test('transcriptVersion reads only the last 64 KiB when it contains a string version', t => {

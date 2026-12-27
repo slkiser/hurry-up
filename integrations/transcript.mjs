@@ -170,9 +170,7 @@ function retainAccounting(row, filter, state) {
       state.seenSessionMeta = true;
       state.startOrdinal = row.payload?.subagent_history_start_ordinal;
     }
-    const ordinalProtected = row?.ordinal != null && state.startOrdinal === undefined;
-    const sameStartOrdinal = row?.ordinal != null && row.ordinal === state.startOrdinal;
-    if (ordinalProtected || sameStartOrdinal) return row;
+    if (row?.ordinal != null && (!state.seenSessionMeta || row.ordinal === state.startOrdinal)) return row;
     if (row?.type === 'event_msg') {
       const type = row.payload?.type;
       if (type === 'item_completed') return row.payload?.item?.type === 'SubAgentActivity' ? row : null;
@@ -189,7 +187,7 @@ function retainAccounting(row, filter, state) {
   const hasUsage = hasOwn(row, 'usage') || row?.message?.usage !== undefined;
   const hasSession = row?.sessionId != null;
   if (!hasSession && !hasUsage) return null;
-  if (hasSession && !row?.message?.usage) {
+  if (hasSession && !hasUsage) {
     const retained = {};
     for (const key of claudeAccountingKeys) if (hasOwn(row, key)) retained[key] = row[key];
     return retained;
