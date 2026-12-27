@@ -176,16 +176,49 @@ const originKey = binding =>
 const terminalKey = (agent, text) => `transcript-terminal:${hash([agent, text])}`;
 const activityKey = (agent, request) => `transcript-request:${hash([agent, request])}`;
 
-/** The Claude Code version that wrote the latest row of a native transcript, or null (no transcript yet, or unreadable). */
+// Stop at the newest complete row with a string version. Only accounting needs to validate older history.
 export function transcriptVersion(path) {
   try {
     if (!path) return null;
-    const { records } = readTranscript(path);
-    for (let i = records.length - 1; i >= 0; i--) if (typeof records[i]?.version === 'string') return records[i].version;
+    return withTranscript(path, 32 * 1024 * 1024, (fd, stat) => {
+      const parts = [];
+      let start = Number(stat.size),
+        lines = 0;
+      while (start > 0) {
+        const bytes = Buffer.allocUnsafe(Math.min(start, 64 * 1024));
+        start -= bytes.length;
+        for (let used = 0; used < bytes.length;) {
+          const count = readSync(fd, bytes, used, bytes.length - used, start + used);
+          if (!count) return null;
+          used += count;
+        }
+        let end = bytes.length;
+        while (end > 0) {
+          const newline = bytes.lastIndexOf(10, end - 1);
+          // Discard everything after the final newline, even if it spans multiple chunks.
+          if (lines) {
+            const part = bytes.subarray(newline + 1, end);
+            if (newline < 0 && start > 0) {
+              parts.push(part);
+              break;
+            }
+            // Join a split row only once, before decoding any UTF-8 characters.
+            const line = parts.length ? Buffer.concat([part, ...parts.reverse()]) : part;
+            parts.length = 0;
+            if (line.length) {
+              const row = JSON.parse(line.toString('utf8'));
+              if (typeof row?.version === 'string') return row.version;
+            }
+          }
+          if (newline >= 0 && ++lines > 100000) return null;
+          end = newline;
+        }
+      }
+      return null;
+    });
   } catch {
-    /* Unknown. */
+    return null;
   }
-  return null;
 }
 export function claudeProvider(env = process.env) {
   // Non-default routes are intentionally not guessed from a model slug.
