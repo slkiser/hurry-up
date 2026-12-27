@@ -496,6 +496,12 @@ export function recoverLock(directory, current = null, digest) {
   rmdirSync(lock);
   return true;
 }
+function parseEnvelope(raw) {
+  if (raw === null) return null;
+  const e = JSON.parse(raw);
+  check(e.checksum === hash(e.value), 'integrity', 'Hurry Up state failed its integrity check. Stop additional work.');
+  return e.value;
+}
 export class Store {
   constructor(directory = home()) {
     this.directory = directory;
@@ -504,20 +510,18 @@ export class Store {
     return join(this.directory, `${hash(key)}.json`);
   }
   read(key) {
-    const raw = read(this.path(key));
-    if (raw === null) return null;
-    const e = JSON.parse(raw);
-    check(e.checksum === hash(e.value), 'integrity', 'Hurry Up state failed its integrity check. Stop additional work.');
-    return e.value;
+    return parseEnvelope(read(this.path(key)));
   }
   transaction(key, change) {
     const run = key?.host && key.turn && key.agent;
     const commit = () => {
       const path = this.path(key),
         before = read(path),
-        previous = before === null ? null : this.read(key),
+        previous = parseEnvelope(before),
         { value, result } = change(previous);
-      write(path, canonical({ checksum: hash(value), value }), before);
+      const next = canonical({ checksum: hash(value), value });
+      if (before !== null && next === before) return result;
+      write(path, next, before);
       return result;
     };
     if (!run) return locked(this.directory, commit);

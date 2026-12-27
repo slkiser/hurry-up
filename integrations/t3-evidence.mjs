@@ -263,6 +263,8 @@ const json = text => {
 };
 const budget = () => check(timeLeft(HOOK_REST_MS + 1) > HOOK_REST_MS, 'deadline', "No time left to read the T3 Code thread's runs.");
 export const P = 'orchestration_v2_projection_';
+// Each readSnapshot opens a fresh connection with a stable schema for that read.
+const snapshotColumns = new WeakMap();
 
 /** Read-only lookups in one T3 state folder. Each call opens the database and closes it again. */
 export class T3Records {
@@ -303,17 +305,22 @@ export class T3Records {
     }
   }
   fits(db, capability) {
+    let cache = snapshotColumns.get(db);
+    if (!cache) {
+      cache = new Map();
+      snapshotColumns.set(db, cache);
+    }
     const required = capability ? T3.capabilities[capability] : T3.reads;
     const tables = Array.isArray(required)
       ? required.map(name => [P + name, T3.reads[P + name]])
       : Object.entries(required).map(([name, columns]) => [capability ? P + name : name, columns]);
     return tables.every(([table, columns]) => {
-      const have = new Set(
-        db
-          .prepare('SELECT name FROM pragma_table_info(?)')
-          .all(table)
-          .map(r => r.name)
-      );
+      let have = cache.get(table);
+      if (!have) {
+        const rows = db.prepare('SELECT name FROM pragma_table_info(?)').all(table);
+        have = new Set(rows.map(r => r.name));
+        cache.set(table, have);
+      }
       return columns.every(column => have.has(column));
     });
   }
@@ -390,7 +397,8 @@ export class T3Records {
     const rows = natives.flatMap(native =>
       db
         .prepare(
-          `SELECT provider_thread_id AS id, thread_id AS thread, provider_instance_id AS instance FROM ${P}provider_threads WHERE driver = ? AND json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?`
+          `SELECT provider_thread_id AS id, thread_id AS thread, provider_instance_id AS instance FROM ${P}provider_threads
+           WHERE driver = ? AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END) = ?`
         )
         .all(driver, native)
         .map(r => ({ ...r, native }))
