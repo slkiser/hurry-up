@@ -13,6 +13,7 @@ import {
   syncTranscript,
   transcriptVersion
 } from '../integrations/transcript.mjs';
+import { decodeRollout } from '../integrations/codex-rollout.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { startCodexChild } from '../integrations/codex-lifecycle.mjs';
 import { snapshot, total } from '../src/pricing.mjs';
@@ -602,6 +603,252 @@ test('transcript reader refuses symlinks and does not persist prompt content in 
   const observations = readFileSync(join(c.install.runtimeDirectory, 'observations.jsonl'), 'utf8');
   assert.ok(!observations.includes('private user text'));
   assert.ok(!observations.includes(path));
+});
+
+test('Codex accounting drops ordinal-bearing content after root session metadata', t => {
+  const { path } = setup(t, 'codex');
+  const meta = rollout.meta('root', '0.166.0');
+  append(
+    path,
+    meta,
+    { ordinal: 1, type: 'event_msg', payload: { type: 'agent_message' } },
+    { ordinal: 2, type: 'response_item', payload: { type: 'reasoning' } }
+  );
+  assert.deepEqual(readTranscript(path, 'codex-accounting').records, [meta, null, null]);
+});
+
+test('Claude accounting strips progress data while preserving accounting fields and top-level usage rows', t => {
+  const { path } = setup(t);
+  const progress = {
+    type: 'progress',
+    subtype: 'tool',
+    sessionId: 'root',
+    agentId: 'child',
+    uuid: 'bridge',
+    parentUuid: 'u',
+    promptId: 'prompt',
+    isApiErrorMessage: false,
+    isAbortedMidStream: true,
+    isSynthetic: false,
+    isVirtual: false
+  };
+  const bulky = { ...progress, data: 'x'.repeat(4096) };
+  const metered = { ...bulky, usage: { input_tokens: 42 } };
+  append(path, bulky, metered);
+  assert.deepEqual(readTranscript(path, 'claude-accounting').records, [progress, metered]);
+});
+
+test('Codex accounting parses every row and preserves fork, tool, attempt and aggregate indices', t => {
+  const { b, path } = setup(t, 'codex');
+  const event = (type, extra) => ({ type: 'event_msg', payload: { type, ...extra } });
+  const item = type => ({
+    timestamp: '2026-08-01T01:02:03Z',
+    ordinal: 7,
+    id: 'item',
+    ...event('item_completed', { item: { text: 'x'.repeat(500), type } })
+  });
+  const ignored = [
+    item('AgentMessage'),
+    ...['agent_message', 'agent_reasoning', 'user_message', 'exec_command_begin', 'exec_command_end', 'exec_command_output_delta'].map(
+      type => event(type)
+    ),
+    ...['reasoning', 'message', 'custom_tool_call_output', 'function_call_output'].map(type => ({
+      type: 'response_item',
+      payload: { type }
+    }))
+  ];
+  const kept = [
+    item('SubAgentActivity'),
+    { ordinal: 8, ...event('thread_settings_applied', { thread_id: 'root' }) },
+    event('task_started', { turn_id: 'turn' }),
+    rollout.turn('turn'),
+    rollout.call('call'),
+    rollout.record('root', 'turn', 'r1', usage(100)),
+    rollout.count(usage(100)),
+    event('future_event'),
+    { type: 'future_record', payload: { type: 'message' } },
+    { payload: { type: 'reasoning' }, type: 'response_item' },
+    { type: 'response_item', payload: { type: 'custom_tool_call', call_id: 'other' } },
+    event('error'),
+    { type: 'token_usage_record', payload: {} }
+  ];
+  const meta = rollout.meta('root', '0.166.0');
+  meta.payload.subagent_history_start_ordinal = 8;
+  append(path, meta, ...ignored, ...kept);
+  const full = readTranscript(path),
+    filtered = readTranscript(path, 'codex-accounting');
+  assert.deepEqual(full.records, [meta, ...ignored, ...kept]);
+  assert.deepEqual(filtered, {
+    ...full,
+    records: [meta, ...ignored.map(() => null), ...kept.map((row, index) => (index === 9 ? null : row))]
+  });
+  const helper = { ...b, parent: 'parent' };
+  const result = codexTranscript(filtered.records, helper, []);
+  assert.deepEqual(result, codexTranscript(full.records, helper, []));
+  assert.equal(result.observations.length, 1);
+  assert.deepEqual(result.unknown, ['attempt:23', 'aggregate:24']);
+});
+
+test('Claude accounting keeps usage, ancestry, fork boundaries, revisions and gap indices', t => {
+  const { b, path } = setup(t);
+  const ignored = ['attachment', 'progress', 'file-history-snapshot', 'api-request-shape', 'api-request-blob'].map(type => ({
+    parentUuid: null,
+    isSidechain: false,
+    type,
+    data: 'x'.repeat(500)
+  }));
+  const kept = [
+    { type: 'attachment', data: 'x'.repeat(500), sessionId: 'root', message: { usage: { input_tokens: 42 } } },
+    { type: 'assistant_message', sessionId: 'root', message: { usage: { input_tokens: 1 } } },
+    { type: 'future_record' },
+    { type: 'progress', sessionId: 'root', isAbortedMidStream: true },
+    { type: 'progress', sessionId: 'root', uuid: 'bridge', parentUuid: 'u' },
+    user('another', 'v'),
+    { ...assistant(), parentUuid: 'bridge' }
+  ];
+  append(path, user(), ...ignored, ...kept);
+  const full = readTranscript(path),
+    filtered = readTranscript(path, 'claude-accounting');
+  assert.deepEqual(filtered, { ...full, records: [user(), ...ignored.map(() => null), ...kept] });
+  const parse = records => claudeTranscript(records, b, ['turn'], 'anthropic');
+  const result = parse(filtered.records);
+  assert.deepEqual(result, parse(full.records));
+  assert.equal(result.observations[0].revision, 13);
+  assert.deepEqual(result.unknown, ['row:6', 'row:7', 'attempt:9']);
+
+  const child = { ...b, parent: 'root', agent: 'fork' };
+  const directive = {
+    ...user(),
+    agentId: 'fork',
+    message: { content: [{ type: 'text', text: '<fork-boilerplate>x</fork-boilerplate>' }] }
+  };
+  append(path, { type: 'fork-context-ref', agentId: 'fork' }, ignored[0], directive, ignored[1], { ...assistant(), agentId: 'fork' });
+  const fork = filter => claudeTranscript(readTranscript(path, filter).records, child, [], 'anthropic');
+  assert.deepEqual(fork('claude-accounting'), fork());
+  assert.equal(fork('claude-accounting').observations[0].revision, 18);
+});
+
+test('accounting reads only complete JSONL rows and rejects damaged records and excess lines', t => {
+  const { path } = setup(t);
+  for (const filter of [null, 'claude-accounting', 'codex-accounting']) {
+    const partial = '{"type":"event_msg","payload":{"type":"item_completed","item":{}';
+    writeFileSync(path, '\n\r\n{"text":"✅"}\r\n' + partial);
+    const snapshot = readTranscript(path, filter);
+    assert.equal(snapshot.size, fs.statSync(path).size);
+    assert.deepEqual(snapshot.records, [{ text: '✅' }]);
+    appendFileSync(path, '\n');
+    assert.throws(() => readTranscript(path, filter), SyntaxError);
+    writeFileSync(path, '{"type":"progress","data":}\n');
+    assert.throws(() => readTranscript(path, filter), SyntaxError);
+    writeFileSync(path, '\n'.repeat(100000) + '{}');
+    assert.deepEqual(readTranscript(path, filter).records, []);
+    appendFileSync(path, '\n');
+    assert.throws(() => readTranscript(path, filter), /supported record count/);
+  }
+});
+
+test('accounting carries split UTF-8 and validates large skipped rows before dropping them', t => {
+  const { path } = setup(t);
+  const prefix = '{"text":"',
+    text = 'x'.repeat(256 * 1024 - prefix.length - 1) + '😀';
+  writeFileSync(path, prefix + text + '"}\r\n');
+  const data = 'x'.repeat(2 * 1024 * 1024);
+  append(
+    path,
+    { type: 'response_item', payload: { type: 'reasoning', data } },
+    { type: 'event_msg', payload: { type: 'item_completed', data, item: { type: 'SubAgentActivity' } } }
+  );
+  appendFileSync(path, '{"unfinished":"');
+  const decode = Buffer.prototype.toString;
+  let large = 0;
+  t.mock.method(Buffer.prototype, 'toString', function (encoding, start, end) {
+    if (encoding === 'utf8' && (end ?? this.length) - (start ?? 0) >= data.length) large++;
+    return decode.call(this, encoding, start, end);
+  });
+  const { records, size } = readTranscript(path, 'codex-accounting');
+  assert.equal(large, 2);
+  assert.equal(size, fs.statSync(path).size);
+  assert.equal(records.length, 3);
+  assert.equal(records[0].text, text);
+  assert.equal(records[1], null);
+  assert.equal(records[2].payload.item.type, 'SubAgentActivity');
+  writeFileSync(path, '');
+  append(path, { type: 'api-request-blob', data }, { type: 'api-request-blob', data, usage: {} });
+  const claude = readTranscript(path, 'claude-accounting').records;
+  assert.equal(large, 4);
+  assert.equal(claude[0], null);
+  assert.deepEqual(claude[1].usage, {});
+});
+
+test('accounting rejects malformed, torn and concatenated rows even when they are discardable content', t => {
+  const { path } = setup(t);
+  const malformed = `{"type":"progress","data":"${'x'.repeat(512)}",}`;
+  for (const filter of [null, 'codex-accounting', 'claude-accounting']) {
+    writeFileSync(path, malformed + '\n');
+    assert.throws(() => readTranscript(path, filter), SyntaxError);
+  }
+  const billing = {
+    type: 'event_msg',
+    payload: { type: 'token_count', info: { total_token_usage: usage(2), last_token_usage: usage(2) } }
+  };
+  writeFileSync(path, JSON.stringify(billing) + JSON.stringify(billing) + '\n');
+  assert.throws(() => readTranscript(path, 'codex-accounting'), SyntaxError);
+  const forkRef = { type: 'fork-context-ref', agentId: 'fork' };
+  writeFileSync(path, JSON.stringify(forkRef) + JSON.stringify(forkRef) + '\n');
+  assert.throws(() => readTranscript(path, 'claude-accounting'), SyntaxError);
+});
+
+test('duplicate type keys use native JSON.parse semantics at both row sizes', t => {
+  const { path } = setup(t);
+  const smallKeep = '{"type":"progress","type":"future_record","data":"x"}';
+  const largeKeep = `{"type":"progress","type":"future_record","data":"${'x'.repeat(512)}"}`;
+  for (const row of [smallKeep, largeKeep]) {
+    writeFileSync(path, row + '\n');
+    assert.deepEqual(readTranscript(path, 'claude-accounting').records, [
+      { type: 'future_record', data: row === largeKeep ? 'x'.repeat(512) : 'x' }
+    ]);
+  }
+  const smallDrop = '{"type":"future_record","type":"progress","data":"x"}';
+  const largeDrop = `{"type":"future_record","type":"progress","data":"${'x'.repeat(512)}"}`;
+  for (const row of [smallDrop, largeDrop]) {
+    writeFileSync(path, row + '\n');
+    assert.deepEqual(readTranscript(path, 'claude-accounting').records, [null]);
+  }
+});
+
+test('Codex fork decoding stays identical when an earlier skipped row shares the history boundary ordinal', t => {
+  const { b, path } = setup(t, 'codex');
+  const earlier = { ordinal: 8, type: 'event_msg', payload: { type: 'agent_message', text: 'copied content' } };
+  const meta = rollout.meta('child', '0.166.0', true);
+  meta.payload.attached_thread = 'root';
+  meta.payload.subagent_history_start_ordinal = 8;
+  const rows = [
+    earlier,
+    meta,
+    { ...earlier, payload: { type: 'agent_reasoning' } },
+    { ordinal: 8, type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: 'child' } },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: 'child-turn', root_turn_id: 'turn' } },
+    rollout.turn('child-turn'),
+    rollout.record('child', 'child-turn', 'response', usage(4)),
+    rollout.count(usage(4))
+  ];
+  write(path, rows);
+  const full = readTranscript(path),
+    filtered = readTranscript(path, 'codex-accounting');
+  assert.equal(filtered.records[0].payload.type, 'agent_message');
+  assert.deepEqual(filtered.records[2], rows[2]);
+  const child = { ...b, agent: 'child', session: 'child', parent: 'root', turn: 'attached' };
+  const view = records => {
+    const rollout = decodeRollout(records, 'child');
+    return { meta: rollout.meta, last: rollout.last, ownTurns: rollout.ownTurns, turn: rollout.turn('child-turn') };
+  };
+  assert.deepEqual(view(filtered.records), view(full.records));
+  assert.deepEqual(codexTranscript(filtered.records, child, []), codexTranscript(full.records, child, []));
+  const elsewhere = (turn, root) => (root === 'turn' ? b : null);
+  const parse = records => codexTranscript(records, child, [], 'child-turn', elsewhere);
+  const result = parse(filtered.records);
+  assert.deepEqual(result, parse(full.records));
+  assert.equal(result.elsewhere.get('child-turn'), b);
 });
 
 test('transcriptVersion reads only the last 64 KiB when it contains a string version', t => {
