@@ -43,11 +43,12 @@ node test/acceptance/install-bench-clis.mjs --allow-downloads
   or edits limited to `docs/`, the project README, a non-empty license, the root changelog, and the
   contributing and security guides. Windows-incompatible characters or trailing dots or spaces in documentation paths
   trigger the matrix. The `full-windows` label overrides this shortcut.
-- Linux and macOS run the full product suite on Node 22, 24 and 26. By default, pull requests also run a fast Windows gate
-  on all three Node versions, including installer and package checks.
-- The `full-windows` pull request label selects the full Windows suite. Non-docs pushes to `main`, `v*` tags, daily runs and
-  manual runs with `full_matrix` enabled also run the full suite. Rapid code pushes to `main` cancel superseded matrix
-  jobs. Docs-only pushes leave active code runs alone. Each Node version uses three parallel shards. Shard 1 packs
+- Linux and macOS run the full product suite on Node 22, 24 and 26 for pushes, schedules, manual runs and pull requests
+  labeled `full-windows`. Other pull requests use representative Node 24 coverage on both operating systems. They also
+  run a fast Windows gate on Node 24, including installer and package checks.
+- Code pushes to `main` run the Node 24 Windows gate. The `full-windows` pull request label selects the full Windows suite, as do
+  weekly runs and manual runs with `full_matrix` enabled. Rapid code pushes to `main` cancel superseded matrix jobs.
+  Docs-only pushes leave active code runs alone. Each full-matrix Node version uses three parallel shards. Shard 1 packs
   once for archive exclusions, build identity and disposable installation. Windows support is still unverified (see the guide).
 - The offline bench runs on Node 24. Pull requests run it on Linux when paths in the workflow filter change, including
   the CLI, product code, bench and acceptance tests. Other triggers run it on macOS.

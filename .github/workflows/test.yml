@@ -79,7 +79,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        node: ['22', '24', '26']
+        node: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-windows')) && '["24"]' || '["22","24","26"]') }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,7 +128,11 @@ jobs:
     needs: check
     if: >-
       needs.check.outputs.docs_only != 'true' &&
-      github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-windows')
+      (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-windows')))
+    concurrency:
+      group: hurry-up-tests-windows-fast-${{ github.ref }}-${{ matrix.os }}-${{ matrix.node }}-${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'latest' || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     name: Windows gate / Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -136,7 +140,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest]
-        node: ['22', '24', '26']
+        node: ['24']
     steps:
       - *checkout
       - *node
@@ -154,12 +158,9 @@ jobs:
     needs: check
     if: >-
       needs.check.outputs.docs_only != 'true' &&
-      (github.event_name == 'push' || github.event_name == 'schedule' ||
+      (github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.full_matrix) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-windows')))
-    concurrency:
-      group: hurry-up-tests-windows-full-${{ github.ref }}-${{ matrix.node }}-${{ matrix.shard }}-${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'latest' || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     name: Windows / Node ${{ matrix.node }} / shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
