@@ -214,7 +214,8 @@ test('ACC-inventory: unavailable native CLIs remain nine visible pending rows wi
 const archive = process.platform === 'win32' ? '"%HURRY_UP_PACKED_TARBALL%"' : '"$HURRY_UP_PACKED_TARBALL"';
 const packCommand = `pnpm pack --config.ignore-scripts=true --out ${archive}`;
 const independent = ['pnpm run check', 'pnpm run test:inventory'];
-const consumers = ['pnpm run test:ci', `pnpm run test:package --archive ${archive}`];
+const packageCommand = `pnpm run test:package --archive ${archive}`;
+const consumers = ['pnpm run test:ci --concurrency=7', packageCommand];
 const verifyCommands = [packCommand, ...independent, ...consumers];
 
 function verifyDirectory(t) {
@@ -248,7 +249,7 @@ test('ACC-package: verification overlaps independent gates and shares one comple
         await finishOthers.promise;
       }
     },
-    4
+    8
   );
   try {
     await new Promise(resolve => setImmediate(resolve));
@@ -280,7 +281,7 @@ for (const failing of verifyCommands) {
           assert.ok(fs.existsSync(env.HURRY_UP_CONFIG_HOME));
           completed.push(command);
         },
-        4
+        8
       ),
       error => error.status === 7 && error.message.includes(`${failing} stopped with 7`)
     );
@@ -303,7 +304,7 @@ test('ACC-package: verification serializes gates on a single core', async t => {
     },
     1
   );
-  assert.deepEqual(commands.sort(), [...verifyCommands].sort());
+  assert.deepEqual(commands.sort(), [packCommand, ...independent, 'pnpm run test:ci --concurrency=1', packageCommand].sort());
 });
 
 const workflow = parse(read('.github/workflows/test.yml'));
@@ -676,6 +677,7 @@ test('ACC-CI: default test concurrency leaves one core free and shards balance p
   assert.equal(defaultConcurrency(3), 2);
   assert.equal(defaultConcurrency(4), 3);
   assert.equal(defaultConcurrency(8), 4);
+  assert.equal(defaultConcurrency(32, 8), 8);
   const shards = [1, 2, 3].map(index => selectFiles('product', `${index}/3`));
   const loads = shards.map(getProductShardLoad);
   assert.ok(Math.max(...loads) - Math.min(...loads) <= 12, `expected balanced product weight: ${loads.join(', ')}`);

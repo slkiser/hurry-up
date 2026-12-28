@@ -101,8 +101,8 @@ const weights = new Map(
 const weight = file => weights.get(file) ?? 1;
 export const getProductShardLoad = productFiles => productFiles.reduce((load, file) => load + weight(file), 0);
 
-export function defaultConcurrency(parallelism = availableParallelism()) {
-  return Math.max(1, Math.min(4, parallelism - 1));
+export function defaultConcurrency(parallelism = availableParallelism(), limit = 4) {
+  return Math.max(1, Math.min(limit, parallelism - 1));
 }
 
 export function getProductShards(count = 3, productFiles = discoverSuites().product) {
@@ -169,7 +169,8 @@ export async function verify(directory, script = runScript, parallelism = availa
     pack: `pnpm pack --config.ignore-scripts=true --out ${archive}`,
     check: 'pnpm run check',
     inventory: 'pnpm run test:inventory',
-    ci: 'pnpm run test:ci',
+    // Product tests dominate full verification. Leave a core for the short gates on larger machines.
+    ci: `pnpm run test:ci --concurrency=${defaultConcurrency(parallelism, 8)}`,
     package: `pnpm run test:package --archive ${archive}`
   };
   const base = stripT3Markers({ ...process.env, HURRY_UP_PACKED_TARBALL: join(directory, 'hurry-up.tgz') });
@@ -192,7 +193,7 @@ export async function verify(directory, script = runScript, parallelism = availa
     }
   }
   try {
-    // At most four gates can overlap. The product suite separately caps its test workers in defaultConcurrency.
+    // At most four gates can overlap once the tarball is ready.
     await Promise.all(Array.from({ length: Math.max(1, Math.min(4, parallelism)) }, worker));
   } finally {
     rmSync(workspace, { recursive: true, force: true, maxRetries: 3 });
