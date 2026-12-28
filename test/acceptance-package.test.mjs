@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'node:url';
@@ -226,6 +227,19 @@ function verifyDirectory(t) {
 
 test('ACC-package: verification overlaps independent gates and shares one completed archive in isolated environments', async t => {
   const dir = verifyDirectory(t);
+  const original = process.env;
+  process.env = {
+    ...original,
+    Temp: dir,
+    Tmp: dir,
+    TmpDir: dir,
+    Hurry_Up_Config_Home: dir,
+    Hurry_Up_Packed_Tarball: 'stale',
+    T3Code_Home: dir
+  };
+  t.after(() => {
+    process.env = original;
+  });
   const calls = new Map();
   const finishPack = Promise.withResolvers();
   const finishOthers = Promise.withResolvers();
@@ -235,7 +249,8 @@ test('ACC-package: verification overlaps independent gates and shares one comple
     async (command, env) => {
       assert.ok(!calls.has(command), command);
       calls.set(command, env);
-      assert.equal(env.HURRY_UP_PACKED_TARBALL, path.join(dir, 'hurry-up.tgz'));
+      assert.equal(env.HURRY_UP_PACKED_TARBALL, independent.includes(command) ? undefined : path.join(dir, 'hurry-up.tgz'));
+      for (const key of ['Temp', 'Tmp', 'TmpDir', 'Hurry_Up_Config_Home', 'Hurry_Up_Packed_Tarball']) assert.ok(!Object.hasOwn(env, key));
       assert.ok(!Object.keys(env).some(key => /^T3CODE_/i.test(key)));
       assert.ok(fs.statSync(env.HURRY_UP_CONFIG_HOME).isDirectory());
       assert.equal(env.TMP, env.TEMP);
@@ -305,6 +320,95 @@ test('ACC-package: verification serializes gates on a single core', async t => {
     1
   );
   assert.deepEqual(commands.sort(), [packCommand, ...independent, 'pnpm run test:ci --concurrency=1', packageCommand].sort());
+});
+
+test('ACC-package: verification preserves gate order and exit status even when cleanup fails', async t => {
+  const dir = verifyDirectory(t);
+  const cleanup = new Error('cleanup failed');
+  const remove = fs.rmSync;
+  t.mock.method(fs, 'rmSync', (target, options) => {
+    if (path.dirname(target) === dir && path.basename(target).startsWith('v-')) throw cleanup;
+    remove(target, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const check = Object.assign(new Error('check failed'), { status: 7 });
+  const inventory = Object.assign(new Error('inventory failed'), { status: 8 });
+  const run = async command => {
+    if (command === 'pnpm run test:inventory') throw inventory;
+    if (command === 'pnpm run check') {
+      await new Promise(resolve => setImmediate(resolve));
+      throw check;
+    }
+  };
+  await assert.rejects(verify(dir, run, 4), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [check, inventory]);
+    assert.equal(error.status, 7);
+    assert.equal(error.message, '[check] check failed\n[inventory] inventory failed');
+    return true;
+  });
+  await assert.rejects(
+    verify(dir, () => {}, 4),
+    error => error === cleanup
+  );
+});
+
+test('ACC-package: interruption blocks archive consumers even when active gates finish successfully', t => {
+  const dir = verifyDirectory(t);
+  const driver = `
+    import { verify } from './test/run-suite.mjs';
+    import assert from 'node:assert/strict';
+    const started = [];
+    const run = async (command, env, phase) => {
+      started.push(phase);
+      if (phase === 'pack') {
+        await new Promise(resolve => setImmediate(resolve));
+        process.emit('SIGINT', 'SIGINT');
+      }
+    };
+    await assert.rejects(verify(process.argv[1], run, 4), /interrupted by SIGINT/);
+    assert.deepEqual(started, ['pack', 'check', 'inventory']);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', driver, dir], { cwd: root, timeout: 20000, killSignal: 'SIGKILL' });
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('ACC-package: terminating verification stops the shell tree and leaves queued gates unstarted', t => {
+  const dir = verifyDirectory(t);
+  const windows = process.platform === 'win32';
+  const shim = path.join(dir, windows ? 'pnpm.cmd' : 'pnpm');
+  const hold = path.join(dir, 'hold.cjs');
+  fs.writeFileSync(hold, "console.log('ready'); setTimeout(() => console.log('survived'), 4000);");
+  const start = `"${process.execPath}" "${hold}"`;
+  fs.writeFileSync(shim, windows ? `@echo off\r\n${start}\r\n` : `#!/bin/sh\n${start}\nexit $?\n`, { mode: 0o755 });
+  // Send the signal only to the runner. Windows cannot deliver POSIX signals through process.kill.
+  const driver = `
+    import { verify } from './test/run-suite.mjs';
+    import assert from 'node:assert/strict';
+    process.env.PATH = process.argv[1];
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = text => {
+      if (text.includes('[pack] ready')) {
+        if (process.platform === 'win32') process.emit('SIGTERM', 'SIGTERM');
+        else process.kill(process.pid, 'SIGTERM');
+      }
+      return write(text);
+    };
+    await assert.rejects(verify(process.argv[1], undefined, 1), AggregateError);
+  `;
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', driver, dir], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 20000,
+    killSignal: 'SIGKILL'
+  });
+  assert.match(output, /\[pack\] ready/);
+  assert.doesNotMatch(output, /survived|pnpm run/);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['hold.cjs', path.basename(shim)]);
 });
 
 const workflow = parse(read('.github/workflows/test.yml'));

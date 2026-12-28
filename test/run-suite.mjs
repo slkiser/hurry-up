@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
@@ -135,6 +135,15 @@ export function selectFiles(suite, shard) {
   return getProductShards(count, suites.product)[index - 1];
 }
 
+function onInterrupt(stop) {
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  return () => {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+  };
+}
+
 async function run(command, args, options, phase) {
   const child = spawn(command, args, { cwd: root, stdio: phase ? ['ignore', 'pipe', 'pipe'] : 'inherit', ...options });
   if (phase) {
@@ -145,21 +154,58 @@ async function run(command, args, options, phase) {
       createInterface({ input, crlfDelay: Infinity }).on('line', line => output.write(`[${phase}] ${line}\n`));
     }
   }
-  const stop = signal => child.kill(signal);
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  // A shell's descendants can keep both pipes open even after the shell exits.
+  let force;
+  const stop = signal => {
+    if (!child.pid) return;
+    if (!phase) return child.kill(signal);
+    try {
+      if (process.platform === 'win32') {
+        if (child.exitCode === null && child.signalCode === null) {
+          const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+          execFileSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 10000
+          });
+        }
+      } else {
+        process.kill(-child.pid, signal);
+        if (signal !== 'SIGKILL' && !force) force = setTimeout(() => stop('SIGKILL'), 2000).unref();
+      }
+    } catch (error) {
+      if (error.code !== 'ESRCH') console.warn(`[${phase}] Could not stop process tree: ${error.message}`);
+    }
+  };
+  const unsubscribe = onInterrupt(stop);
   try {
     const [status, signal] = await once(child, 'close');
     if (status !== 0) throw Object.assign(new Error(`${command} stopped with ${signal ?? status}`), { status });
   } finally {
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    clearTimeout(force);
+    unsubscribe();
   }
 }
 
 function runScript(command, env, phase) {
   console.log(`[${phase}] $ ${command}`);
-  return run(command, [], { shell: true, env }, phase);
+  return run(command, [], { shell: true, detached: process.platform !== 'win32', env }, phase);
+}
+
+async function withTempDirectory(prefix, task) {
+  const directory = mkdtempSync(prefix);
+  let cleanupError;
+  try {
+    await task(directory);
+  } finally {
+    try {
+      rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      cleanupError = error;
+    }
+  }
+  // Only a successful task reaches this point. Keep any original gate failures intact.
+  if (cleanupError) throw cleanupError;
 }
 
 // Only fixed commands enter the shell. Pass the native path through the environment, including for Windows pnpm.cmd.
@@ -173,37 +219,51 @@ export async function verify(directory, script = runScript, parallelism = availa
     ci: `pnpm run test:ci --concurrency=${defaultConcurrency(parallelism, 8)}`,
     package: `pnpm run test:package --archive ${archive}`
   };
-  const base = stripT3Markers({ ...process.env, HURRY_UP_PACKED_TARBALL: join(directory, 'hurry-up.tgz') });
+  const base = stripT3Markers({ ...process.env });
+  // Windows treats differently cased environment keys as the same variable.
+  for (const key of Object.keys(base)) {
+    if (/^(?:TMPDIR|TMP|TEMP|HURRY_UP_CONFIG_HOME|HURRY_UP_PACKED_TARBALL)$/i.test(key)) delete base[key];
+  }
   const failures = new Map();
-  const pending = Object.keys(commands).values();
+  const pending = Object.keys(commands);
   const packed = Promise.withResolvers();
-  const workspace = mkdtempSync(join(directory, 'v-'));
-  async function worker() {
-    for (const phase of pending) {
+  let interrupted;
+  async function worker(workspace) {
+    while (!interrupted && pending.length) {
+      const phase = pending.shift();
       // product-contracts and product-evidence in test:ci read the same archive as test:package.
-      if ((phase === 'ci' || phase === 'package') && !(await packed.promise)) continue;
+      const consumer = phase === 'ci' || phase === 'package';
+      if (consumer && (!(await packed.promise) || interrupted)) return;
       try {
         const temp = join(workspace, phase);
         const config = privateDirectory(join(temp, 'config'));
-        await script(commands[phase], { ...base, TMPDIR: temp, TMP: temp, TEMP: temp, HURRY_UP_CONFIG_HOME: config }, phase);
+        const env = { ...base, TMPDIR: temp, TMP: temp, TEMP: temp, HURRY_UP_CONFIG_HOME: config };
+        if (phase === 'pack' || consumer) env.HURRY_UP_PACKED_TARBALL = join(directory, 'hurry-up.tgz');
+        await script(commands[phase], env, phase);
       } catch (error) {
         failures.set(phase, error);
       }
       if (phase === 'pack') packed.resolve(!failures.has(phase));
     }
   }
-  try {
-    // At most four gates can overlap once the tarball is ready.
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(4, parallelism)) }, worker));
-  } finally {
-    rmSync(workspace, { recursive: true, force: true, maxRetries: 3 });
-  }
-  const failed = Object.keys(commands).filter(phase => failures.has(phase));
-  if (failed.length) {
-    const errors = failed.map(phase => failures.get(phase));
-    const message = failed.map(phase => `[${phase}] ${failures.get(phase).message}`).join('\n');
-    throw Object.assign(new AggregateError(errors, message), { status: errors[0].status || 1 });
-  }
+  return withTempDirectory(join(directory, 'v-'), async workspace => {
+    const unsubscribe = onInterrupt(signal => {
+      interrupted ??= signal;
+    });
+    try {
+      // At most four gates can overlap once the tarball is ready.
+      await Promise.all(Array.from({ length: Math.max(1, Math.min(4, parallelism)) }, () => worker(workspace)));
+    } finally {
+      unsubscribe();
+    }
+    const failed = Object.keys(commands).filter(phase => failures.has(phase));
+    if (failed.length) {
+      const errors = failed.map(phase => failures.get(phase));
+      const message = failed.map(phase => `[${phase}] ${failures.get(phase).message}`).join('\n');
+      throw Object.assign(new AggregateError(errors, message), { status: errors[0].status || 1 });
+    }
+    if (interrupted) throw new Error(`Verification interrupted by ${interrupted}`);
+  });
 }
 
 async function main([suite, ...args]) {
@@ -214,8 +274,7 @@ async function main([suite, ...args]) {
     options: { concurrency: { type: 'string' }, shard: { type: 'string' }, tap: { type: 'string' } }
   });
   if (suite === 'verify' && args.length) throw new Error('verify takes no options');
-  const directory = mkdtempSync(join(realpathSync(tmpdir()), 'hurry-up-suite-'));
-  try {
+  return withTempDirectory(join(realpathSync(tmpdir()), 'hurry-up-suite-'), async directory => {
     if (suite === 'verify') return await verify(directory);
     process.env.HURRY_UP_CONFIG_HOME = privateDirectory(join(directory, 'config'));
     const selected = selectFiles(suite, shard);
@@ -236,9 +295,7 @@ async function main([suite, ...args]) {
       );
     }
     await run(process.execPath, [...flags, ...selected], { env: stripT3Markers({ ...process.env }) });
-  } finally {
-    rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
-  }
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
