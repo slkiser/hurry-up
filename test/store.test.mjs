@@ -613,6 +613,18 @@ test('a verified Windows folder is trusted only for a short time; a later check 
   assert.throws(() => windowsACL([d], [], { run, now: t0 + ttl + 1 }), /allows other users/);
 });
 
+test('required POSIX hook directories fail closed on public mode without chmodding', t => {
+  if (process.platform === 'win32') return t.skip('POSIX permission check');
+  const dir = temp(t),
+    state = join(dir, 'state');
+  mkdirSync(state, { mode: 0o755 });
+  chmodSync(state, 0o755);
+  const before = statSync(state).mode & 0o777;
+  assert.throws(() => verifyPrivateDirectories([state], 'linux', { required: true }), { code: 'permissions' });
+  assert.equal(statSync(state).mode & 0o777, before);
+  assert.equal(before, 0o755);
+});
+
 test('required hook directories share one read-only Windows permission check, including T3 routing', t => {
   const dir = temp(t);
   const paths = ['installation', 'runtime', 'bindings', 'turns', 'server', 'routes'].map(name => join(dir, name));

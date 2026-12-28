@@ -268,7 +268,17 @@ export function verifyPrivateDirectories(
   { run = runWindowsAcl, now = performance.now(), required = false } = {}
 ) {
   if (required) {
-    for (const path of paths) check(plainDirectory(safePath(path, true)), 'path', 'Missing private Hurry Up directory.');
+    for (const path of paths) {
+      const checked = safePath(path, true);
+      check(plainDirectory(checked), 'path', 'Missing private Hurry Up directory.');
+      const stat = lstatSync(checked);
+      if (platform !== 'win32')
+        check(
+          stat.uid === process.getuid() && (stat.mode & 0o077) === 0,
+          'permissions',
+          'Hurry Up state must be private to the current user.'
+        );
+    }
     if (platform === 'win32') windowsACL(paths, [], { run, now });
     return true;
   }
