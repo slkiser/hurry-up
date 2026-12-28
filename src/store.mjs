@@ -513,8 +513,7 @@ export class Store {
     return parseEnvelope(read(this.path(key)));
   }
   transaction(key, change) {
-    const run = key?.host && key.turn && key.agent;
-    const commit = () => {
+    return this.withLock(key, () => {
       const path = this.path(key),
         before = read(path),
         previous = parseEnvelope(before),
@@ -523,8 +522,10 @@ export class Store {
       if (before !== null && next === before) return result;
       write(path, next, before);
       return result;
-    };
-    if (!run) return locked(this.directory, commit);
+    });
+  }
+  withLock(key, commit) {
+    if (!(key?.host && key.turn && key.agent)) return locked(this.directory, commit);
     // The named lock announces this writer to uninstall and replacement.
     // If the installer already has its barrier, wait for its marker before
     // reading the receipt. Otherwise its check will see our named lock.
