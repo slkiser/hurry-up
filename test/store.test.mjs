@@ -612,3 +612,28 @@ test('a verified Windows folder is trusted only for a short time; a later check 
   assert.equal(verifyPrivateDirectories([d], 'win32', { run, now: t0 + ttl }), false);
   assert.throws(() => windowsACL([d], [], { run, now: t0 + ttl + 1 }), /allows other users/);
 });
+
+test('required hook directories share one read-only Windows permission check, including T3 routing', t => {
+  const dir = temp(t);
+  const paths = ['installation', 'runtime', 'bindings', 'turns', 'server', 'routes'].map(name => join(dir, name));
+  for (const path of paths) mkdirSync(path, { mode: 0o700 });
+  const calls = [];
+  const options = {
+    required: true,
+    now: Math.ceil(performance.now()) + 1,
+    run(pending, created) {
+      assert.deepEqual(created, []);
+      calls.push(pending);
+      return null;
+    }
+  };
+  verifyPrivateDirectories(paths, 'win32', options);
+  verifyPrivateDirectories([paths[3]], 'win32', options);
+  assert.equal(calls.length, 1);
+  for (const path of paths) assert.ok(calls[0].includes(path));
+  const denied = { ...options, now: options.now + ttl, run: () => 'a directory allows other users' };
+  assert.throws(() => verifyPrivateDirectories(paths, 'win32', denied), { code: 'permissions' });
+  const store = new Store(join(dir, 'missing'));
+  assert.throws(() => store.withLock(root, () => assert.fail(), { create: false }), { code: 'path' });
+  assert.equal(existsSync(store.directory), false);
+});

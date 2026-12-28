@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { lifecycleHook } from './product-install.mjs';
 import { observations } from './product-harness.mjs';
-import { Controller } from '../integrations/common.mjs';
+import { Controller, toolWork } from '../integrations/common.mjs';
+import { inactiveTool } from '../integrations/command-hook.mjs';
+import { codexTypedShell } from '../integrations/codex-lifecycle.mjs';
+import { clock } from '../src/store.mjs';
 
 function fixture(t, host) {
   const f = lifecycleHook(t, host);
@@ -99,7 +102,9 @@ test('Codex still tracks terminals and uncovered delegation before a spend cap i
   send(shell);
   const terminals = () => Object.keys(c.bindings.read({ codexTerminals: tool.session_id }));
   assert.equal(terminals().length, 1);
-  send({ ...shell, hook_event_name: 'PostToolUse', tool_response: 'exit' });
+  // A final result can carry an ordinary command instead of the original interactive one.
+  // Only the saved terminal id distinguishes this from a fast-path post.
+  send({ ...tool, tool_use_id: shell.tool_use_id, hook_event_name: 'PostToolUse', tool_response: 'exit' });
   assert.equal(terminals().length, 0);
   send({ ...tool, tool_use_id: 'outside', tool_input: { cmd: 't3 thread start' } });
   assert.equal(c.runtime.receipt(binding.root).uncoveredHelpers, true);
@@ -117,6 +122,65 @@ test('T3 root work requires a recorded transcript and an intact ownership record
   assert.ok(boundaries().includes('PreToolUse:register'));
   send(event);
   assert.ok(!boundaries().includes('PreToolUse:ordinary'));
+  send({ ...event, hook_event_name: 'PostToolUse', tool_input: undefined });
+  assert.ok(boundaries().includes('PostToolUse:ordinary'));
   writeFileSync(c.t3Store.path({ ownership: t3.thread }), '{');
   assert.equal(send(event).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('a recorded host without a matching ancestor returns to the full handler', t => {
+  const { c, binding, tool, send, boundaries } = fixture(t, 'codex');
+  c.runtime.recordHost(binding.root, binding.session, { pid: process.pid, boot: clock().boot }, binding);
+  send(tool);
+  assert.ok(boundaries().includes('PreToolUse:ordinary'));
+});
+
+test('inactive probes never create missing installation or runtime directories', t => {
+  const { c, tool } = fixture(t, 'claude');
+  const { directory, runtimeDirectory } = c.install;
+  for (const path of [c.runtime.store.directory, c.bindings.directory, runtimeDirectory, directory]) {
+    renameSync(path, path + '.saved');
+    assert.equal(inactiveTool(c.install, tool), null);
+    assert.equal(existsSync(path), false, path);
+    renameSync(path + '.saved', path);
+  }
+});
+
+test('shell posts with absent or truncated input always reach the full handler', t => {
+  const { send, tool, boundaries } = fixture(t, 'codex');
+  for (const [index, tool_input] of [undefined, null, {}, [], { cmd: null }, 'truncated'].entries()) {
+    const tool_use_id = 'post-' + index;
+    send({ ...tool, hook_event_name: 'PostToolUse', tool_use_id, tool_input, tool_response: 'ok' });
+    assert.ok(boundaries().includes('PostToolUse:' + tool_use_id));
+  }
+});
+
+for (const [host, tool_name] of [
+  ['codex', 'functions.exec_command'],
+  ['codex', 'shell_command'],
+  ['claude', 'Bash']
+]) {
+  test(tool_name + ' records shell delegation before a limit is armed', t => {
+    const { c, binding, tool, send } = fixture(t, host);
+    const tool_input = { command: 'env t3 thread start' };
+    assert.equal(toolWork(host, tool_name.replace(/^functions\./, ''), tool_input).work, 'delegate');
+    assert.equal(c.runtime.receipt(binding.root).uncoveredHelpers, undefined);
+    send({ ...tool, tool_name, tool_input });
+    assert.equal(c.runtime.receipt(binding.root).uncoveredHelpers, true);
+  });
+}
+
+test('the inactive probe defers to Codex terminal detection for nested commands and detector failures', t => {
+  const { c, tool } = fixture(t, 'codex');
+  for (const tool_input of [
+    { cmd: 'env -S "bash -l"' },
+    {
+      get cmd() {
+        throw new RangeError('unreadable command');
+      }
+    }
+  ]) {
+    assert.equal(codexTypedShell(tool.tool_name, tool_input), true);
+    assert.equal(inactiveTool(c.install, { ...tool, tool_input }), null);
+  }
 });

@@ -691,6 +691,20 @@ export function readsTerminal(text, depth = 0) {
   return false;
 }
 
+// Codex (0.163.0, 0.164.0, 0.166.0) runs no hook for write_stdin, the text typed into a running exec_command session (write_stdin.rs: it
+// "continues a command that already ran PreToolUse as Bash"), and its PostToolUse names that command, not what was typed. A
+// shell started on its terminal therefore runs whatever is typed into it unseen, including a T3 Code command that
+// hands work to another agent: while a limit is set, starting one is refused as such a command is.
+// A command the detector cannot classify (it throws) is taken for such a shell: under a limit it is refused as one, and with no
+// limit the boundary allows it (recording it as an open shell), so a detector error never denies a call by itself.
+export const codexTypedShell = (tool, args) => {
+  try {
+    return readsTerminal(toolCommand(tool, args));
+  } catch {
+    return true;
+  }
+};
+
 const packageLauncher = fileURLToPath(new URL('../bin/hurry-up.mjs', import.meta.url));
 // Only literal, standalone invocations of the product launcher qualify for a local read or activation.
 // In particular, commands() alone would erase redirects, comments and trailing separators.

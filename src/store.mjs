@@ -261,7 +261,17 @@ export function windowsACL(paths, created = [], { run = runWindowsAcl, now = per
 // Windows: check the existing directories a process is about to use in one PowerShell, instead of one per directory (each start
 // costs a large part of a second, and a hook uses several). Best effort: nothing is remembered unless all of them pass, and
 // every directory is still checked, fail-closed, when it is used. Elsewhere this does nothing.
-export function verifyPrivateDirectories(paths, platform = process.platform, { run = runWindowsAcl, now = performance.now() } = {}) {
+// A read-only probe requires every directory to exist and pass, without creating or repairing any of them.
+export function verifyPrivateDirectories(
+  paths,
+  platform = process.platform,
+  { run = runWindowsAcl, now = performance.now(), required = false } = {}
+) {
+  if (required) {
+    for (const path of paths) check(plainDirectory(safePath(path, true)), 'path', 'Missing private Hurry Up directory.');
+    if (platform === 'win32') windowsACL(paths, [], { run, now });
+    return true;
+  }
   if (platform !== 'win32') return false;
   const pending = due([...new Set(paths)].filter(plainDirectory), [], now);
   if (!pending.length) return false;
@@ -416,8 +426,9 @@ function writerPath(directory, digest) {
   check(/^[a-f0-9]{64}$/.test(digest), 'identity', 'Invalid Hurry Up writer identity.');
   return join(directory, '.lock-' + digest);
 }
-export function locked(directory, action, timeoutMs = 2000, digest) {
-  privateDirectory(directory);
+export function locked(directory, action, timeoutMs = 2000, digest, { create = true } = {}) {
+  if (create) privateDirectory(directory);
+  else verifyPrivateDirectories([directory], process.platform, { required: true });
   const lock = writerPath(directory, digest),
     wait = timeLeft(timeoutMs),
     end = performance.now() + wait;
@@ -524,20 +535,16 @@ export class Store {
       return result;
     });
   }
-  withLock(key, commit) {
-    if (!(key?.host && key.turn && key.agent)) return locked(this.directory, commit);
+  withLock(key, commit, options) {
+    const lock = (action, digest) => locked(this.directory, action, 2000, digest, options);
+    if (!(key?.host && key.turn && key.agent)) return lock(commit);
     // The named lock announces this writer to uninstall and replacement.
     // If the installer already has its barrier, wait for its marker before
     // reading the receipt. Otherwise its check will see our named lock.
-    return locked(
-      this.directory,
-      () => {
-        if (existsSync(writerPath(this.directory))) locked(this.directory, () => {});
-        return commit();
-      },
-      2000,
-      hash(key)
-    );
+    return lock(() => {
+      if (existsSync(writerPath(this.directory))) lock(() => {});
+      return commit();
+    }, hash(key));
   }
 }
 // Windows: the boot instant as .NET UTC ticks, the form LastBootUpTime gave (now minus the tick count since boot; Windows

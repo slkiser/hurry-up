@@ -5,7 +5,8 @@ import { check, hash, id } from '../src/value.mjs';
 import { timeLeft } from '../src/store.mjs';
 import { codexHeader, readTranscript, noteCodexStart, readCodexHelper, codexRootOwner, codexElsewhere } from './transcript.mjs';
 import { limited } from '../src/runtime.mjs';
-import { readsTerminal, toolCommand } from './shell.mjs';
+import { codexTypedShell } from './shell.mjs';
+export { codexTypedShell } from './shell.mjs';
 import { UNSUPPORTED_SETUP, participantDepth } from '../src/core.mjs';
 
 // Codex (0.147.0, 0.157.0) shares session_id across a thread family. agent_id and native
@@ -32,19 +33,6 @@ export function toCodexRoot(tool, args, binding) {
 }
 export const ROOT_WAITING =
   "Hurry Up is waiting for the user to answer its question in the main agent, and a message to it now would be taken for the user's answer. Do not message the main agent until the user has answered.";
-// Codex (0.163.0, 0.164.0, 0.166.0) runs no hook for write_stdin, the text typed into a running exec_command session (write_stdin.rs: it
-// "continues a command that already ran PreToolUse as Bash"), and its PostToolUse names that command, not what was typed. A
-// shell started on its terminal therefore runs whatever is typed into it unseen, including a T3 Code command that
-// hands work to another agent: while a limit is set, starting one is refused as such a command is.
-// A command the detector cannot classify (it throws) is taken for such a shell: under a limit it is refused as one, and with no
-// limit the boundary allows it (recording it as an open shell), so a detector error never denies a call by itself.
-export const codexTypedShell = (tool, args) => {
-  try {
-    return readsTerminal(toolCommand(tool, args));
-  } catch {
-    return true;
-  }
-};
 export const TYPED_SHELL =
   'Hurry Up cannot see what write_stdin types into a shell that reads its commands from its terminal, which could start such work: run each command with its own exec_command call instead.';
 // A shell that reads its terminal and that this Codex session opened while no limit refused it keeps running in the background

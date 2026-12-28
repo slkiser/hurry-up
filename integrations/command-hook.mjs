@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path';
-import { Store, read, privateDirectory, verifyPrivateDirectories, clock, timeLeft } from '../src/store.mjs';
+import { Store, read, verifyPrivateDirectories, clock, timeLeft } from '../src/store.mjs';
 import { hash, id, safeError, sameBoot } from '../src/value.mjs';
 import { Runtime, checkContinuation } from '../src/runtime.mjs';
 import { validate } from '../src/core.mjs';
@@ -9,8 +9,8 @@ import { routeOwners, registryRoute } from './routing.mjs';
 import { t3Server } from './t3-evidence.mjs';
 import { hostAncestor } from './processes.mjs';
 import { checkShellOwner } from './session-command.mjs';
-import { readsTerminal, sessionCommand, shellTool, toolCommand } from './shell.mjs';
-import { t3ShellWork } from './t3-shell.mjs';
+import { codexTypedShell, sessionCommand, shellTool, toolCommand } from './shell.mjs';
+import { toolWork } from './tool-work.mjs';
 
 export function hookFailure(input, error) {
   const text = `HURRYUP: ${safeError(error)}`;
@@ -63,13 +63,16 @@ export function inactiveTool(install, input) {
     id(input.tool_use_id);
     const tool = input.tool_name.replace(/^functions\./, '');
     const args = input.tool_input;
-    if (sessionCommand(tool, args, install.launcherIdentity) || t3ShellWork(tool, args)) return null;
-    if (host === 'codex') {
-      if (readsTerminal(toolCommand(tool, args))) return null;
-      if (input.transcript_path != null) {
-        const meta = codexHeader(input.transcript_path);
-        if (meta?.id !== session || (meta.session_id ?? meta.id) !== session) return null;
-      }
+    // Incomplete shell results must reach launch settlement and terminal cleanup.
+    if (name === 'PostToolUse' && shellTool(tool) && (!args || Array.isArray(args) || !toolCommand(tool, args)?.trim())) return null;
+    if (host === 'codex' && codexTypedShell(tool, args)) return null;
+    // Installed launchers can also have an absolute alias known only to this profile.
+    if (sessionCommand(tool, args, install.launcherIdentity)) return null;
+    const work = toolWork(host, tool, args);
+    if (work.work !== 'task' || work.unjoinable) return null;
+    if (host === 'codex' && input.transcript_path != null) {
+      const meta = codexHeader(input.transcript_path);
+      if (meta?.id !== session || (meta.session_id ?? meta.id) !== session) return null;
     }
     if (!inactiveRoot(install, input, session, turn, tool) || timeLeft(1) <= 0) return null;
     return name === 'PreToolUse' ? { hookSpecificOutput: { hookEventName: name } } : {};
@@ -91,10 +94,16 @@ function inactiveRoot(install, input, session, turn, tool) {
     return false;
   const bindings = new Store(join(runtimeDirectory, 'bindings'));
   const store = new Store(join(runtimeDirectory, 'turns'));
-  verifyPrivateDirectories([directory, runtimeDirectory, bindings.directory, store.directory]);
-  privateDirectory(directory);
-  privateDirectory(runtimeDirectory);
-  privateDirectory(bindings.directory);
+  const ancestor = hostAncestor(host);
+  const server = t3Server(host, ancestor?.pid);
+  if (server?.unknown) return false;
+  const routes = server?.stateDir ? new Store(join(dirname(dirname(directory)), 't3', hash(canonicalPath(server.stateDir)))) : bindings;
+  const paths = [directory, runtimeDirectory, bindings.directory, store.directory];
+  if (routes !== bindings) {
+    paths.push(routes.directory);
+    if (process.platform === 'win32') paths.push(server.stateDir);
+  }
+  verifyPrivateDirectories(paths, process.platform, { required: true });
   const loaded = JSON.parse(read(join(directory, 'loaded.json')));
   if (loaded?.version !== 1 || loaded.installationId !== installationId || loaded.payloadHash !== install.payloadHash) return false;
   const record = bindings.read({ session }),
@@ -119,15 +128,10 @@ function inactiveRoot(install, input, session, turn, tool) {
     if (host === 'codex' && bindings.read({ codexTerminals: session })?.[hash(input.tool_use_id)]) return false;
     if (bindings.read({ sessionCommand: hash([root, session, turn, tool, input.tool_use_id]) })) return false;
   }
-  const ancestor = hostAncestor(host);
   if (binding.t3) {
     // A local root must still own its T3 request and have a cursor for replay on later activation.
     const { thread, request } = binding.t3;
-    const server = t3Server(host, ancestor?.pid);
-    if (!thread || !request || server?.unknown) return false;
-    const routes = server?.stateDir
-      ? new Store(privateDirectory(join(dirname(dirname(directory)), 't3', hash(canonicalPath(server.stateDir)))))
-      : bindings;
+    if (!thread || !request) return false;
     const owner = registryRoute(routeOwners(routes, thread), { t3: thread, request });
     if (!owner || hash(owner) !== hash(binding)) return false;
     if (
@@ -141,7 +145,7 @@ function inactiveRoot(install, input, session, turn, tool) {
     checkShellOwner(ancestor?.pid ?? process.ppid, binding);
   // Serialize the decision with arm, recovery and replacement, exactly like a boundary.
   // Never cache inactivity between processes or infer it from absent state.
-  return store.withLock(root, () => {
+  const inspect = () => {
     const receipt = new Runtime({ store }).receipt(root);
     if (
       receipt.state !== null ||
@@ -176,8 +180,8 @@ function inactiveRoot(install, input, session, turn, tool) {
     )
       return false;
     const saved = receipt.hosts?.[session];
-    if (ancestor && (saved?.pid !== ancestor.pid || saved.started !== ancestor.started || !sameBoot(saved.boot, clock().boot)))
-      return false;
-    return true;
-  });
+    if (!ancestor) return saved === undefined;
+    return saved?.pid === ancestor.pid && saved.started === ancestor.started && sameBoot(saved.boot, clock().boot);
+  };
+  return store.withLock(root, inspect, { create: false });
 }
