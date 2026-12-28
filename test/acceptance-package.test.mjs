@@ -211,21 +211,99 @@ test('ACC-inventory: unavailable native CLIs remain nine visible pending rows wi
   for (const [name, files] of Object.entries(result.tests)) assert.deepEqual(files, selectFiles(name));
 });
 
-test('ACC-package: full verification checks, packs once, and reuses the same archive through inventory', async () => {
-  const dir = path.join(os.tmpdir(), 'package with spaces ü');
-  const archive = process.platform === 'win32' ? '"%HURRY_UP_PACKED_TARBALL%"' : '"$HURRY_UP_PACKED_TARBALL"';
-  const commands = [];
-  await verify(dir, (command, env) => {
-    assert.equal(env.HURRY_UP_PACKED_TARBALL, path.join(dir, 'hurry-up.tgz'));
-    commands.push(command);
+const archive = process.platform === 'win32' ? '"%HURRY_UP_PACKED_TARBALL%"' : '"$HURRY_UP_PACKED_TARBALL"';
+const packCommand = `pnpm pack --config.ignore-scripts=true --out ${archive}`;
+const independent = ['pnpm run check', 'pnpm run test:inventory'];
+const consumers = ['pnpm run test:ci', `pnpm run test:package --archive ${archive}`];
+const verifyCommands = [packCommand, ...independent, ...consumers];
+
+function verifyDirectory(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'package with spaces ü-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('ACC-package: verification overlaps independent gates and shares one completed archive in isolated environments', async t => {
+  const dir = verifyDirectory(t);
+  const calls = new Map();
+  const finishPack = Promise.withResolvers();
+  const finishOthers = Promise.withResolvers();
+  let packed = false;
+  const verification = verify(
+    dir,
+    async (command, env) => {
+      assert.ok(!calls.has(command), command);
+      calls.set(command, env);
+      assert.equal(env.HURRY_UP_PACKED_TARBALL, path.join(dir, 'hurry-up.tgz'));
+      assert.ok(!Object.keys(env).some(key => /^T3CODE_/i.test(key)));
+      assert.ok(fs.statSync(env.HURRY_UP_CONFIG_HOME).isDirectory());
+      assert.equal(env.TMP, env.TEMP);
+      assert.equal(env.TMP, env.TMPDIR);
+      assert.ok(fs.statSync(env.TMP).isDirectory());
+      if (command === packCommand) {
+        await finishPack.promise;
+        packed = true;
+      } else {
+        if (consumers.includes(command)) assert.ok(packed, command);
+        await finishOthers.promise;
+      }
+    },
+    4
+  );
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([...calls.keys()].sort(), [packCommand, ...independent].sort());
+    finishPack.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([...calls.keys()].sort(), [...verifyCommands].sort());
+    for (const key of ['HURRY_UP_CONFIG_HOME', 'TMPDIR']) {
+      assert.equal(new Set([...calls.values()].map(env => env[key])).size, verifyCommands.length);
+    }
+  } finally {
+    finishPack.resolve();
+    finishOthers.resolve();
+    await verification;
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+for (const failing of verifyCommands) {
+  test(`ACC-package: verification drains other gates and reports failure of ${failing}`, async t => {
+    const dir = verifyDirectory(t);
+    const completed = [];
+    await assert.rejects(
+      verify(
+        dir,
+        async (command, env) => {
+          if (command === failing) throw Object.assign(new Error(`${command} stopped with 7`), { status: 7 });
+          await new Promise(resolve => setImmediate(resolve));
+          assert.ok(fs.existsSync(env.HURRY_UP_CONFIG_HOME));
+          completed.push(command);
+        },
+        4
+      ),
+      error => error.status === 7 && error.message.includes(`${failing} stopped with 7`)
+    );
+    const expected = failing === packCommand ? [...independent] : verifyCommands.filter(command => command !== failing);
+    assert.deepEqual(completed.sort(), expected.sort());
+    assert.deepEqual(fs.readdirSync(dir), []);
   });
-  assert.deepEqual(commands, [
-    'pnpm run check',
-    `pnpm pack --config.ignore-scripts=true --out ${archive}`,
-    'pnpm run test:ci',
-    `pnpm run test:package --archive ${archive}`,
-    'pnpm run test:inventory'
-  ]);
+}
+
+test('ACC-package: verification serializes gates on a single core', async t => {
+  let active = 0;
+  const commands = [];
+  await verify(
+    verifyDirectory(t),
+    async command => {
+      assert.equal(++active, 1);
+      commands.push(command);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+    },
+    1
+  );
+  assert.deepEqual(commands.sort(), [...verifyCommands].sort());
 });
 
 const workflow = parse(read('.github/workflows/test.yml'));
