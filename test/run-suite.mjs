@@ -19,7 +19,8 @@ const bench = new Set(
     'acceptance-pressure',
     'acceptance-resume',
     'acceptance-review',
-    'acceptance-safety'
+    'acceptance-safety',
+    'evals'
   ])
 );
 const archiveChecks = new Set(files(['product-contracts', 'product-evidence']));
@@ -54,7 +55,8 @@ export function discoverSuites(names = readdirSync(import.meta.dirname)) {
     product: [],
     bench: [],
     concurrency: all.filter(file => file.startsWith('test/bench-concurrency')),
-    acceptance: all.filter(file => file.startsWith('test/acceptance-'))
+    acceptance: all.filter(file => file.startsWith('test/acceptance-')),
+    evals: all.filter(file => file === 'test/evals.test.mjs')
   };
   for (const file of all) {
     const isProduct = product.has(file) || file.startsWith('test/product-');

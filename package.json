@@ -56,6 +56,7 @@
     "test:pre-push": "node test/run-suite.mjs pre-push",
     "test:windows-gate": "node test/run-suite.mjs windows-gate --concurrency=2",
     "test:bench": "node test/run-suite.mjs bench --concurrency=1",
+    "test:evals": "node test/run-suite.mjs evals",
     "test:concurrency": "node test/run-suite.mjs concurrency --concurrency=1",
     "test:all": "node test/run-suite.mjs all --concurrency=1",
     "test:package": "node bench/package.mjs",

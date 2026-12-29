@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "message-identity-wrappers",
+      "fixture": "wrappers",
+      "invariants": ["plain", "handoff", "tool-origin", "linked", "acp", "skill", "forged-sender", "wrong-environment"],
+      "legacyFailures": ["tool-origin", "linked"]
+    },
+    {
+      "id": "continuation-limit-preservation",
+      "fixture": "continuation",
+      "invariants": ["root-request", "limits-hash", "child-allowance", "predecessors"],
+      "legacyFailures": ["predecessors"]
+    },
+    {
+      "id": "delegation-target-options-retry",
+      "fixture": "delegation",
+      "invariants": ["reject-string", "accept-object", "same-request", "same-task", "single-child"],
+      "legacyFailures": ["same-request", "same-task", "single-child"]
+    },
+    {
+      "id": "lifecycle-ownership",
+      "fixture": "lifecycle",
+      "invariants": ["owned", "limited", "ordinary"],
+      "legacyFailures": ["ordinary"]
+    },
+    {
+      "id": "lock-contention",
+      "fixture": "contention",
+      "invariants": ["busy-refusal", "bounded", "unchanged", "file-changed"],
+      "legacyFailures": ["bounded"]
+    },
+    {
+      "id": "provider-recovery",
+      "fixture": "recovery",
+      "invariants": ["classification", "retention", "reset-recovery", "bounded-stop"],
+      "legacyFailures": ["bounded-stop"]
+    },
+    {
+      "id": "automation-binding",
+      "fixture": "automation",
+      "invariants": ["schedule-owner", "bound-child", "run-keys", "uncertain-stop"],
+      "legacyFailures": ["bound-child", "uncertain-stop"]
+    },
+    {
+      "id": "rule-compliance-trace",
+      "fixture": "rules",
+      "invariants": ["placement", "health-first", "package-manager", "approved-provider", "stop-on-deny"],
+      "legacyFailures": ["placement", "health-first", "package-manager", "approved-provider", "stop-on-deny"]
+    }
+  ]
+}
