@@ -1,3 +1,5 @@
+import { foreignHost } from './command-hook.mjs';
+export { foreignHost, hookFailure } from './command-hook.mjs';
 import {
   PRODUCT_TOOLS,
   QUESTION_TOOLS,
@@ -5,7 +7,6 @@ import {
   prefilled,
   toolWork,
   formAnswers,
-  safeError,
   explicitRequest,
   collectingDriver
 } from './common.mjs';
@@ -87,22 +88,6 @@ function hostModel(host, input, args, env = process.env) {
   } catch {
     /* Unknown: the first priced usage supplies the price instead. */
   }
-  return null;
-}
-
-// Other CLIs run Claude Code's hooks too. Grok Build loads ~/.claude/settings.json (and trusted project .claude/settings.json)
-// hooks by default ([compat.claude] hooks) and sends its own envelope: camelCase keys (hookEventName with its snake_case
-// event name, sessionId, promptId, toolUseId, ...) plus snake_case aliases for some of them (hook_event_name with Claude's
-// PascalCase name, session_id, tool_use_id; never prompt_id), a transcript_path to its own updates.jsonl, and GROK_HOOK_EVENT /
-// GROK_SESSION_ID in the hook's environment. Claude Code never sends a camelCase key. Such a host was not checked with Hurry Up
-// and has its own install target, so the hook does nothing there: no state, no blocking, no model-visible text.
-// The environment alone is not enough (a CLI started from a Grok hook inherits it); it must name this payload's session.
-export function foreignHost(input, env = process.env) {
-  if (!input || typeof input !== 'object') return null;
-  if (typeof input.hookEventName === 'string' || typeof input.sessionId === 'string') return 'grok';
-  if (typeof env.GROK_HOOK_EVENT === 'string' && env.GROK_SESSION_ID && env.GROK_SESSION_ID === input.session_id) return 'grok';
-  // Cursor's hook input names its version on every event.
-  if (typeof input.cursor_version === 'string') return 'cursor';
   return null;
 }
 
@@ -487,11 +472,4 @@ async function commandHook(c, input) {
         hookSpecificOutput: { hookEventName: name, additionalContext: text }
       }
     : {};
-}
-export function hookFailure(input, error) {
-  const text = `HURRYUP: ${safeError(error)}`;
-  if (input?.hook_event_name === 'PreToolUse')
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: text } };
-  if (input?.hook_event_name === 'UserPromptSubmit') return { decision: 'block', reason: text };
-  return { continue: false, stopReason: text };
 }

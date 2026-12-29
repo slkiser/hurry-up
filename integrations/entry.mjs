@@ -1,14 +1,10 @@
 #!/usr/bin/env node
-import { Controller } from './common.mjs';
-import { hook, hookFailure, foreignHost, foreignNote, grokInstalled } from './hooks.mjs';
-import * as grok from './grok.mjs';
-import * as antigravity from './antigravity.mjs';
-import * as copilot from './copilot.mjs';
+import { hookFailure, foreignHost, inactiveTool } from './command-hook.mjs';
 import { read, setDeadline, HOOK_BUDGET_MS, OUT_OF_TIME } from '../src/store.mjs';
 import { check, hash, GuardError } from '../src/value.mjs';
 
 // Hosts with a custom hook envelope provide both the normal response and the failure response.
-const adapters = { grok, cursor: grok, antigravity, copilot };
+let adapter;
 
 // The host stops waiting after its hook time limit (store.mjs HOOK_BUDGET_MS). This process answers before then whatever
 // happens: every wait is cut to the deadline, and if work is still pending at it (a download, say), the answer is a refusal.
@@ -17,12 +13,10 @@ const shorter = Number(process.env.HURRYUP_HOOK_BUDGET_MS),
   budget = shorter > 0 ? Math.min(shorter, HOOK_BUDGET_MS) : HOOK_BUDGET_MS;
 setDeadline(budget);
 let input,
-  controller,
   install,
   answered = false;
 function failure(error) {
-  const host = controller?.install.host ?? install?.host;
-  return adapters[host]?.hookFailure(input, error) ?? hookFailure(input, error);
+  return adapter?.hookFailure(input, error) ?? hookFailure(input, error);
 }
 // Older Antigravity releases deny even {}. Across releases, allow with empty stdout and deny explicitly.
 function answer(result) {
@@ -59,6 +53,9 @@ try {
   const expected = new URL(import.meta.url).searchParams.get('configHash');
   if (expected) check(config !== null && hash(config) === expected, 'integrity', 'The selected hook configuration changed.');
   install = JSON.parse(config);
+  if (install?.host === 'grok' || install?.host === 'cursor') adapter = await import('./grok.mjs');
+  if (install?.host === 'antigravity') adapter = await import('./antigravity.mjs');
+  if (install?.host === 'copilot') adapter = await import('./copilot.mjs');
   const limit = 2 * 1024 * 1024;
   let size = 0,
     chunks = [];
@@ -99,6 +96,21 @@ try {
     )
   )
     input.hook_event_name = process.argv[3];
+  const result = inactiveTool(install, input);
+  if (result) await answer(result);
+  else await handleHook();
+} catch (error) {
+  if (!answered) {
+    answer(failure(error)).catch(() => {
+      process.exitCode = 1;
+    });
+    invalid();
+  }
+}
+clearTimeout(watchdog);
+
+async function handleHook() {
+  const { hook, foreignNote, grokInstalled } = await import('./hooks.mjs');
   // A command hook that another CLI ran (Grok Build runs Claude Code's and Cursor's hooks): allow everything and record
   // nothing. Any foreign envelope counts, with or without Claude's snake_case aliases. A limit request there gets one note for
   // the user (never the model) when Hurry Up is not installed for that CLI.
@@ -108,10 +120,11 @@ try {
   } else if (install?.host === 'cursor' && foreignHost(input) === 'grok' && grokInstalled(install, input?.cwd ?? null)) {
     if (!answered) await answer({});
   } else {
-    controller = new Controller(install);
+    const { Controller } = await import('./common.mjs');
+    const controller = new Controller(install);
     // On platforms without process inspection the direct host parent is the only available scope.
     controller.commandPid = process.ppid;
-    const handle = adapters[install.host]?.handle ?? hook;
+    const handle = adapter?.handle ?? hook;
     const result = await handle(controller, input);
     if (!answered) {
       await answer(result);
@@ -122,12 +135,4 @@ try {
       }
     }
   }
-} catch (error) {
-  if (!answered) {
-    answer(failure(error)).catch(() => {
-      process.exitCode = 1;
-    });
-    invalid();
-  }
 }
-clearTimeout(watchdog);
