@@ -1,0 +1,37 @@
+{
+  "wrappers": {
+    "plain": true,
+    "handoff": true,
+    "tool-origin": true,
+    "linked": true,
+    "acp": true,
+    "skill": true,
+    "forged-sender": false,
+    "wrong-environment": false
+  },
+  "continuation": [{ "error": "HTTP 503" }, { "error": "RESOURCE_EXHAUSTED", "resetMs": 1000 }, { "status": 200 }],
+  "lifecycle": [
+    ["t3_thread_organize", { "action": "archive", "threadId": "other" }],
+    ["t3_thread_organize", { "action": "archive", "threadId": "helper", "environmentId": "remote" }],
+    ["t3_queue_cancel", { "threadId": "other", "queuedRunId": "queued" }],
+    ["unwatch_pull_request", { "url": "https://example.invalid/a/b/pull/1" }],
+    ["schedule_task", { "scheduledTaskId": "foreign", "enabled": false }]
+  ],
+  "contention": ["Read", "Read", "Read", "Read", "Read"],
+  "recovery": {
+    "reset": [
+      { "error": "HTTP 503" },
+      { "error": "internalServerError high-demand" },
+      { "error": "RESOURCE_EXHAUSTED", "resetMs": 1000 },
+      { "error": "responseStreamDisconnected" },
+      { "status": 200 }
+    ],
+    "noReset": [
+      { "error": "RESOURCE_EXHAUSTED" },
+      { "error": "RESOURCE_EXHAUSTED" },
+      { "error": "RESOURCE_EXHAUSTED" },
+      { "error": "RESOURCE_EXHAUSTED" },
+      { "status": 200 }
+    ]
+  }
+}

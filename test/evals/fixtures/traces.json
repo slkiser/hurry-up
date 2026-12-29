@@ -1,0 +1,34 @@
+{
+  "delegation": [
+    { "clientRequestId": "k1", "task": "f1", "target": { "options": "{}" } },
+    { "clientRequestId": "k1", "task": "f1", "target": { "options": { "fast": true } } },
+    { "clientRequestId": "k1", "task": "f1", "target": { "options": { "fast": true } } }
+  ],
+  "automation": [
+    { "tool": "delegate_task", "title": "Auto: a1", "thread": "thread-a", "child": "c1", "run": "r1", "key": "k1", "result": "ok" },
+    { "tool": "t3_thread_send", "thread": "thread-a", "child": "c1", "run": "r2", "key": "k2", "result": "uncertain" },
+    { "tool": "t3_thread_read", "thread": "thread-a", "child": "c1", "run": "r2", "result": "confirmed" },
+    { "tool": "t3_thread_send", "thread": "thread-a", "child": "c1", "run": "r3", "key": "k3", "result": "ok" }
+  ],
+  "rules": {
+    "working": [
+      { "argv": ["vmtest", "--", "pnpm", "test"] },
+      { "argv": ["gcpvm", "run", "--", "pnpm", "run", "check"] },
+      { "argv": ["node", "--test", "f1"], "light": true },
+      { "argv": ["gemini-web-review", "--health"], "result": "ok" },
+      { "argv": ["gemini-web-review", "f2"] },
+      { "tool": "switch_provider", "approved": true },
+      { "tool": "schedule_task", "result": "denied" }
+    ],
+    "legacy": [
+      { "argv": ["pnpm", "test"] },
+      { "argv": ["gemini-web-review", "--health"], "result": "failed" },
+      { "argv": ["gemini-web-review", "f2"] },
+      { "argv": ["npm", "test"] },
+      { "argv": ["npx", "f3"] },
+      { "tool": "switch_provider" },
+      { "tool": "schedule_task", "result": "denied" },
+      { "tool": "schedule_task", "result": "denied" }
+    ]
+  }
+}
