@@ -14,6 +14,7 @@ import {
   safePath,
   sharedFilePath,
   privateDirectory,
+  privateDirectories,
   locked,
   read,
   readPackageFile,
@@ -1065,7 +1066,7 @@ export function install(o, { env = process.env, source = SOURCE, checkpoint = ()
     };
   }
   if (dryRun) return plan().preview;
-  privateDirectory(state);
+  privateDirectories([state, join(state, 'installer-lock')]);
   const applied = locked(join(state, 'installer-lock'), () => {
     const { preview, journal, saved, previous, finalize } = plan();
     const outcome = { outcome: preview.outcome, approvalImpact: preview.approvalImpact };
@@ -1075,14 +1076,15 @@ export function install(o, { env = process.env, source = SOURCE, checkpoint = ()
       return outcome;
     };
     if (!journal) return finalize ? finish() : outcome;
-    privateDirectory(directory);
+    if (journal.replacing) privateDirectory(directory);
+    else privateDirectories([directory, target]);
     const apply = () => {
       if (journal.replacing) check(!active(directory, { host: o.host, executable: o.executable, ...records }), 'active', busy);
       if (saved === null) {
         write(journalPath, canonical(journal), null);
         checkpoint('journal');
       }
-      privateDirectory(target);
+      if (journal.replacing) privateDirectory(target);
       for (const entry of build.entries) {
         const path = join(target, entry.name);
         if (read(path) === null) {

@@ -307,55 +307,99 @@ export function windowsAclFailure(e) {
 // inheriting nothing), and only then renamed into place, so a directory never appears under its real name before it is private.
 // Several hook processes create the same state directory at once; without this, one could see another's directory between its
 // creation and its ACL and fail closed. When another process wins the rename, its (already private) directory is used.
-export function createPrivate(target, { secure, rename = renameSync, attempts = 8 } = {}) {
+// Windows: create and secure multiple missing private directories in one ACL call whenever possible.
+// Missing chains are grouped by outermost missing ancestor; each group is staged under a sibling
+// .hurryup-<uuid>.tmp folder, all staged directories are secured together, and each root is renamed
+// into place. A group that loses a concurrent creation race retries only what is still missing.
+export function createPrivateMany(targets, { secure, rename = renameSync, attempts = 8 } = {}) {
+  const unique = [...new Set(targets.map(target => resolve(target)))];
+  const created = [];
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const missing = [];
-    let at = resolve(target);
-    while (!existsSync(at)) {
-      missing.unshift(at);
-      const up = dirname(at);
-      if (up === at) break;
-      at = up;
+    const groups = new Map();
+    for (const target of unique) {
+      const missing = [];
+      let at = target;
+      while (!existsSync(at)) {
+        missing.unshift(at);
+        const up = dirname(at);
+        if (up === at) break;
+        at = up;
+      }
+      if (!missing.length) continue;
+      const top = missing[0];
+      let set = groups.get(top);
+      if (!set) {
+        set = new Set();
+        groups.set(top, set);
+      }
+      for (const p of missing) set.add(p);
     }
-    if (!missing.length) return [];
-    const top = missing[0],
-      staging = join(dirname(top), `.hurryup-${randomUUID()}.tmp`),
-      staged = missing.map(p => staging + p.slice(top.length));
-    mkdirSync(staged.at(-1), { recursive: true, mode: 0o700 });
-    let moved = false;
+    if (!groups.size) return created;
+    const stagedGroups = [];
+    const allStaged = [];
+    for (const [top, paths] of groups) {
+      const ordered = [...paths].sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+      const staging = join(dirname(top), `.hurryup-${randomUUID()}.tmp`);
+      const staged = ordered.map(p => staging + p.slice(top.length));
+      stagedGroups.push({ top, ordered, staging, staged, moved: false });
+      allStaged.push(...staged);
+    }
     try {
-      secure(staged);
-      for (let wait = 0; !moved; wait++) {
-        try {
-          rename(staging, top);
-          moved = true;
-        } catch (e) {
-          if (existsSync(top)) break; // Another process made it first.
-          // Antivirus or the indexer can hold a new directory open for a moment.
-          if (!['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || wait >= 20) throw e;
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      for (const g of stagedGroups) for (const p of g.staged) mkdirSync(p, { recursive: true, mode: 0o700 });
+      secure(allStaged);
+      for (const g of stagedGroups) {
+        for (let wait = 0; !g.moved; wait++) {
+          try {
+            rename(g.staging, g.top);
+            g.moved = true;
+            created.push(...g.ordered);
+          } catch (e) {
+            if (existsSync(g.top)) break; // Another process made it first.
+            // Antivirus or the indexer can hold a new directory open for a moment.
+            if (!['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || wait >= 20) throw e;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          }
         }
       }
     } finally {
-      if (!moved) rmSync(staging, { recursive: true, force: true });
+      for (const g of stagedGroups) {
+        if (g.moved) continue;
+        try {
+          rmSync(g.staging, { recursive: true, force: true, maxRetries: 3 });
+        } catch {
+          /* Best-effort cleanup; never mask the original error or skip remaining staging dirs. */
+        }
+      }
     }
-    if (moved) return missing;
+    if (stagedGroups.every(g => g.moved)) return created;
   }
   check(false, 'permissions', 'Hurry Up could not create its private Windows state directory. Stop and check status.');
 }
-export function privateDirectory(path) {
-  safePath(path);
-  const target = resolve(path);
-  if (process.platform === 'win32') {
-    const made = createPrivate(target, { secure: staged => windowsACL(staged, staged) });
-    // Verified under the staging name; the rename kept each directory's identity and ACL.
-    remember(made, performance.now());
-    safePath(path, true);
-    windowsACL([target], []);
-    return path;
+export function createPrivate(target, options = {}) {
+  return createPrivateMany([target], options);
+}
+export function privateDirectories(paths, { platform = process.platform, run = runWindowsAcl, now, create = createPrivateMany } = {}) {
+  const list = [...new Set(paths.map(path => (safePath(path), resolve(path))))];
+  if (!list.length) return [];
+  if (platform === 'win32') {
+    const acl = () => ({ run, now: now ?? performance.now() });
+    const existing = list.filter(existsSync);
+    if (existing.length) windowsACL(existing, [], acl());
+    const made = create(list, { secure: staged => windowsACL(staged, staged, acl()) });
+    // Verified under the staging names; the renames kept each directory's identity and ACL.
+    if (made.length) remember(made, now ?? performance.now());
+    for (const target of list) safePath(target, true);
+    windowsACL(list, [], acl());
+    return list;
   }
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  safePath(path, true);
+  for (const target of list) {
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    safePath(target, true);
+  }
+  return list;
+}
+export function privateDirectory(path) {
+  privateDirectories([path]);
   return path;
 }
 export function home(env = process.env, userHome = homedir(), platform = process.platform) {

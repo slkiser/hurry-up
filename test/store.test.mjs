@@ -32,7 +32,9 @@ import {
   home,
   clock,
   privateDirectory,
+  privateDirectories,
   createPrivate,
+  createPrivateMany,
   verifyPrivateDirectories,
   windowsACL,
   windowsBoot,
@@ -425,6 +427,123 @@ test('a concurrent creator that wins the rename is used; a failed ACL step leave
   );
   assert.equal(existsSync(join(dir, 'other')), false);
   assert.deepEqual(readdirSync(dir), ['state'], 'the staging directory was removed');
+});
+
+test('createPrivateMany stages shared and disjoint missing trees for one ACL call and cleans up on failure', t => {
+  const dir = temp(t);
+  const secured = [];
+  const made = createPrivateMany(
+    [
+      join(dir, 'h'),
+      join(dir, 'h', 'load-lock'),
+      join(dir, 'h', 'runtime', 'turns'),
+      join(dir, 'h', 'runtime', 'bindings'),
+      join(dir, 'other', 'sub')
+    ],
+    {
+      secure: paths => {
+        secured.push(paths);
+        assert.equal(existsSync(join(dir, 'h')), false);
+        assert.equal(existsSync(join(dir, 'other')), false);
+      }
+    }
+  );
+  assert.equal(secured.length, 1, 'all missing trees secured in a single ACL call');
+  assert.equal(secured[0].length, 7);
+  assert.equal(made.length, 7);
+  assert.deepEqual(readdirSync(dir).sort(), ['h', 'other']);
+  for (const p of made) assert.ok(existsSync(p), p);
+
+  // Concurrent race on one of two disjoint roots retries only what is still missing.
+  const rename = (from, to) => {
+    if (existsSync(to)) throw Object.assign(new Error('exists'), { code: 'EPERM' });
+    renameSync(from, to);
+  };
+  let calls = 0;
+  const raced = createPrivateMany([join(dir, 'r1', 'leaf'), join(dir, 'r2', 'leaf')], {
+    rename,
+    secure: () => {
+      if (++calls === 1) mkdirSync(join(dir, 'r2'));
+    }
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(raced.sort(), [join(dir, 'r1'), join(dir, 'r1', 'leaf'), join(dir, 'r2', 'leaf')].sort());
+  assert.deepEqual(readdirSync(dir).sort(), ['h', 'other', 'r1', 'r2']);
+
+  // A failing ACL call cleans up every staging directory.
+  assert.throws(
+    () =>
+      createPrivateMany([join(dir, 'fail-a', 'x'), join(dir, 'fail-b', 'y')], {
+        rename,
+        secure: () => {
+          throw new Error('acl refused');
+        }
+      }),
+    /acl refused/
+  );
+  assert.deepEqual(readdirSync(dir).sort(), ['h', 'other', 'r1', 'r2']);
+  assert.deepEqual(privateDirectories([join(dir, 'pd', 'a'), join(dir, 'pd', 'b')]).length, 2);
+});
+
+test('Windows privateDirectories verifies existing parents fail-closed before creating subdirectories', t => {
+  const dir = temp(t),
+    parent = join(dir, 'parent'),
+    child = join(parent, 'child'),
+    child2 = join(parent, 'child2'),
+    t0 = Math.ceil(performance.now()) + 1;
+  mkdirSync(parent, { mode: 0o700 });
+
+  let createCalls = 0;
+  const deniedCalls = [];
+  assert.throws(
+    () =>
+      privateDirectories([parent, child], {
+        platform: 'win32',
+        now: t0,
+        run(pending, created) {
+          deniedCalls.push({ pending, created });
+          return 'a directory allows other users';
+        },
+        create(...args) {
+          createCalls++;
+          return createPrivateMany(...args);
+        }
+      }),
+    e => e.code === 'permissions' && /allows other users/.test(e.message)
+  );
+  assert.equal(createCalls, 0, 'createPrivateMany is never called when an existing parent fails ACL verification');
+  assert.equal(deniedCalls.length, 1);
+  assert.ok(deniedCalls[0].pending.includes(parent));
+  assert.deepEqual(deniedCalls[0].created, []);
+  assert.equal(existsSync(child), false, 'child is never created inside an unverified parent');
+  assert.deepEqual(readdirSync(parent), [], 'no staging directories are created inside an unverified parent');
+
+  // Once the existing parent passes, it is verified before staging child, and cached for later calls.
+  const calls = [];
+  const run = (pending, created) => {
+    if (!created.length && pending.includes(parent)) assert.deepEqual(readdirSync(parent), [], 'parent verified before staging');
+    calls.push({ pending, created });
+    return null;
+  };
+  privateDirectories([parent, child], { platform: 'win32', now: t0, run });
+  assert.equal(existsSync(child), true);
+  assert.equal(calls.length, 2, '1 check for existing parent + 1 check to secure staged child; trailing check is cached');
+  assert.deepEqual(calls[0].created, []);
+  assert.ok(calls[0].pending.includes(parent));
+  assert.equal(calls[1].created.length, 1);
+
+  // Already-verified existing parent pays 0 PowerShell calls; only the new missing child is staged and secured.
+  const beforeCached = calls.length;
+  privateDirectories([parent, child2], { platform: 'win32', now: t0 + 1, run });
+  assert.equal(existsSync(child2), true);
+  assert.equal(calls.length - beforeCached, 1);
+  assert.equal(calls.at(-1).created.length, 1);
+
+  // Empty existing set pays 0 pre-check PowerShell calls and stages the whole new tree in 1 call.
+  const beforeFresh = calls.length;
+  privateDirectories([join(dir, 'fresh', 'a'), join(dir, 'fresh', 'b')], { platform: 'win32', now: t0 + 2, run });
+  assert.equal(calls.length - beforeFresh, 1);
+  assert.equal(calls.at(-1).created.length, 3);
 });
 
 test('the Windows boot identity is computed without PowerShell, in the LastBootUpTime tick form', () => {

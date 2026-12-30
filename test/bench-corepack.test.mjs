@@ -25,9 +25,23 @@ test('supervisor package-manager env reuses the local Corepack cache and fails c
   );
   assert.deepEqual(env, { HOME: '/redirected/home', PATH: '/bin' }, 'the redirected env is not mutated');
   assert.ok(
-    !Object.keys(environment(temporary(t))).some(k => k.startsWith('COREPACK_')),
-    'CLI-under-test environments carry no Corepack settings'
+    !Object.keys(environment(temporary(t))).some(k => k.startsWith('COREPACK_') || k.startsWith('VP_')),
+    'CLI-under-test environments carry no Corepack or Vite+ settings'
   );
+  assert.equal(packageManagerEnv(env, { VP_HOME: '/host/vp', HOME: '/real' }, 'linux', () => false).VP_HOME, '/host/vp');
+  const winVp = packageManagerEnv(
+    env,
+    { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local', USERPROFILE: 'C:\\Users\\u' },
+    'win32',
+    p => p === path.join('C:\\Users\\u\\AppData\\Local', 'vite-plus', 'data')
+  );
+  assert.equal(winVp.VP_BIN_DIR, path.join('C:\\Users\\u\\AppData\\Local', 'vite-plus', 'bin'));
+  assert.equal(winVp.VP_DATA_DIR, path.join('C:\\Users\\u\\AppData\\Local', 'vite-plus', 'data'));
+  assert.equal(winVp.VP_CACHE_DIR, path.join('C:\\Users\\u\\AppData\\Local', 'vite-plus', 'cache'));
+  const unixVp = packageManagerEnv(env, { HOME: '/real' }, 'linux', p => p === path.join('/real', '.local', 'share', 'vite-plus'));
+  assert.equal(unixVp.VP_BIN_DIR, path.join('/real', '.local', 'share', 'vite-plus', 'bin'));
+  assert.equal(unixVp.VP_DATA_DIR, path.join('/real', '.local', 'share', 'vite-plus'));
+  assert.equal(unixVp.VP_CACHE_DIR, path.join('/real', '.cache', 'vite-plus'));
 });
 
 test(

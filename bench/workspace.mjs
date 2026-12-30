@@ -47,14 +47,50 @@ export function environment(root, parent = process.env) {
   return env;
 }
 // Only for package-manager commands the supervisor runs, never a CLI-under-test env. The redirected
-// HOME hides cached Corepack binaries; reuse the local cache and fail closed instead of downloading one.
-export function packageManagerEnv(env, parent = process.env, platform = process.platform) {
+// HOME/LOCALAPPDATA hides cached Corepack and Vite+ binaries; reuse the local cache and fail closed
+// instead of downloading one.
+export function packageManagerEnv(env, parent = process.env, platform = process.platform, exists = fs.existsSync) {
   const home =
     parent.COREPACK_HOME ??
     (platform === 'win32'
       ? path.join(parent.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'node', 'corepack')
       : path.join(parent.XDG_CACHE_HOME ?? path.join(parent.HOME ?? os.homedir(), '.cache'), 'node', 'corepack'));
-  return { ...env, COREPACK_HOME: home, COREPACK_ENABLE_NETWORK: '0', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', COREPACK_ENABLE_AUTO_PIN: '0' };
+  const vp = {};
+  if (parent.VP_HOME) {
+    vp.VP_HOME = parent.VP_HOME;
+  } else if (parent.VP_BIN_DIR && parent.VP_DATA_DIR && parent.VP_CACHE_DIR) {
+    vp.VP_BIN_DIR = parent.VP_BIN_DIR;
+    vp.VP_DATA_DIR = parent.VP_DATA_DIR;
+    vp.VP_CACHE_DIR = parent.VP_CACHE_DIR;
+  } else {
+    const vpHome = path.join(platform === 'win32' ? (parent.USERPROFILE ?? os.homedir()) : (parent.HOME ?? os.homedir()), '.vite-plus');
+    if (exists(path.join(vpHome, 'current'))) {
+      vp.VP_HOME = vpHome;
+    } else if (platform === 'win32') {
+      const base = path.join(parent.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'vite-plus');
+      const data = path.join(base, 'data');
+      if (exists(data)) {
+        vp.VP_BIN_DIR = path.join(base, 'bin');
+        vp.VP_DATA_DIR = data;
+        vp.VP_CACHE_DIR = path.join(base, 'cache');
+      }
+    } else {
+      const data = path.join(parent.XDG_DATA_HOME ?? path.join(parent.HOME ?? os.homedir(), '.local', 'share'), 'vite-plus');
+      if (exists(data)) {
+        vp.VP_BIN_DIR = path.join(data, 'bin');
+        vp.VP_DATA_DIR = data;
+        vp.VP_CACHE_DIR = path.join(parent.XDG_CACHE_HOME ?? path.join(parent.HOME ?? os.homedir(), '.cache'), 'vite-plus');
+      }
+    }
+  }
+  return {
+    ...env,
+    ...vp,
+    COREPACK_HOME: home,
+    COREPACK_ENABLE_NETWORK: '0',
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+    COREPACK_ENABLE_AUTO_PIN: '0'
+  };
 }
 function fileIdentity(file) {
   const s = fs.lstatSync(file);
