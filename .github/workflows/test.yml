@@ -50,7 +50,6 @@ jobs:
         with: &vp-options
           node-manager: false
           cache: true
-          cache-toolchain: true
           run-install: |
             args: ["--frozen-lockfile", "--ignore-scripts"]
       - name: Check formatting and lint

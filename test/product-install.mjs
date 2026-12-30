@@ -6,9 +6,8 @@ import { install } from '../installer/lifecycle.mjs';
 import { Controller } from '../integrations/common.mjs';
 import { contract } from '../integrations/registry.mjs';
 import { clock, privateDirectory } from '../src/store.mjs';
-import { privateTemp } from './private-temp.mjs';
+import { RUNTIME_SUBDIRS, privateTemp } from './private-temp.mjs';
 import { controllerConfig, isolateConfig, testClock, testDirectory } from './product-harness.mjs';
-import { RUNTIME_SUBDIRS } from './private-temp.mjs';
 import { stripT3Markers } from './standalone-env.mjs';
 
 function homeEnv(dir) {

@@ -439,7 +439,6 @@ test('ACC-CI: read-only jobs run offline with pinned tools and frozen installs',
     assert.equal(provision.uses, 'voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28');
     assert.equal(provision.with['node-manager'], false);
     assert.equal(provision.with.cache, true);
-    assert.equal(provision.with['cache-toolchain'], true);
     assert.deepEqual(parse(provision.with['run-install']).args, ['--frozen-lockfile', '--ignore-scripts']);
     assert.ok(job.steps.indexOf(provision) < job.steps.findIndex(step => step.run?.startsWith('pnpm run ')), 'installed before checks');
     for (const context of [job, ...job.steps]) {

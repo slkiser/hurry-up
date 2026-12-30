@@ -362,7 +362,14 @@ export function createPrivateMany(targets, { secure, rename = renameSync, attemp
         }
       }
     } finally {
-      for (const g of stagedGroups) if (!g.moved) rmSync(g.staging, { recursive: true, force: true });
+      for (const g of stagedGroups) {
+        if (g.moved) continue;
+        try {
+          rmSync(g.staging, { recursive: true, force: true, maxRetries: 3 });
+        } catch {
+          /* Best-effort cleanup; never mask the original error or skip remaining staging dirs. */
+        }
+      }
     }
     if (stagedGroups.every(g => g.moved)) return created;
   }
@@ -371,15 +378,18 @@ export function createPrivateMany(targets, { secure, rename = renameSync, attemp
 export function createPrivate(target, options = {}) {
   return createPrivateMany([target], options);
 }
-export function privateDirectories(paths) {
+export function privateDirectories(paths, { platform = process.platform, run = runWindowsAcl, now, create = createPrivateMany } = {}) {
   const list = [...new Set(paths.map(path => (safePath(path), resolve(path))))];
   if (!list.length) return [];
-  if (process.platform === 'win32') {
-    const made = createPrivateMany(list, { secure: staged => windowsACL(staged, staged) });
+  if (platform === 'win32') {
+    const acl = () => ({ run, now: now ?? performance.now() });
+    const existing = list.filter(existsSync);
+    if (existing.length) windowsACL(existing, [], acl());
+    const made = create(list, { secure: staged => windowsACL(staged, staged, acl()) });
     // Verified under the staging names; the renames kept each directory's identity and ACL.
-    if (made.length) remember(made, performance.now());
+    if (made.length) remember(made, now ?? performance.now());
     for (const target of list) safePath(target, true);
-    windowsACL(list, []);
+    windowsACL(list, [], acl());
     return list;
   }
   for (const target of list) {

@@ -485,6 +485,67 @@ test('createPrivateMany stages shared and disjoint missing trees for one ACL cal
   assert.deepEqual(privateDirectories([join(dir, 'pd', 'a'), join(dir, 'pd', 'b')]).length, 2);
 });
 
+test('Windows privateDirectories verifies existing parents fail-closed before creating subdirectories', t => {
+  const dir = temp(t),
+    parent = join(dir, 'parent'),
+    child = join(parent, 'child'),
+    child2 = join(parent, 'child2'),
+    t0 = Math.ceil(performance.now()) + 1;
+  mkdirSync(parent, { mode: 0o700 });
+
+  let createCalls = 0;
+  const deniedCalls = [];
+  assert.throws(
+    () =>
+      privateDirectories([parent, child], {
+        platform: 'win32',
+        now: t0,
+        run(pending, created) {
+          deniedCalls.push({ pending, created });
+          return 'a directory allows other users';
+        },
+        create(...args) {
+          createCalls++;
+          return createPrivateMany(...args);
+        }
+      }),
+    e => e.code === 'permissions' && /allows other users/.test(e.message)
+  );
+  assert.equal(createCalls, 0, 'createPrivateMany is never called when an existing parent fails ACL verification');
+  assert.equal(deniedCalls.length, 1);
+  assert.ok(deniedCalls[0].pending.includes(parent));
+  assert.deepEqual(deniedCalls[0].created, []);
+  assert.equal(existsSync(child), false, 'child is never created inside an unverified parent');
+  assert.deepEqual(readdirSync(parent), [], 'no staging directories are created inside an unverified parent');
+
+  // Once the existing parent passes, it is verified before staging child, and cached for later calls.
+  const calls = [];
+  const run = (pending, created) => {
+    if (!created.length && pending.includes(parent)) assert.deepEqual(readdirSync(parent), [], 'parent verified before staging');
+    calls.push({ pending, created });
+    return null;
+  };
+  privateDirectories([parent, child], { platform: 'win32', now: t0, run });
+  assert.equal(existsSync(child), true);
+  assert.equal(calls.length, 2, '1 check for existing parent + 1 check to secure staged child; trailing check is cached');
+  assert.deepEqual(calls[0].created, []);
+  assert.ok(calls[0].pending.includes(parent));
+  assert.equal(calls[1].created.length, 1);
+
+  // Already-verified existing parent pays 0 PowerShell calls; only the new missing child is staged and secured.
+  const beforeCached = calls.length;
+  privateDirectories([parent, child2], { platform: 'win32', now: t0 + 1, run });
+  assert.equal(existsSync(child2), true);
+  assert.equal(calls.length - beforeCached, 1);
+  assert.equal(calls.at(-1).created.length, 1);
+
+  // Empty existing set pays 0 pre-check PowerShell calls and stages the whole new tree in 1 call.
+  const beforeFresh = calls.length;
+  privateDirectories([join(dir, 'fresh', 'a'), join(dir, 'fresh', 'b')], { platform: 'win32', now: t0 + 2, run });
+  assert.equal(calls.length - beforeFresh, 1);
+  assert.equal(calls.at(-1).created.length, 3);
+});
+
 test('the Windows boot identity is computed without PowerShell, in the LastBootUpTime tick form', () => {
   // .NET: new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks
   assert.equal(windowsBoot(Date.UTC(2026, 0, 1, 1), 3600), '639028224000000000');
