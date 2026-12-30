@@ -31,6 +31,7 @@ export function getPrePushFiles() {
   return [
     ...smoke,
     ...files([
+      'product-chaos-reliability',
       'product-explicit',
       'product-limits',
       'product-runtime',
@@ -85,7 +86,15 @@ const weights = new Map(
     [6, 'product-tool-classes'],
     [5, 'product-grok-lifecycle', 'product-integrations', 'product-recovery'],
     [4, 'acceptance-observations', 'product-copilot', 'product-install-all'],
-    [3, 'acceptance-transcript', 'product-host-version', 'product-observations', 'product-runtime', 'product-skills'],
+    [
+      3,
+      'acceptance-transcript',
+      'product-chaos-reliability',
+      'product-host-version',
+      'product-observations',
+      'product-runtime',
+      'product-skills'
+    ],
     [
       2,
       'core',

@@ -195,6 +195,8 @@ export function admit(c, binding, commit) {
       'binding',
       'A native session/turn was attached to a different root.'
     );
+    // An already-recorded historical turn must not rewind `current` or supersede a newer root.
+    if (old && value.current && hash(value.current.root) !== hash(old.root)) return old;
     return authority(c, binding, store => {
       if (store) {
         const { thread, request } = binding.t3;
@@ -212,13 +214,31 @@ export function admit(c, binding, commit) {
             'A newer or different request owns this T3 run.'
           );
         }
-        if (commit)
-          store.transaction(registry(thread), old => {
-            const record = old ?? { version: 1, generation: 0, owners: {}, aliases: {} };
-            record.intent = binding;
-            return { value: record };
-          });
       }
+      // Serialize supersession with admission under sessionLock so parallel prompts
+      // on one session can never leave the overwritten root active and orphaned.
+      const prior = value.current;
+      if (
+        !binding.parent &&
+        prior &&
+        !prior.parent &&
+        prior.turn !== binding.turn &&
+        hash(prior.root) !== hash(binding.root) &&
+        c.openTurn(prior) &&
+        !c.replaced(prior)
+      ) {
+        const current = execution(c, prior);
+        const identity = hash(['superseded', prior.turn, binding.turn]);
+        c.settleInflightNow(current, identity);
+        const ended = c.finish(current, identity, { superseded: true });
+        check(!ended.error, ended.error ?? 'finish', 'Hurry Up could not close the previous request before starting a new one.');
+      }
+      if (store && commit)
+        store.transaction(registry(binding.t3.thread), old => {
+          const record = old ?? { version: 1, generation: 0, owners: {}, aliases: {} };
+          record.intent = binding;
+          return { value: record };
+        });
       if (commit || store) {
         value.pending = binding;
         c.bindings.transaction(key, () => ({ value }));

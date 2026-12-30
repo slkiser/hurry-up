@@ -529,6 +529,107 @@ function recordOutcome(s, who, event) {
   const guard = s.config.loopGuard ?? DEFAULTS.loopGuard;
   return guard.enabled && who.loopStreak === guard.sameErrorLimit;
 }
+function evaluateBoundary(s, who, event, v, problems, settling) {
+  const closing = ['report', 'close', 'status'].includes(event.work),
+    localClosure = closing && event.billable === false;
+  const cutoff = reserve(s) > 0 ? Math.min(s.config.delegationCutoffFraction, reserveThreshold(s)) : s.config.delegationCutoffFraction;
+  const near = Object.values(settling ?? v).some(x => x.unknown || x.fraction >= cutoff);
+  // An outstanding question to the user blocks task work and delegation; the model may still ask it, report, close or check status.
+  const asking = problems.filter(p => s.intent.questions.includes(p) || p.startsWith(UNCHECKED_HOST) || p.startsWith(UNSUPPORTED_SETUP)),
+    blocking = problems.length - asking.length;
+  let allow = true,
+    counted = false,
+    reports = who.reports ?? 0,
+    crossed = false;
+  if (who.active) {
+    // stop-now: after the limit a participant may still make the model requests that write its report: at most REPORT_REQUESTS
+    // (3), and none once it has had REPORT_REFUSALS (5) task or delegation attempts refused (then it is not reporting). A
+    // secondary boundary (secondary:true) re-checks something already counted: pi-subagents' child prompt and child admission
+    // after the parent's tool call.
+    // A secondary model admission with no report request counted yet belongs to a step admitted before the limit (a refused
+    // step makes no request): the limit fell between the two, and that request is the participant's first report request.
+    counted = event.secondary !== true;
+    crossed = !counted && s.triggered && reports === 0;
+    const reporting =
+      s.intent.mode === 'stop-now' &&
+      event.work === 'model' &&
+      (who.refused ?? 0) < REPORT_REFUSALS &&
+      (counted ? reports < REPORT_REQUESTS : crossed || (reports > 0 && reports <= REPORT_REQUESTS));
+    if (
+      (!localClosure && (blocking || (asking.length && !['model', 'report', 'close', 'status', 'tick'].includes(event.work)))) ||
+      (event.work === 'delegate' && (near || event.unjoinable === true)) ||
+      (s.triggered && (event.work === 'delegate' || (s.intent.mode !== 'finish' && !closing && event.work !== 'tick' && !reporting)))
+    )
+      allow = false;
+  } else allow = false;
+  return { allow, closing, localClosure, near, counted, reports, crossed };
+}
+function buildBoundaryPolicy(s, who, event, v, problems, messages, previousStages, { allow, localClosure, near }) {
+  const work = ['task', 'model', 'delegate', 'report', 'close', 'status', 'tick'].includes(event.work) ? event.work : 'unspecified';
+  const delegationPhase =
+    event.unjoinable === true
+      ? 'unjoinable'
+      : !s.capabilities.children
+        ? 'unavailable'
+        : s.intent.delegation === 'avoid'
+          ? 'user-disallowed'
+          : problems.length
+            ? 'unresolved'
+            : s.triggered
+              ? 'post-limit'
+              : near
+                ? 'cutoff'
+                : 'open';
+  const admissionReason = !who.active
+    ? 'participant-inactive'
+    : allow
+      ? localClosure
+        ? 'local-closure'
+        : s.triggered && s.intent.mode === 'finish'
+          ? 'finish-current-work'
+          : 'within-policy'
+      : event.work === 'delegate' && delegationPhase !== 'open'
+        ? `delegation-${delegationPhase}`
+        : problems.length
+          ? 'constraints-unresolved'
+          : s.triggered
+            ? 'limit-reached'
+            : 'admission-denied';
+  return {
+    at: s.clock.wall,
+    elapsedMs: s.elapsed,
+    limitsHash: hash({ limits: s.intent.limits, rule: s.intent.rule, mode: s.intent.mode, strictness: s.intent.strictness }),
+    work,
+    billable: typeof event.billable === 'boolean' ? event.billable : null,
+    expansion: work === 'delegate' ? 'delegation' : ['task', 'model', 'unspecified'].includes(work) ? 'unknown' : 'none',
+    phase: problems.length ? 'unresolved' : s.triggered ? 'post-limit' : near ? 'near-limit' : 'within-limit',
+    delegationPhase,
+    admissionReason,
+    allow,
+    triggered: s.triggered,
+    reminderDue: messages.length > 0,
+    dimensions: Object.fromEntries(
+      Object.entries(v).map(([key, value]) => {
+        const next = stage(s, key, value),
+          previous = previousStages[key] ?? 0;
+        return [
+          key,
+          {
+            used: value.used ?? null,
+            limit: value.limit ?? null,
+            fraction: value.unknown ? null : value.fraction,
+            unknown: value.unknown === true,
+            ...(key === 'cost' ? { approximate: value.approximate === true } : {}),
+            exceeded: value.exceeded,
+            stage: next,
+            previousStage: previous,
+            due: messages.length > 0 && (value.unknown === true || next > previous || (s.triggered && value.exceeded))
+          }
+        ];
+      })
+    )
+  };
+}
 export function reduce(original, event) {
   const s = structuredClone(validate(original));
   id(event.id);
@@ -604,6 +705,34 @@ export function reduce(original, event) {
       'event-conflict',
       'The host reused an event identity with different contents. Stop additional work.'
     );
+    // Revalidate an earlier boundary approval against current clock and limits so a
+    // retried hook after a lost reply can never replay allow:true past the deadline.
+    // Evaluate on a probe clone so a still-allowed duplicate never ticks a new opportunity,
+    // and retain prior.policy and empty messages so observation history stays intact.
+    if (event.type === 'boundary' && prior.allow) {
+      const probe = structuredClone(s),
+        probeWho = participant(probe, event.agent);
+      tick(probe, event.clock);
+      const cost = total(probe.ledger, probe.expected),
+        v = values(probe, cost),
+        { problems, settling } = coverage(probe, cost, event);
+      probe.triggered ||= reached(probe.intent.rule, v);
+      if (event.work === 'delegate' && (!probe.capabilities.children || probe.intent.delegation === 'avoid')) problems.push(NO_DELEGATION);
+      const decision = evaluateBoundary(probe, probeWho, event, v, problems, settling);
+      if (!decision.allow) {
+        const advanced = !original.triggered && probe.triggered;
+        if (advanced) probe.controlGeneration = generation + 1;
+        return {
+          state: probe,
+          allow: false,
+          messages: [],
+          stops: [],
+          duplicate: true,
+          ...(advanced && !staleEpoch && !staleControl ? { advancedControl: probe.controlGeneration } : {}),
+          policy: prior.policy ?? null
+        };
+      }
+    }
     return {
       state: s,
       allow: prior.allow,
@@ -789,54 +918,32 @@ export function reduce(original, event) {
     const text = `HURRYUP: Stop repeating the failing step. ${strict ? 'Stop work and report the blocker to the user.' : 'Pivot to another approach or report the blocker to the user.'}`;
     messages.push({ agent: event.agent, type: 'loop-break', text: fitSentences(text, s.capabilities.reminderChars) });
   }
-  const closing = ['report', 'close', 'status'].includes(event.work),
-    localClosure = closing && event.billable === false;
-  const cutoff = reserve(s) > 0 ? Math.min(s.config.delegationCutoffFraction, reserveThreshold(s)) : s.config.delegationCutoffFraction;
-  const near = Object.values(settling ?? v).some(x => x.unknown || x.fraction >= cutoff);
-  // An outstanding question to the user blocks task work and delegation; the model may still ask it, report, close or check status.
-  const asking = problems.filter(p => s.intent.questions.includes(p) || p.startsWith(UNCHECKED_HOST) || p.startsWith(UNSUPPORTED_SETUP)),
-    blocking = problems.length - asking.length;
-  if (event.type === 'boundary' && who.active) {
-    // stop-now: after the limit a participant may still make the model requests that write its report: at most REPORT_REQUESTS
-    // (3), and none once it has had REPORT_REFUSALS (5) task or delegation attempts refused (then it is not reporting). A
-    // secondary boundary (secondary:true) re-checks something already counted: pi-subagents' child prompt and child admission
-    // after the parent's tool call.
-    // A secondary model admission with no report request counted yet belongs to a step admitted before the limit (a refused
-    // step makes no request): the limit fell between the two, and that request is the participant's first report request.
-    const counted = event.secondary !== true,
-      reports = who.reports ?? 0,
-      crossed = !counted && s.triggered && reports === 0;
-    const reporting =
-      s.intent.mode === 'stop-now' &&
-      event.work === 'model' &&
-      (who.refused ?? 0) < REPORT_REFUSALS &&
-      (counted ? reports < REPORT_REQUESTS : crossed || (reports > 0 && reports <= REPORT_REQUESTS));
-    if (
-      (!localClosure && (blocking || (asking.length && !['model', 'report', 'close', 'status', 'tick'].includes(event.work)))) ||
-      (event.work === 'delegate' && (near || event.unjoinable === true)) ||
-      (s.triggered && (event.work === 'delegate' || (s.intent.mode !== 'finish' && !closing && event.work !== 'tick' && !reporting)))
-    )
-      allow = false;
-    if (
-      !allow &&
-      s.triggered &&
-      s.intent.mode === 'stop-now' &&
-      !['model', 'tick'].includes(event.work) &&
-      !closing &&
-      event.secondary !== true
-    )
-      who.refused = (who.refused ?? 0) + 1;
-    if (allow && s.triggered && s.intent.mode === 'stop-now' && event.work === 'model' && (counted || crossed)) who.reports = reports + 1;
-    if (allow && (event.work === 'task' || event.work === 'delegate')) who.workedSinceBounce = true;
-    const stages = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, stage(s, k, x)]));
-    // remind:false is a policy-only admission: identical allow and policy, but it neither emits
-    // a reminder nor consumes a reminder stage; the next reminding boundary delivers it.
-    if (event.remind !== false && (problems.length || s.triggered || Object.entries(stages).some(([k, n]) => n > (who.stages[k] ?? 0)))) {
-      messages.push({ agent: event.agent, text: reminder(s, who, v, problems) });
-      who.stages = stages;
+  let boundaryDecision = null;
+  if (event.type === 'boundary') {
+    boundaryDecision = evaluateBoundary(s, who, event, v, problems, settling);
+    allow = boundaryDecision.allow;
+    if (who.active) {
+      const { closing, counted, reports, crossed } = boundaryDecision;
+      if (
+        !allow &&
+        s.triggered &&
+        s.intent.mode === 'stop-now' &&
+        !['model', 'tick'].includes(event.work) &&
+        !closing &&
+        event.secondary !== true
+      )
+        who.refused = (who.refused ?? 0) + 1;
+      if (allow && s.triggered && s.intent.mode === 'stop-now' && event.work === 'model' && (counted || crossed)) who.reports = reports + 1;
+      if (allow && (event.work === 'task' || event.work === 'delegate')) who.workedSinceBounce = true;
+      const stages = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, stage(s, k, x)]));
+      // remind:false is a policy-only admission: identical allow and policy, but it neither emits
+      // a reminder nor consumes a reminder stage; the next reminding boundary delivers it.
+      if (event.remind !== false && (problems.length || s.triggered || Object.entries(stages).some(([k, n]) => n > (who.stages[k] ?? 0)))) {
+        messages.push({ agent: event.agent, text: reminder(s, who, v, problems) });
+        who.stages = stages;
+      }
     }
   }
-  if (event.type === 'boundary' && !who.active) allow = false;
   if (s.triggered && s.intent.mode === 'immediate' && !['stop-result', 'finish'].includes(event.type)) {
     for (const [agent, p] of Object.entries(s.people).sort(([a], [b]) => participantDepth(s.people, b) - participantDepth(s.people, a)))
       if (p.active) {
@@ -845,73 +952,7 @@ export function reduce(original, event) {
       }
   }
   if (!original.triggered && s.triggered) s.controlGeneration = generation + 1;
-  let policy = null;
-  if (event.type === 'boundary') {
-    const work = ['task', 'model', 'delegate', 'report', 'close', 'status', 'tick'].includes(event.work) ? event.work : 'unspecified';
-    const delegationPhase =
-      event.unjoinable === true
-        ? 'unjoinable'
-        : !s.capabilities.children
-          ? 'unavailable'
-          : s.intent.delegation === 'avoid'
-            ? 'user-disallowed'
-            : problems.length
-              ? 'unresolved'
-              : s.triggered
-                ? 'post-limit'
-                : near
-                  ? 'cutoff'
-                  : 'open';
-    const admissionReason = !who.active
-      ? 'participant-inactive'
-      : allow
-        ? localClosure
-          ? 'local-closure'
-          : s.triggered && s.intent.mode === 'finish'
-            ? 'finish-current-work'
-            : 'within-policy'
-        : event.work === 'delegate' && delegationPhase !== 'open'
-          ? `delegation-${delegationPhase}`
-          : problems.length
-            ? 'constraints-unresolved'
-            : s.triggered
-              ? 'limit-reached'
-              : 'admission-denied';
-    policy = {
-      at: s.clock.wall,
-      elapsedMs: s.elapsed,
-      limitsHash: hash({ limits: s.intent.limits, rule: s.intent.rule, mode: s.intent.mode, strictness: s.intent.strictness }),
-      work,
-      billable: typeof event.billable === 'boolean' ? event.billable : null,
-      expansion: work === 'delegate' ? 'delegation' : ['task', 'model', 'unspecified'].includes(work) ? 'unknown' : 'none',
-      phase: problems.length ? 'unresolved' : s.triggered ? 'post-limit' : near ? 'near-limit' : 'within-limit',
-      delegationPhase,
-      admissionReason,
-      allow,
-      triggered: s.triggered,
-      reminderDue: messages.length > 0,
-      dimensions: Object.fromEntries(
-        Object.entries(v).map(([key, value]) => {
-          const next = stage(s, key, value),
-            previous = previousStages[key] ?? 0;
-          return [
-            key,
-            {
-              used: value.used ?? null,
-              limit: value.limit ?? null,
-              fraction: value.unknown ? null : value.fraction,
-              unknown: value.unknown === true,
-              ...(key === 'cost' ? { approximate: value.approximate === true } : {}),
-              exceeded: value.exceeded,
-              stage: next,
-              previousStage: previous,
-              due: messages.length > 0 && (value.unknown === true || next > previous || (s.triggered && value.exceeded))
-            }
-          ];
-        })
-      )
-    };
-  }
+  const policy = boundaryDecision ? buildBoundaryPolicy(s, who, event, v, problems, messages, previousStages, boundaryDecision) : null;
   s.events[event.id] = { fingerprint, allow, ...(policy ? { policy } : {}) };
   return {
     state: s,
