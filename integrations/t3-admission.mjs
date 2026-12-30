@@ -12,17 +12,20 @@ export async function admitTurn(
   { notified = false, nativePrompt = input.prompt, issue, received, onRevision } = {}
 ) {
   const previous = c.lookup(session),
+    historical = !input.agent_id && c.hasTurn(session, turn) && (!previous || previous.turn !== String(turn)),
     from = t3?.from;
   const reply = t3?.reply ? `t3:${t3.reply}` : undefined;
   const kept = Boolean(t3?.issue && !notified && c.limiting(session));
   const asked = t3?.kind === 'agent' && (from || (previous && !previous.parent && c.question(previous)));
-  if (from && previous && hash(previous.root) !== hash(from.root)) await c.supersede(session, turn);
   let binding;
-  if (notified || kept || asked || t3?.kind === 'continue') binding = c.continueRoot(session, turn, from, t3?.t3 ?? null, { kept });
-  else if (t3?.kind === 'helper') {
-    binding = c.attach(t3.parent, session, turn, { t3: t3.t3 });
-    t3Joined(c, input, binding, t3.task);
-  } else if (!input.agent_id) await c.supersede(session, turn, reply, t3 ? t3.text : nativePrompt);
+  if (!historical) {
+    if (from && previous && hash(previous.root) !== hash(from.root)) await c.supersede(session, turn);
+    if (notified || kept || asked || t3?.kind === 'continue') binding = c.continueRoot(session, turn, from, t3?.t3 ?? null, { kept });
+    else if (t3?.kind === 'helper') {
+      binding = c.attach(t3.parent, session, turn, { t3: t3.t3 });
+      t3Joined(c, input, binding, t3.task);
+    } else if (!input.agent_id) await c.supersede(session, turn, reply, t3 ? t3.text : nativePrompt);
+  }
   const continued = Boolean(binding);
   const problem = t3?.issue ?? issue;
   binding ??= c.receive(session, turn, t3 ? (t3.text ?? (problem ? nativePrompt : '')) : nativePrompt, {

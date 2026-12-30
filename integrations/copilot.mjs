@@ -90,7 +90,10 @@ export async function handle(c, input) {
     if (!binding) return {};
     const identity = hash([name, binding.turn, binding.agent]);
     if (!binding.parent) await c.endHelpers(binding, identity);
-    if (c.openTurn(binding)) c.finish(binding, identity);
+    if (c.openTurn(binding)) {
+      const ended = c.finish(binding, identity);
+      check(!ended.error, ended.error ?? 'finish', 'Hurry Up could not record the session end. Stop additional work and check status.');
+    }
     return {};
   }
   if (name === 'userPromptSubmitted') {

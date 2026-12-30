@@ -6,6 +6,7 @@ import {
   openSync,
   closeSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
   fsyncSync,
   renameSync,
@@ -436,59 +437,162 @@ function writerPath(directory, digest) {
   check(/^[a-f0-9]{64}$/.test(digest), 'identity', 'Invalid Hurry Up writer identity.');
   return join(directory, '.lock-' + digest);
 }
-export function locked(directory, action, timeoutMs = 2000, digest, { create = true } = {}) {
-  if (create) privateDirectory(directory);
-  else verifyPrivateDirectories([directory], process.platform, { required: true });
-  const lock = writerPath(directory, digest),
-    wait = timeLeft(timeoutMs),
-    end = performance.now() + wait;
-  // The owner record is ready before the lock exists: a clock that throws (no time left, sysctl failing) must not leave a lock
-  // with no owner, which recovery rightly refuses to remove.
-  const { boot, mono } = clock();
-  for (;;) {
+const NONCE_RE = /^[A-Za-z0-9-]{1,64}$/;
+const CLAIM_MARKER_RE = /^(reclaimed|released)-(?:(\d+)-)?[A-Za-z0-9-]+$/;
+function pidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== 'ESRCH';
+  }
+}
+function readLegacyClaimPid(path) {
+  try {
+    const raw = read(path);
+    const pid = Number(raw?.split(':')[0]);
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+function removeLockDir(path) {
+  try {
+    for (const name of readdirSync(path)) {
+      try {
+        unlinkSync(join(path, name));
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  try {
+    rmdirSync(path);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+}
+// Retiring a lock renames the directory out of the active lock path before removing owner.json,
+// so the active lock path is never observed as an empty directory during release or recovery.
+function retireLock(directory, lock) {
+  const retiring = join(directory, `.lock-retire-${randomUUID()}.tmp`);
+  for (let attempt = 0; ; attempt++) {
     try {
-      mkdirSync(lock, { mode: 0o700 });
+      renameSync(lock, retiring);
       break;
     } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      if (performance.now() >= end) {
-        check(wait === timeoutMs, 'deadline', OUT_OF_TIME);
-        check(false, 'locked', 'Hurry Up state is busy or has an interrupted writer. Stop additional work and check status.');
-      }
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || attempt >= 20) throw e;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
-  const owner = join(lock, 'owner.json');
+  removeLockDir(retiring);
+}
+function stageLock(directory, ownerBytes, nonce) {
+  const stage = join(directory, `.lock-stage-${randomUUID()}.tmp`);
+  mkdirSync(stage, { mode: 0o700 });
   try {
-    writeFileSync(owner, canonical({ pid: process.pid, boot, mono, nonce: randomUUID(), createdAt: new Date().toISOString() }), {
-      flag: 'wx',
-      mode: 0o600
-    });
+    writeFileSync(join(stage, 'owner.json'), ownerBytes, { flag: 'wx', mode: 0o600 });
+    writeFileSync(join(stage, `nonce-${nonce}`), '', { flag: 'wx', mode: 0o600 });
+    return stage;
+  } catch (e) {
+    removeLockDir(stage);
+    throw e;
+  }
+}
+function releaseLock(directory, lock, nonce) {
+  const owner = join(lock, 'owner.json');
+  let parsed = null;
+  try {
+    const raw = read(owner);
+    parsed = raw === null ? null : JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  check(parsed?.nonce === nonce, 'lock-changed', 'The Hurry Up lock changed ownership before it was released.');
+  const sentinel = join(lock, `nonce-${nonce}`);
+  safePath(sentinel);
+  try {
+    renameSync(sentinel, join(lock, `released-${process.pid}-${nonce}`));
+  } catch (e) {
+    if (e.code === 'ENOENT') check(false, 'lock-changed', 'The Hurry Up lock changed ownership before it was released.');
+    throw e;
+  }
+  retireLock(directory, lock);
+}
+function acquireLock(directory, lock, ownerBytes, nonce, timeoutMs) {
+  const wait = timeLeft(timeoutMs),
+    end = performance.now() + wait;
+  const failBusy = () => {
+    check(wait === timeoutMs, 'deadline', OUT_OF_TIME);
+    check(false, 'locked', 'Hurry Up state is busy or has an interrupted writer. Stop additional work and check status.');
+  };
+  if (existsSync(lock) && wait <= 0) failBusy();
+  const stage = stageLock(directory, ownerBytes, nonce);
+  let acquired = false;
+  try {
+    for (;;) {
+      let busy = false;
+      // On POSIX, rename() replaces an empty target directory; never clobber an existing lock directory.
+      if (existsSync(lock)) busy = true;
+      else
+        try {
+          renameSync(stage, lock);
+          acquired = true;
+          break;
+        } catch (e) {
+          const contention =
+            e.code === 'EEXIST' ||
+            e.code === 'ENOTEMPTY' ||
+            (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(e.code));
+          if (!contention) throw e;
+          busy = true;
+        }
+      if (busy) {
+        if (performance.now() >= end) failBusy();
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+  } finally {
+    if (!acquired) removeLockDir(stage);
+  }
+}
+export function locked(directory, action, timeoutMs = 2000, digest, { create = true } = {}) {
+  if (create) privateDirectory(directory);
+  else verifyPrivateDirectories([directory], process.platform, { required: true });
+  const lock = writerPath(directory, digest);
+  // The owner record is ready before the lock exists: a clock that throws (no time left, sysctl failing) or a SIGKILL
+  // mid-write must not leave a lock with no owner, which recovery rightly refuses to remove.
+  const { boot, mono } = clock();
+  const nonce = randomUUID();
+  const ownerBytes = canonical({ pid: process.pid, boot, mono, nonce, createdAt: new Date().toISOString() });
+  acquireLock(directory, lock, ownerBytes, nonce, timeoutMs);
+  try {
     return action();
   } finally {
-    try {
-      unlinkSync(owner);
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw e;
-    }
-    rmdirSync(lock);
+    releaseLock(directory, lock, nonce);
   }
 }
 // A writer lock's owner: 'free' (no lock), 'busy' (its owner may be running), 'stale' (its owner provably exited: no process
 // has its pid, or the machine provably restarted since it was taken, see restarted()) or 'unverifiable' (no readable owner
 // record). A changed macOS or Windows boot identity alone is a clock correction as likely as a restart: the pid decides.
-export function lockState(directory, current = null, digest) {
-  const lock = writerPath(directory, digest),
-    path = join(lock, 'owner.json');
+function lockStateAt(lock, current = null) {
+  const path = join(lock, 'owner.json');
   if (!existsSync(lock)) return { state: 'free' };
-  let raw, owner;
+  let raw = null,
+    owner = null;
   try {
     raw = read(path);
     owner = raw === null ? null : JSON.parse(raw);
   } catch {
     owner = null;
   }
+  if (raw === null && !existsSync(lock)) return { state: 'free' };
   if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) return { state: 'unverifiable', raw };
+  if (owner.nonce !== undefined && (typeof owner.nonce !== 'string' || !NONCE_RE.test(owner.nonce))) return { state: 'unverifiable', raw };
+  const nonce = owner.nonce ?? null;
   let now = current;
   if (now === null)
     try {
@@ -496,25 +600,159 @@ export function lockState(directory, current = null, digest) {
     } catch {
       /* Unknown boot: only a missing pid proves exit. */
     }
-  if (now && restarted(owner, now)) return { state: 'stale', pid: owner.pid, createdAt: owner.createdAt ?? null, raw };
-  let dead = false;
-  try {
-    process.kill(owner.pid, 0);
-  } catch (e) {
-    dead = e.code === 'ESRCH';
+  if (now && restarted(owner, now)) return { state: 'stale', pid: owner.pid, createdAt: owner.createdAt ?? null, raw, nonce };
+  const dead = !pidAlive(owner.pid);
+  return { state: dead ? 'stale' : 'busy', pid: owner.pid, createdAt: owner.createdAt ?? null, raw, nonce };
+}
+export function lockState(directory, current = null, digest) {
+  return lockStateAt(writerPath(directory, digest), current);
+}
+// Atomically claim ownership of a verified stale lock directory before retiring it.
+// Nonced locks serialize on kernel-atomic rename of nonce-<nonce> -> reclaimed-<pid>-<uuid>,
+// so concurrent recoveries or a live replacement with a new nonce can never be clobbered.
+function claimStaleLock(lock, found) {
+  const ownerPath = join(lock, 'owner.json');
+  const claimPath = join(lock, `reclaimed-${process.pid}-${randomUUID()}`);
+  const legacyMarker = join(lock, 'reclaimed-legacy');
+  const winRetry = e => process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(e.code);
+
+  if (found.nonce) {
+    const sentinel = join(lock, `nonce-${found.nonce}`);
+    safePath(sentinel);
+    try {
+      renameSync(sentinel, claimPath);
+      return true;
+    } catch (e) {
+      if (e.code !== 'ENOENT' && !winRetry(e)) throw e;
+    }
   }
-  return { state: dead ? 'stale' : 'busy', pid: owner.pid, createdAt: owner.createdAt ?? null, raw };
+
+  const end = performance.now() + Math.max(0, timeLeft(2000));
+  for (;;) {
+    if (!existsSync(lock)) return false;
+    safePath(lock);
+    let raw;
+    try {
+      raw = read(ownerPath);
+    } catch (e) {
+      if (e.code === 'ENOENT') raw = null;
+      else if (winRetry(e) && performance.now() < end) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        continue;
+      } else throw e;
+    }
+    if (raw === null && !existsSync(lock)) return false;
+    check(raw === found.raw, 'lock-changed', 'The lock changed during recovery.');
+
+    let entries;
+    try {
+      entries = readdirSync(lock);
+    } catch (e) {
+      if (e.code === 'ENOENT') return false;
+      if (winRetry(e) && performance.now() < end) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        continue;
+      }
+      throw e;
+    }
+
+    const nonceFile = entries.find(name => name.startsWith('nonce-'));
+    if (nonceFile) {
+      check(found.nonce && nonceFile === `nonce-${found.nonce}`, 'lock-changed', 'The lock changed during recovery.');
+      const sentinel = join(lock, nonceFile);
+      safePath(sentinel);
+      try {
+        renameSync(sentinel, claimPath);
+        return true;
+      } catch (e) {
+        if (e.code === 'ENOENT') continue;
+        if (winRetry(e) && performance.now() < end) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          continue;
+        }
+        throw e;
+      }
+    }
+
+    const legacy = entries.includes('reclaimed-legacy');
+    const marker = entries.find(name => name !== 'reclaimed-legacy' && CLAIM_MARKER_RE.test(name));
+    if (marker || legacy) {
+      let claimantPid = null;
+      let isReleased = false;
+      if (marker) {
+        const match = CLAIM_MARKER_RE.exec(marker);
+        isReleased = match[1] === 'released';
+        claimantPid = match[2] ? Number(match[2]) : null;
+      } else {
+        claimantPid = readLegacyClaimPid(legacyMarker);
+      }
+      // A live recovery process holding this claim is about to retire .lock; wait for it to finish
+      // instead of racing. A released-* marker belongs to the lock's own owner (already proved stale).
+      if (!isReleased && claimantPid !== null && claimantPid !== process.pid && pidAlive(claimantPid)) {
+        check(performance.now() < end, 'locked', 'Another recovery is in progress for this lock.');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        continue;
+      }
+      const source = join(lock, marker ?? 'reclaimed-legacy');
+      safePath(source);
+      try {
+        renameSync(source, claimPath);
+        return true;
+      } catch (e) {
+        if (e.code === 'ENOENT') continue;
+        if (winRetry(e) && performance.now() < end) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          continue;
+        }
+        throw e;
+      }
+    }
+
+    // Legacy lock directory (owner.json only, no nonce-* sentinel): claim exclusively, then re-verify
+    // that no live nonced lock replaced .lock in the meantime before retiring.
+    const stamp = `${process.pid}:${randomUUID()}`;
+    safePath(legacyMarker);
+    try {
+      writeFileSync(legacyMarker, stamp, { flag: 'wx', mode: 0o600 });
+    } catch (e) {
+      if (e.code === 'EEXIST' || e.code === 'ENOENT') continue;
+      if (winRetry(e) && performance.now() < end) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        continue;
+      }
+      throw e;
+    }
+    let afterRaw = null,
+      afterEntries = [];
+    try {
+      afterRaw = read(ownerPath);
+      afterEntries = readdirSync(lock);
+    } catch (e) {
+      if (e.code === 'ENOENT') return false;
+      throw e;
+    }
+    if (afterRaw !== found.raw || afterEntries.some(name => name.startsWith('nonce-'))) {
+      try {
+        if (read(legacyMarker) === stamp) unlinkSync(legacyMarker);
+      } catch {
+        /* Best-effort cleanup if the directory already changed or vanished. */
+      }
+      check(false, 'lock-changed', 'The lock changed during recovery.');
+    }
+    return true;
+  }
 }
 export function recoverLock(directory, current = null, digest) {
-  const lock = writerPath(directory, digest),
-    path = join(lock, 'owner.json'),
-    found = lockState(directory, current, digest);
+  safePath(directory);
+  const lock = writerPath(directory, digest);
+  safePath(lock);
+  if (!existsSync(lock)) return false;
+  const found = lockStateAt(lock, current);
   if (found.state === 'free') return false;
   check(found.state !== 'unverifiable', 'lock-owner', 'The interrupted lock has no verifiable owner. It has not been removed.');
   check(found.state === 'stale', 'locked', 'The lock owner is alive or cannot be verified. Recovery will not affect that process.');
-  check(read(path) === found.raw, 'lock-changed', 'The lock changed during recovery.');
-  unlinkSync(path);
-  rmdirSync(lock);
+  if (!claimStaleLock(lock, found)) return false;
+  retireLock(directory, lock);
   return true;
 }
 function parseEnvelope(raw) {

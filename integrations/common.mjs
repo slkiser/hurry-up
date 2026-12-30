@@ -1347,7 +1347,7 @@ export class Controller {
       allow: result.allow,
       duplicate: result.duplicate === true,
       pending: result.pending === true,
-      policy: policyFacts(result.policy),
+      policy: policyFacts(result.duplicate ? (result.state?.events?.[event.id]?.policy ?? result.policy) : result.policy),
       ...this.observationSnapshot(binding, result)
     });
     return result;
@@ -1784,6 +1784,7 @@ export class Controller {
       !previous ||
       previous.parent ||
       previous.turn === String(turn) ||
+      this.hasTurn(session, turn) ||
       !this.openTurn(previous) ||
       this.question(previous) ||
       this.revisionTarget(previous, prompt) ||

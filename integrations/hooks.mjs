@@ -164,12 +164,16 @@ async function commandHook(c, input) {
     // own request (codex-lifecycle.mjs).
     // Settlement and usage can still arrive on a finished participant. Commit the root's
     // finish before optional transcript reconciliation can exhaust Codex's short deadline.
-    if (host === 'codex') c.finish(binding, identity);
+    const finish = () => {
+      const ended = c.finish(binding, identity);
+      check(!ended.error, ended.error ?? 'finish', 'Hurry Up could not record the session end. Stop additional work and check status.');
+    };
+    if (host === 'codex') finish();
     if (host === 'codex' && ends) await endCodexHelpers(c, binding, identity);
     if (ends) await c.endHelpers(binding, identity);
     if (host === 'codex' && ends && c.ownsExit(binding)) clearCodexTerminals(c, input.session_id);
     await syncTranscript(c, binding, input);
-    if (host !== 'codex') c.finish(binding, identity);
+    if (host !== 'codex') finish();
     return {};
   }
   const session = input.session_id,
