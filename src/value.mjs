@@ -82,6 +82,20 @@ export function number(value, name = 'amount') {
 // LastBootUpTime are derived from the wall clock, so the kernel rewrites them whenever the clock is stepped (timed/NTP): a
 // routine correction of a few milliseconds is not a restart. Identities of those forms match when their boot instants are
 // within a minute (a real restart moves the boot instant by the whole earlier uptime); any other identity must be equal.
+const DARWIN_BOOT = /^\{ sec = (\d{1,12}), usec = (\d{1,6}) \}/;
+const WINDOWS_BOOT = /^\d{15,20}$/;
+const OPAQUE_BOOT = /^[0-9a-z]+(?:-[0-9a-z]+)+$/i;
+/**
+ * @param {unknown} s
+ * @returns {'darwin' | 'windows' | 'opaque' | null}
+ */
+function bootKind(s) {
+  if (typeof s !== 'string') return null;
+  if (DARWIN_BOOT.test(s)) return 'darwin';
+  if (WINDOWS_BOOT.test(s)) return 'windows';
+  if (s.length >= 8 && s.length <= 128 && OPAQUE_BOOT.test(s)) return 'opaque';
+  return null;
+}
 /**
  * @param {unknown} a
  * @param {unknown} b
@@ -89,12 +103,10 @@ export function number(value, name = 'amount') {
 export function sameBoot(a, b) {
   if (a === b) return true;
   if (typeof a !== 'string' || typeof b !== 'string') return false;
-  /** @param {string} s */
-  const darwin = s => /^\{ sec = (\d{1,12}), usec = (\d{1,6}) \}/.exec(s),
-    x = darwin(a),
-    y = darwin(b);
+  const x = DARWIN_BOOT.exec(a),
+    y = DARWIN_BOOT.exec(b);
   if (x && y) return Math.abs(Number(x[1]) + Number(x[2]) / 1e6 - Number(y[1]) - Number(y[2]) / 1e6) <= 60;
-  if (/^\d{15,20}$/.test(a) && /^\d{15,20}$/.test(b)) {
+  if (WINDOWS_BOOT.test(a) && WINDOWS_BOOT.test(b)) {
     const d = BigInt(a) - BigInt(b);
     return (d < 0n ? -d : d) <= 600000000n;
   }
@@ -104,9 +116,8 @@ export function sameBoot(a, b) {
 // Removing a lock, or treating a process as ended, needs proof. The macOS and Windows identities are derived from the wall
 // clock, so a clock correction of any size can move them: a change in either is proof only together with an uptime (mono) that
 // went backwards, which a correction never does (uptime only grows within one boot). Two different opaque identities (Linux
-// boot_id) are proof by themselves. Anything else (a missing uptime, mixed forms) is uncertain, and uncertain is not restarted.
-/** @param {string} s */
-const wallBoot = s => /^\{ sec = \d/.test(s) || /^\d{15,20}$/.test(s);
+// boot_id) are proof by themselves. Anything else (missing/malformed boot, missing uptime, mixed forms) is uncertain, and
+// uncertain is not restarted.
 export const UPTIME_SLACK_MS = 10000;
 /**
  * @typedef {{boot?: unknown, mono?: unknown} | null | undefined} BootSample
@@ -116,8 +127,9 @@ export const UPTIME_SLACK_MS = 10000;
 export function restarted(then, now) {
   const a = then?.boot,
     b = now?.boot;
-  if (typeof a !== 'string' || typeof b !== 'string' || sameBoot(a, b)) return false;
-  if (!wallBoot(a) && !wallBoot(b)) return true;
+  const kind = bootKind(a);
+  if (!kind || kind !== bootKind(b) || sameBoot(a, b)) return false;
+  if (kind === 'opaque') return true;
   const before = then?.mono,
     after = now?.mono;
   return (
