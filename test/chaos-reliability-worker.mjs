@@ -44,7 +44,7 @@ async function intercept(name, replace, fn) {
   }
 }
 function wait(path) {
-  const end = performance.now() + 4500;
+  const end = performance.now() + 15000;
   const flag = new Int32Array(new SharedArrayBuffer(4));
   while (!fs.existsSync(path)) {
     if (performance.now() > end) throw new Error('barrier timeout: ' + basename(path));

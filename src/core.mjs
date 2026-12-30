@@ -564,6 +564,17 @@ function evaluateBoundary(s, who, event, v, problems, settling) {
   } else allow = false;
   return { allow, closing, localClosure, near, counted, reports, crossed };
 }
+function requestImmediateStops(s) {
+  const stops = [];
+  if (s.triggered && s.intent.mode === 'immediate') {
+    for (const [agent, p] of Object.entries(s.people).sort(([a], [b]) => participantDepth(s.people, b) - participantDepth(s.people, a)))
+      if (p.active) {
+        p.stop = 'requested';
+        stops.push(agent);
+      }
+  }
+  return stops;
+}
 function buildBoundaryPolicy(s, who, event, v, problems, messages, previousStages, { allow, localClosure, near }) {
   const work = ['task', 'model', 'delegate', 'report', 'close', 'status', 'tick'].includes(event.work) ? event.work : 'unspecified';
   const delegationPhase =
@@ -708,7 +719,7 @@ export function reduce(original, event) {
     // Revalidate an earlier boundary approval against current clock and limits so a
     // retried hook after a lost reply can never replay allow:true past the deadline.
     // Evaluate on a probe clone so a still-allowed duplicate never ticks a new opportunity,
-    // and retain prior.policy and empty messages so observation history stays intact.
+    // and retain prior.policy only when the replay remains allowed.
     if (event.type === 'boundary' && prior.allow) {
       const probe = structuredClone(s),
         probeWho = participant(probe, event.agent);
@@ -720,16 +731,21 @@ export function reduce(original, event) {
       if (event.work === 'delegate' && (!probe.capabilities.children || probe.intent.delegation === 'avoid')) problems.push(NO_DELEGATION);
       const decision = evaluateBoundary(probe, probeWho, event, v, problems, settling);
       if (!decision.allow) {
+        const stops = requestImmediateStops(probe);
         const advanced = !original.triggered && probe.triggered;
         if (advanced) probe.controlGeneration = generation + 1;
+        const policy = buildBoundaryPolicy(probe, probeWho, event, v, problems, [], probeWho.stages, decision);
         return {
           state: probe,
           allow: false,
           messages: [],
-          stops: [],
+          stops,
           duplicate: true,
           ...(advanced && !staleEpoch && !staleControl ? { advancedControl: probe.controlGeneration } : {}),
-          policy: prior.policy ?? null
+          cost,
+          values: v,
+          policy,
+          problems
         };
       }
     }
@@ -944,13 +960,7 @@ export function reduce(original, event) {
       }
     }
   }
-  if (s.triggered && s.intent.mode === 'immediate' && !['stop-result', 'finish'].includes(event.type)) {
-    for (const [agent, p] of Object.entries(s.people).sort(([a], [b]) => participantDepth(s.people, b) - participantDepth(s.people, a)))
-      if (p.active) {
-        p.stop = 'requested';
-        stops.push(agent);
-      }
-  }
+  if (!['stop-result', 'finish'].includes(event.type)) stops.push(...requestImmediateStops(s));
   if (!original.triggered && s.triggered) s.controlGeneration = generation + 1;
   const policy = boundaryDecision ? buildBoundaryPolicy(s, who, event, v, problems, messages, previousStages, boundaryDecision) : null;
   s.events[event.id] = { fingerprint, allow, ...(policy ? { policy } : {}) };

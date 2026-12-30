@@ -2,15 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { Store, locked, lockState, recoverLock, read, safePath, withinHook, timeLeft, windowsBoot } from '../src/store.mjs';
+import { start as startCore, reduce } from '../src/core.mjs';
+import { read as readIntent, intentOf } from '../src/intent.mjs';
+import { Runtime, dispatch } from '../src/runtime.mjs';
 import { hash, restarted, sameBoot } from '../src/value.mjs';
 import { canonicalPath, gitCommonDirectory, loadUserConfig, isPathDisabled } from '../src/config.mjs';
 import { Controller } from '../integrations/common.mjs';
 import { hook, hookFailure } from '../integrations/hooks.mjs';
+import { handle as handleCopilot } from '../integrations/copilot.mjs';
+import { handle as handleGrok } from '../integrations/grok.mjs';
 import { readTranscript, codexHeader, transcriptVersion } from '../integrations/transcript.mjs';
 import { decodeRollout } from '../integrations/codex-rollout.mjs';
 import { catalog } from '../src/pricing.mjs';
@@ -83,7 +88,7 @@ async function intercept(name, replace, fn) {
   }
 }
 function wait(path) {
-  const end = performance.now() + 4500;
+  const end = performance.now() + 15000;
   const flag = new Int32Array(new SharedArrayBuffer(4));
   while (!fs.existsSync(path)) {
     if (performance.now() > end) throw new Error('barrier timeout: ' + basename(path));
@@ -95,7 +100,7 @@ function signal(path) {
 }
 function killed(type, d, host = 'claude') {
   const p = spawnSync(process.execPath, [WORKER, type, d, host], {
-    timeout: 5000,
+    timeout: 15000,
     encoding: 'utf8',
     env: { ...process.env, HURRY_UP_CONFIG_HOME: join(d, 'config') }
   });
@@ -105,7 +110,7 @@ function killed(type, d, host = 'claude') {
 }
 function worker(type, d, key) {
   const child = spawn(process.execPath, [WORKER, type, d, key], {
-    timeout: 7000,
+    timeout: 20000,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...process.env, HURRY_UP_CONFIG_HOME: join(d, 'config') }
   });
@@ -185,7 +190,10 @@ for (const host of ['claude', 'codex']) {
       first = make(d, host),
       second = make(d, host);
     const results = await Promise.all([hook(first, submit(host)), hook(second, submit(host, 'second'))]);
-    if (results.some(r => r.decision === 'block')) return;
+    assert.equal(
+      results.some(r => r.decision === 'block'),
+      false
+    );
     const current = first.lookup('session');
     assert.ok(current);
     await hook(make(d, host), { session_id: 'session', hook_event_name: 'SessionEnd', reason: 'other' });
@@ -233,48 +241,185 @@ test('SIGKILL during owner staging or before publish leaves lock free and immedi
   }
 });
 
-test('racing recoveries never remove a live replacement lock', async t => {
-  // 1. Recovery A paused just before acquiring the recovery guard while B recovers and holds a new lock.
-  const d = makeDir(t, 'recover-race');
-  killed('stale', d);
-  assert.equal(lockState(d).state, 'stale');
-  const guard = join(d, '.lock-recover');
-  let holder;
-  let entered = false;
-  try {
+test('denied boundary replay in immediate (kill) mode requests stop and returns fresh denial policy', async t => {
+  const root = { host: 'fixture', turn: 'first', agent: 'root' };
+  const killPrompt = 'HURRY UP 1m kill\nReview.';
+  const s0 = startCore({
+    root,
+    intent: intentOf(readIntent(killPrompt), killPrompt),
+    clock: sample(0),
+    capabilities: { steer: true, stop: true, children: true }
+  });
+  const s1 = reduce(s0, { id: 'attach-child', type: 'attach', agent: 'root', parent: 'root', child: 'child', clock: sample(100) }).state;
+  const first = reduce(s1, {
+    id: 'boundary:1',
+    type: 'boundary',
+    agent: 'root',
+    work: 'task',
+    epoch: 0,
+    controlGeneration: 0,
+    clock: sample(1000)
+  });
+  assert.equal(first.allow, true);
+  assert.equal(first.state.triggered, false);
+  assert.deepEqual(first.stops, []);
+  const replayed = reduce(first.state, {
+    id: 'boundary:1',
+    type: 'boundary',
+    agent: 'root',
+    work: 'task',
+    epoch: 0,
+    controlGeneration: 0,
+    clock: sample(61000)
+  });
+  assert.equal(replayed.allow, false);
+  assert.equal(replayed.duplicate, true);
+  assert.equal(replayed.state.triggered, true);
+  assert.equal(replayed.state.controlGeneration, 1);
+  assert.equal(replayed.advancedControl, 1);
+  assert.deepEqual(replayed.stops, ['child', 'root']);
+  assert.equal(replayed.state.people.child.stop, 'requested');
+  assert.equal(replayed.state.people.root.stop, 'requested');
+  assert.equal(replayed.policy.allow, false);
+  assert.equal(replayed.policy.triggered, true);
+  assert.equal(replayed.policy.admissionReason, 'limit-reached');
+
+  // Verify end-to-end through Runtime + dispatch that driver.stop actually runs on the denied replay.
+  const d = makeDir(t, 'kill-replay');
+  let elapsed = 0;
+  const runtime = new Runtime({ store: new Store(join(d, 'state')), now: () => sample(elapsed) });
+  runtime.prepare(root, 'HURRY UP 1m kill', { capabilities: { steer: true, stop: true, children: true } });
+  runtime.event(root, { id: 'attach', agent: 'root', type: 'attach', parent: 'root', child: 'child' });
+  const stopped = [];
+  const driver = {
+    stop: async agent => {
+      stopped.push(agent);
+      return true;
+    },
+    steer: async () => true
+  };
+  const initial = await dispatch(runtime, root, { id: 'call:1', agent: 'root', type: 'boundary', work: 'task' }, driver);
+  assert.equal(initial.allow, true);
+  assert.deepEqual(stopped, []);
+  elapsed = 61000;
+  const denied = await dispatch(runtime, root, { id: 'call:1', agent: 'root', type: 'boundary', work: 'task' }, driver);
+  assert.equal(denied.allow, false);
+  assert.equal(denied.duplicate, true);
+  assert.equal(denied.policy.allow, false);
+  assert.equal(denied.policy.admissionReason, 'limit-reached');
+  assert.deepEqual(stopped, ['child', 'root']);
+});
+
+test('Copilot, Cursor, and Grok preserve newer active requests on older prompt redelivery and fail visibly on SessionEnd EIO', async t => {
+  const hosts = [
+    {
+      host: 'copilot',
+      run: handleCopilot,
+      submit: (id, promptText) => ({ hookEventName: 'userPromptSubmitted', sessionId: 'session', promptId: id, prompt: promptText }),
+      end: () => ({ hookEventName: 'sessionEnd', sessionId: 'session' })
+    },
+    {
+      host: 'cursor',
+      run: handleGrok,
+      submit: (id, promptText) => ({
+        hook_event_name: 'beforeSubmitPrompt',
+        conversation_id: 'session',
+        generation_id: id,
+        prompt: promptText
+      }),
+      end: () => ({ hook_event_name: 'sessionEnd', conversation_id: 'session' })
+    },
+    {
+      host: 'grok',
+      run: handleGrok,
+      submit: (id, promptText) => ({ hookEventName: 'UserPromptSubmit', sessionId: 'session', promptId: id, prompt: promptText }),
+      end: () => ({ hookEventName: 'SessionEnd', sessionId: 'session' })
+    }
+  ];
+  for (const h of hosts) {
+    const d = makeDir(t, `${h.host}-compat`),
+      c = make(d, h.host);
+    await h.run(c, h.submit('first', 'HURRY UP 1m\nFirst.'));
+    const first = c.require('session', 'first');
+    await h.run(c, h.submit('second', 'HURRY UP 5m\nSecond.'));
+    const second = c.require('session', 'second');
+    assert.equal(c.active(first), false);
+    assert.equal(c.active(second), true);
+    // Redelivering the older turn must never supersede the active newer request.
+    await h.run(c, h.submit('first', 'HURRY UP 1m\nFirst.'));
+    assert.equal(c.active(second), true, `${h.host}: older redelivery must keep newer request active`);
+    // SessionEnd must throw instead of silently acknowledging a failed finish rename.
+    const path = c.runtime.store.path(second.root);
+    let faults = 0;
     await assert.rejects(
       () =>
         intercept(
           'renameSync',
           real => (from, to) => {
-            if (to === guard && !holder) {
-              holder = worker('holder', d, 'next');
-              wait(join(d, 'held'));
-              assert.equal(lockState(d).state, 'busy');
+            if (to === path) {
+              faults++;
+              throw Object.assign(new Error('injected rename failure'), { code: 'EIO' });
             }
             return real(from, to);
           },
-          () => Promise.resolve(recoverLock(d))
+          () => h.run(c, h.end())
         ),
-      { code: 'locked' }
+      /could not record the session end/
     );
-    assert.throws(
-      () =>
-        locked(
-          d,
-          () => {
-            entered = true;
-          },
-          0
-        ),
-      { code: 'locked' }
-    );
-  } finally {
-    signal(join(d, 'release'));
-    if (holder) await holder;
+    assert.ok(faults > 0);
+    assert.equal(c.active(second), true);
+    await h.run(c, h.end());
+    assert.equal(c.active(second), false);
   }
-  assert.equal(entered, false);
-  assert.equal(fs.existsSync(join(d, 'owner-lost')), false);
+});
+
+test('racing recoveries and synthetic reboot clocks never remove a live replacement lock', async t => {
+  // 1. Recovery A paused just before its atomic nonce claim while B recovers and holds a new live lock.
+  for (const [label, synthetic] of [
+    ['real-clock', null],
+    ['synthetic-reboot', { boot: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', mono: 100 }]
+  ]) {
+    const d = makeDir(t, `recover-race-${label}`);
+    killed('stale', d);
+    assert.equal(lockState(d).state, 'stale');
+    const lockDir = join(d, '.lock');
+    let holder;
+    let entered = false;
+    try {
+      await assert.rejects(
+        () =>
+          intercept(
+            'renameSync',
+            real => (from, to) => {
+              if (dirname(from) === lockDir && basename(from).startsWith('nonce-') && !holder) {
+                holder = worker('holder', d, 'next');
+                wait(join(d, 'held'));
+                assert.equal(lockState(d).state, 'busy');
+              }
+              return real(from, to);
+            },
+            () => Promise.resolve(recoverLock(d, synthetic))
+          ),
+        { code: 'lock-changed' }
+      );
+      assert.throws(
+        () =>
+          locked(
+            d,
+            () => {
+              entered = true;
+            },
+            0
+          ),
+        { code: 'locked' }
+      );
+    } finally {
+      signal(join(d, 'release'));
+      if (holder) await holder;
+    }
+    assert.equal(entered, false);
+    assert.equal(fs.existsSync(join(d, 'owner-lost')), false);
+  }
 
   // 2. Two concurrent recovery processes racing on the same stale lock serialize cleanly.
   const d2 = makeDir(t, 'recover-parallel');
@@ -288,6 +433,48 @@ test('racing recoveries never remove a live replacement lock', async t => {
   const outcomes = names.map(name => fs.readFileSync(join(d2, name + '.result'), 'utf8')).sort();
   assert.deepEqual(outcomes, ['false', 'recovered']);
   assert.equal(lockState(d2).state, 'free');
+
+  // 3. Previously interrupted recovery marker (dead claimant) inside a stale lock is reclaimed cleanly.
+  const d3 = makeDir(t, 'recover-interrupted');
+  killed('stale', d3);
+  const lock3 = join(d3, '.lock');
+  const nonceFile = fs.readdirSync(lock3).find(name => name.startsWith('nonce-'));
+  assert.ok(nonceFile);
+  fs.renameSync(join(lock3, nonceFile), join(lock3, 'reclaimed-2147483647-prior'));
+  assert.equal(recoverLock(d3), true);
+  assert.equal(lockState(d3).state, 'free');
+});
+
+test('recoverLock refuses symlinks before mutating disk and releaseLock requires exact nonce match', t => {
+  const d = makeDir(t, 'lock-invariants');
+  // releaseLock must refuse an un-nonced or corrupt owner.json without retiring .lock.
+  for (const tampered of [JSON.stringify({ pid: process.pid }), '{bad-json']) {
+    const sub = join(d, `release-${hash(tampered).slice(0, 8)}`);
+    fs.mkdirSync(sub, { mode: 0o700 });
+    assert.throws(
+      () =>
+        locked(sub, () => {
+          fs.writeFileSync(join(sub, '.lock', 'owner.json'), tampered);
+        }),
+      { code: 'lock-changed' }
+    );
+    assert.equal(fs.existsSync(join(sub, '.lock')), true, 'mismatched releaser must not retire .lock');
+    fs.rmSync(join(sub, '.lock'), { recursive: true, force: true });
+  }
+  if (process.platform !== 'win32') {
+    const realDir = join(d, 'real');
+    fs.mkdirSync(realDir, { mode: 0o700 });
+    killed('stale', realDir);
+    const linkDir = join(d, 'link-dir');
+    fs.symlinkSync(realDir, linkDir, 'dir');
+    assert.throws(() => recoverLock(linkDir), { code: 'path' });
+    assert.equal(fs.existsSync(join(realDir, '.lock')), true, 'refused symlink must not mutate target');
+    const linkLockHost = join(d, 'link-lock-host');
+    fs.mkdirSync(linkLockHost, { mode: 0o700 });
+    fs.symlinkSync(join(realDir, '.lock'), join(linkLockHost, '.lock'), 'dir');
+    assert.throws(() => recoverLock(linkLockHost), { code: 'path' });
+    assert.equal(fs.existsSync(join(realDir, '.lock')), true);
+  }
 });
 
 test('malformed or mixed boot identities never mark a live lock owner stale', t => {

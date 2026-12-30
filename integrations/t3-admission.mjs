@@ -12,8 +12,7 @@ export async function admitTurn(
   { notified = false, nativePrompt = input.prompt, issue, received, onRevision } = {}
 ) {
   const previous = c.lookup(session),
-    existing = !input.agent_id ? c.lookup(session, turn) : null,
-    historical = Boolean(existing && (!previous || existing.turn !== previous.turn || hash(existing.root) !== hash(previous.root))),
+    historical = !input.agent_id && c.hasTurn(session, turn) && (!previous || previous.turn !== String(turn)),
     from = t3?.from;
   const reply = t3?.reply ? `t3:${t3.reply}` : undefined;
   const kept = Boolean(t3?.issue && !notified && c.limiting(session));
