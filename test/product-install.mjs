@@ -8,6 +8,7 @@ import { contract } from '../integrations/registry.mjs';
 import { clock, privateDirectory } from '../src/store.mjs';
 import { privateTemp } from './private-temp.mjs';
 import { controllerConfig, isolateConfig, testClock, testDirectory } from './product-harness.mjs';
+import { RUNTIME_SUBDIRS } from './private-temp.mjs';
 import { stripT3Markers } from './standalone-env.mjs';
 
 function homeEnv(dir) {
@@ -117,7 +118,7 @@ export function eventHook(
 }
 
 export function eventController(t, host, hostVersion, session, { mode = 'finish', config = {}, projectDir } = {}) {
-  const dir = testDirectory(t, `hurryup-${host}-ctrl-`);
+  const dir = testDirectory(t, `hurryup-${host}-ctrl-`, RUNTIME_SUBDIRS);
   const cfgHome = isolateConfig(t, dir);
   const { now, advance } = testClock(clock());
   const installConfig = controllerConfig(dir, host, {

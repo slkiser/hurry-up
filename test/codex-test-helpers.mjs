@@ -5,6 +5,7 @@ import { Controller } from '../integrations/common.mjs';
 import { config } from '../src/core.mjs';
 import { hash } from '../src/value.mjs';
 import { controllerConfig, inProcessHook, isolateConfig, observations, testDirectory } from './product-harness.mjs';
+import { RUNTIME_SUBDIRS } from './private-temp.mjs';
 import { lifecycleHook } from './product-install.mjs';
 
 const version = '0.147.0';
@@ -88,7 +89,7 @@ export function installedFixture(t, active = true) {
 // Only cases checking status or uninstall also need a registered installation.
 export async function fixture(t, active = true, { registered = false } = {}) {
   const h = registered ? lifecycleHook(t, 'codex', version) : null;
-  const dir = h?.dir ?? testDirectory(t, 'hurryup-codex-');
+  const dir = h?.dir ?? testDirectory(t, 'hurryup-codex-', RUNTIME_SUBDIRS);
   const cfg = h?.config ?? join(dir, 'installation.json');
   if (!h) {
     isolateConfig(t, dir);

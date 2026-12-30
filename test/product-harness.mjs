@@ -5,7 +5,7 @@ import { hook, hookFailure } from '../integrations/hooks.mjs';
 import { extension } from '../integrations/pi.mjs';
 import { contract } from '../integrations/registry.mjs';
 import { piToolApi } from './pi-tools.mjs';
-import { privateTemp } from './private-temp.mjs';
+import { privateTemp, RUNTIME_SUBDIRS } from './private-temp.mjs';
 import { stripT3Markers } from './standalone-env.mjs';
 
 // A test may open several independent fixtures. Restore the original environment once, even then.
@@ -34,8 +34,8 @@ export function isolateConfig(t, dir, home = false) {
   return config;
 }
 
-export function testDirectory(t, prefix) {
-  const dir = privateTemp(prefix);
+export function testDirectory(t, prefix, subdirs = []) {
+  const dir = privateTemp(prefix, subdirs);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -76,7 +76,7 @@ export function controllerConfig(dir, host, { installationId, hostVersion = cont
 }
 
 export function deterministicFixture(t, host, installationId, { mode, cost = { input: 1, output: 2 }, hostVersion, home } = {}) {
-  const dir = testDirectory(t, `hurryup-${installationId} `);
+  const dir = testDirectory(t, `hurryup-${installationId} `, RUNTIME_SUBDIRS);
   isolateConfig(t, dir, home);
   if (cost)
     writeFileSync(join(dir, 'pricing.json'), JSON.stringify({ at: Date.now(), data: { fixture: { models: { model: { cost } } } } }));

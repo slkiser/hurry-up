@@ -1,12 +1,12 @@
 import test from 'node:test';
-import { rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { Controller } from '../integrations/common.mjs';
 import { hook } from '../integrations/hooks.mjs';
 import { contract } from '../integrations/registry.mjs';
-import { privateTemp } from './private-temp.mjs';
+import { privateTemp, RUNTIME_SUBDIRS } from './private-temp.mjs';
 import { isolateConfig } from './product-harness.mjs';
 
 // A T3 Code state folder built from the checked build's own table definitions and migration list (fixtures/t3code-schema.json).
@@ -14,8 +14,39 @@ const SCHEMA = JSON.parse(readFileSync(new URL('./fixtures/t3code-schema.json', 
 const CURRENT_SCHEMA = JSON.parse(readFileSync(new URL('./fixtures/t3code-schema-0.1.16.json', import.meta.url), 'utf8'));
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
 const databases = new Map();
+const templates = new WeakMap();
+let templateDir;
+let templateSeq = 0;
+function schemaTemplate(schema) {
+  let file = templates.get(schema);
+  if (file) return file;
+  if (!templateDir) {
+    templateDir = mkdtempSync(join(tmpdir(), 'hurryup-t3-tmpl-'));
+    process.once('exit', () => {
+      try {
+        rmSync(templateDir, { recursive: true, force: true });
+      } catch {
+        /* Best effort. */
+      }
+    });
+  }
+  file = join(templateDir, `schema-${++templateSeq}.sqlite`);
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('PRAGMA synchronous = OFF');
+    db.exec('BEGIN');
+    for (const sql of schema.ddl) db.exec(sql);
+    for (const [id, name] of schema.migrations)
+      db.prepare('INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)').run(id, name);
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+  templates.set(schema, file);
+  return file;
+}
 function temp(t) {
-  const dir = privateTemp('hurryup-t3 ');
+  const dir = privateTemp('hurryup-t3 ', RUNTIME_SUBDIRS);
   isolateConfig(t, dir);
   // Test cleanup hooks run in registration order. Windows cannot unlink a database while its fixture still has it open.
   t.after(() => {
@@ -29,13 +60,22 @@ function temp(t) {
 function t3(dir, { schema = SCHEMA, migrations = schema.migrations, renamed = [] } = {}) {
   const stateDir = join(dir, 't3', 'userdata');
   mkdirSync(stateDir, { recursive: true });
-  const db = new DatabaseSync(join(stateDir, 'statev2.sqlite'));
+  const dbPath = join(stateDir, 'statev2.sqlite');
+  let db;
+  if (migrations === schema.migrations && renamed.length === 0) {
+    copyFileSync(schemaTemplate(schema), dbPath);
+    db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA synchronous = OFF');
+  } else {
+    db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA synchronous = OFF');
+    db.exec('BEGIN');
+    for (const sql of schema.ddl) db.exec(sql);
+    for (const [id, name] of migrations) db.prepare('INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)').run(id, name);
+    for (const [table, column, to] of renamed) db.exec(`ALTER TABLE ${table} RENAME COLUMN ${column} TO ${to}`);
+    db.exec('COMMIT');
+  }
   databases.set(dir, db);
-  db.exec('BEGIN');
-  for (const sql of schema.ddl) db.exec(sql);
-  for (const [id, name] of migrations) db.prepare('INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)').run(id, name);
-  for (const [table, column, to] of renamed) db.exec(`ALTER TABLE ${table} RENAME COLUMN ${column} TO ${to}`);
-  db.exec('COMMIT');
   const at = '2026-10-10T10:00:00.000Z',
     P = 'orchestration_v2_projection_';
   // An attempt of run `run` and its root node: T3 starts each attempt of a run (a steering restart is another) under a root

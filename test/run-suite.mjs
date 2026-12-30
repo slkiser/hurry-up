@@ -70,41 +70,41 @@ export function discoverSuites(names = readdirSync(import.meta.dirname)) {
   return { ...suites, 'pre-push': getPrePushFiles(), 'windows-gate': getWindowsGateFiles() };
 }
 
-// Approximate relative work from per-file macOS timings and counts of private directories (PowerShell on
-// Windows). Discount Pi loops that need locally pinned CLIs. New files still run with a unit weight.
+// Relative work from real GitHub Actions Windows and macOS per-file timings (~1 unit per 10s on
+// Windows, or ~1.5s on macOS for newly added files). Discount Pi loops that need locally pinned
+// CLIs. New files still run with a unit weight.
 const weights = new Map(
   [
-    [20, 'product-installer', 'product-t3code-tools'],
-    [19, 'product-t3code-requests'],
-    [17, 'product-codex-helpers'],
-    [16, 'product-t3code-delegation', 'product-codex-commands'],
-    [14, 'product-codex-accounting'],
-    [11, 'product-transcript', 'product-codex-lifecycle'],
-    [10, 'product-claude-lifecycle'],
-    [8, 'product-pi-semantics', 'product-question-forms'],
-    [7, 'product-activation', 'product-coexist', 'product-opencode2', 'product-reading', 'product-v2-wiring'],
-    [6, 'product-tool-classes'],
-    [5, 'product-grok-lifecycle', 'product-integrations', 'product-recovery'],
-    [4, 'acceptance-observations', 'product-copilot', 'product-install-all'],
+    [34, 'product-t3code-providers'],
+    [27, 'product-t3code-delegation'],
+    [21, 'product-t3code-requests'],
+    [16, 'product-t3code-relay'],
+    [15, 'product-t3code-tools'],
+    [13, 'product-codex-lifecycle'],
+    [11, 'product-activation', 'product-installer'],
+    [10, 'product-codex-accounting'],
+    [9, 'product-codex-commands', 'product-codex-helpers', 'product-install-all'],
+    [7, 'product-claude-lifecycle', 'product-transcript'],
+    [6, 'product-grok-lifecycle', 'product-opencode2', 'product-run-isolation', 'product-tool-fast-path'],
+    [5, 'product-v2-wiring'],
+    [4, 'acceptance-transcript', 'product-t3code-isolation', 'product-tool-classes'],
     [
       3,
-      'acceptance-transcript',
+      'acceptance-observations',
       'product-chaos-reliability',
-      'product-host-version',
-      'product-observations',
-      'product-runtime',
-      'product-skills'
+      'product-pi-semantics',
+      'product-question-forms',
+      'product-reading',
+      'product-recovery'
     ],
     [
       2,
-      'core',
-      'product-antigravity',
+      'acceptance-package',
+      'product-copilot',
       'product-cursor',
-      'product-diagnostics',
-      'product-foreign-host',
-      'product-limits',
-      'product-opencode-side-requests',
-      'product-shared-skill',
+      'product-integrations',
+      'product-observations',
+      'product-runtime',
       'product-uninstall-race'
     ]
   ].flatMap(([cost, ...names]) => files(names).map(file => [file, cost]))
@@ -116,11 +116,19 @@ export function defaultConcurrency(parallelism = availableParallelism(), limit =
   return Math.max(1, Math.min(limit, parallelism - 1));
 }
 
+export function suiteConcurrency(parallelism = availableParallelism(), { ci = process.env.CI === 'true', limit = 4 } = {}) {
+  return ci ? Math.max(1, Math.min(limit, parallelism)) : defaultConcurrency(parallelism, limit);
+}
+
+export function orderForParallelExecution(selected) {
+  return [...selected].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
 export function getProductShards(count = 3, productFiles = discoverSuites().product) {
   if (!Number.isSafeInteger(count) || count < 1 || count > productFiles.length) throw new Error('Invalid product shard count');
   const shards = Array.from({ length: count }, () => ({ files: [], load: 0 }));
   const nonArchiveFiles = productFiles.filter(file => !archiveChecks.has(file));
-  if (count === 3 && nonArchiveFiles.length >= count - 1 && productFiles.some(file => archiveChecks.has(file))) shards[0].load = 12;
+  if (count === 3 && nonArchiveFiles.length >= count - 1 && productFiles.some(file => archiveChecks.has(file))) shards[0].load = 6;
   // Assign the longest files first, breaking ties by filename and then shard index.
   for (const file of [...productFiles].sort().sort((a, b) => weight(b) - weight(a))) {
     // Only the first Windows shard packs the archive used by these tests and test:package.
@@ -291,7 +299,7 @@ async function main([suite, ...args]) {
     const selected = selectFiles(suite, shard);
     if (!selected.length) throw new Error(`Empty suite: ${suite}`);
     const flags = ['--test'];
-    const selectedConcurrency = concurrency === undefined ? defaultConcurrency() : concurrency;
+    const selectedConcurrency = concurrency === undefined ? suiteConcurrency() : concurrency;
     if (!/^[1-9]\d*$/.test(String(selectedConcurrency))) throw new Error('Expected --concurrency=<positive integer>');
     flags.push(`--test-concurrency=${selectedConcurrency}`);
     if (tap !== undefined) {
@@ -305,7 +313,8 @@ async function main([suite, ...args]) {
         `--test-reporter-destination=${destination}`
       );
     }
-    await run(process.execPath, [...flags, ...selected], { env: stripT3Markers({ ...process.env }) });
+    const ordered = Number(selectedConcurrency) > 1 ? orderForParallelExecution(selected) : selected;
+    await run(process.execPath, [...flags, ...ordered], { env: stripT3Markers({ ...process.env }) });
   });
 }
 

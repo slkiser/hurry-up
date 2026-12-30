@@ -20,7 +20,18 @@ import {
   fitSentences,
   participantDepth
 } from '../src/core.mjs';
-import { Store, read, write, privateDirectory, verifyPrivateDirectories, locked, safePath, clock, timeLeft } from '../src/store.mjs';
+import {
+  Store,
+  read,
+  write,
+  privateDirectory,
+  privateDirectories,
+  verifyPrivateDirectories,
+  locked,
+  safePath,
+  clock,
+  timeLeft
+} from '../src/store.mjs';
 import { check, hash, id, safeError, sameBoot } from '../src/value.mjs';
 import { catalog, snapshot, sizeTokens, estimate, TOKEN_FIELDS } from '../src/pricing.mjs';
 import { snapshotFacts, constraintFacts, activityFacts, policyFacts } from './observations.mjs';
@@ -362,7 +373,6 @@ export class Controller {
       c.runtimeDirectory,
       ...['turns', 'bindings', 'observation-lock', 'control-results'].map(name => join(c.runtimeDirectory, name))
     ]);
-    privateDirectory(c.directory);
     // Most hooks run against the same installation. Only serialize replacements, rechecking after concurrent starts.
     const loaded = join(c.directory, 'loaded.json');
     const current = () => {
@@ -374,7 +384,8 @@ export class Controller {
         throw error;
       }
     };
-    if (!current())
+    if (!current()) {
+      privateDirectories([c.directory, join(c.directory, 'load-lock')]);
       locked(join(c.directory, 'load-lock'), () => {
         if (!current())
           write(
@@ -382,6 +393,9 @@ export class Controller {
             JSON.stringify({ version: 1, installationId: c.installationId, payloadHash: c.payloadHash, at: new Date().toISOString() })
           );
       });
+    } else {
+      privateDirectory(c.directory);
+    }
   }
   // Where the running host tells its version, a version this payload was not tested with still runs: Hurry Up checks what it
   // relies on where it uses it (a usage record it cannot read leaves the cost unknown), and a request that sets a limit says
@@ -638,12 +652,18 @@ export class Controller {
       return { value: old ?? binding, result: old ?? binding };
     });
   }
+  ensureRuntime() {
+    const directory = this.install.runtimeDirectory;
+    if (existsSync(directory)) return;
+    privateDirectories([directory, join(directory, 'turns'), join(directory, 'bindings'), join(directory, 'observation-lock')]);
+  }
   setBinding(session, turn, value, commit) {
     check(
       value.session === String(session) && value.turn === String(turn),
       'binding',
       'A native session/turn was attached to a different root.'
     );
+    this.ensureRuntime();
     if (value.t3 || value.owner) value = this.serving(value);
     value = admit(this, value, commit);
     this.seenBindings.add(hash(value));
@@ -654,7 +674,7 @@ export class Controller {
     const c = this.install,
       directory = c.runtimeDirectory;
     try {
-      privateDirectory(directory);
+      privateDirectories([directory, join(directory, 'observation-lock')]);
       const line =
         JSON.stringify({
           version: 1,

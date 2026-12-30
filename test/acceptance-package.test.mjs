@@ -8,7 +8,16 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'node:url';
-import { defaultConcurrency, discoverSuites, getProductShardLoad, getProductShards, selectFiles, verify } from './run-suite.mjs';
+import {
+  defaultConcurrency,
+  discoverSuites,
+  getProductShardLoad,
+  getProductShards,
+  orderForParallelExecution,
+  selectFiles,
+  suiteConcurrency,
+  verify
+} from './run-suite.mjs';
 import { checkInventory } from './acceptance/inventory.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -105,7 +114,7 @@ test('ACC-package: Vite+ stays in contributor tooling with strict dependency pol
     'test:product': 'node test/run-suite.mjs product',
     'test:ci': 'node test/run-suite.mjs product --tap=node_modules/.test-results.tap',
     'test:pre-push': 'node test/run-suite.mjs pre-push',
-    'test:windows-gate': 'node test/run-suite.mjs windows-gate --concurrency=2',
+    'test:windows-gate': 'node test/run-suite.mjs windows-gate',
     'test:bench': 'node test/run-suite.mjs bench --concurrency=1',
     'test:concurrency': 'node test/run-suite.mjs concurrency --concurrency=1',
     'bench:concurrency': 'node bench/concurrency.mjs',
@@ -430,6 +439,7 @@ test('ACC-CI: read-only jobs run offline with pinned tools and frozen installs',
     assert.equal(provision.uses, 'voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28');
     assert.equal(provision.with['node-manager'], false);
     assert.equal(provision.with.cache, true);
+    assert.equal(provision.with['cache-toolchain'], true);
     assert.deepEqual(parse(provision.with['run-install']).args, ['--frozen-lockfile', '--ignore-scripts']);
     assert.ok(job.steps.indexOf(provision) < job.steps.findIndex(step => step.run?.startsWith('pnpm run ')), 'installed before checks');
     for (const context of [job, ...job.steps]) {
@@ -775,13 +785,20 @@ test('ACC-CI: the three deterministic Windows shards cover the product exactly o
   assert.throws(() => selectFiles('bench', '1/3'));
 });
 
-test('ACC-CI: default test concurrency leaves one core free and shards balance product weight', () => {
+test('ACC-CI: default test concurrency leaves one core free, CI uses runner cores, and shards balance product weight', () => {
   assert.equal(defaultConcurrency(1), 1);
   assert.equal(defaultConcurrency(2), 1);
   assert.equal(defaultConcurrency(3), 2);
   assert.equal(defaultConcurrency(4), 3);
   assert.equal(defaultConcurrency(8), 4);
   assert.equal(defaultConcurrency(32, 8), 8);
+  assert.equal(suiteConcurrency(3, { ci: false }), 2);
+  assert.equal(suiteConcurrency(3, { ci: true }), 3);
+  assert.equal(suiteConcurrency(4, { ci: true }), 4);
+  assert.equal(suiteConcurrency(8, { ci: true }), 4);
+  const gateOrder = orderForParallelExecution(selectFiles('windows-gate'));
+  assert.equal(gateOrder[0], 'test/product-t3code-requests.test.mjs');
+  assert.deepEqual([...gateOrder].sort(), [...selectFiles('windows-gate')].sort());
   const shards = [1, 2, 3].map(index => selectFiles('product', `${index}/3`));
   const loads = shards.map(getProductShardLoad);
   assert.ok(Math.max(...loads) - Math.min(...loads) <= 12, `expected balanced product weight: ${loads.join(', ')}`);

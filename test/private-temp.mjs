@@ -4,7 +4,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { privateDirectory } from '../src/store.mjs';
+import { privateDirectories } from '../src/store.mjs';
 
 const made = new Set();
 process.once('exit', () => {
@@ -15,8 +15,11 @@ process.once('exit', () => {
       /* Best effort. */
     }
 });
-export function privateTemp(prefix) {
+export const RUNTIME_SUBDIRS = Object.freeze(['load-lock', 'runtime/turns', 'runtime/bindings', 'runtime/observation-lock']);
+export function privateTemp(prefix, subdirs = []) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   made.add(base);
-  return privateDirectory(join(base, 'h'));
+  const root = join(base, 'h');
+  privateDirectories([root, ...subdirs.map(sub => join(root, sub))]);
+  return root;
 }

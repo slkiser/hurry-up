@@ -32,7 +32,9 @@ import {
   home,
   clock,
   privateDirectory,
+  privateDirectories,
   createPrivate,
+  createPrivateMany,
   verifyPrivateDirectories,
   windowsACL,
   windowsBoot,
@@ -425,6 +427,62 @@ test('a concurrent creator that wins the rename is used; a failed ACL step leave
   );
   assert.equal(existsSync(join(dir, 'other')), false);
   assert.deepEqual(readdirSync(dir), ['state'], 'the staging directory was removed');
+});
+
+test('createPrivateMany stages shared and disjoint missing trees for one ACL call and cleans up on failure', t => {
+  const dir = temp(t);
+  const secured = [];
+  const made = createPrivateMany(
+    [
+      join(dir, 'h'),
+      join(dir, 'h', 'load-lock'),
+      join(dir, 'h', 'runtime', 'turns'),
+      join(dir, 'h', 'runtime', 'bindings'),
+      join(dir, 'other', 'sub')
+    ],
+    {
+      secure: paths => {
+        secured.push(paths);
+        assert.equal(existsSync(join(dir, 'h')), false);
+        assert.equal(existsSync(join(dir, 'other')), false);
+      }
+    }
+  );
+  assert.equal(secured.length, 1, 'all missing trees secured in a single ACL call');
+  assert.equal(secured[0].length, 7);
+  assert.equal(made.length, 7);
+  assert.deepEqual(readdirSync(dir).sort(), ['h', 'other']);
+  for (const p of made) assert.ok(existsSync(p), p);
+
+  // Concurrent race on one of two disjoint roots retries only what is still missing.
+  const rename = (from, to) => {
+    if (existsSync(to)) throw Object.assign(new Error('exists'), { code: 'EPERM' });
+    renameSync(from, to);
+  };
+  let calls = 0;
+  const raced = createPrivateMany([join(dir, 'r1', 'leaf'), join(dir, 'r2', 'leaf')], {
+    rename,
+    secure: () => {
+      if (++calls === 1) mkdirSync(join(dir, 'r2'));
+    }
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(raced.sort(), [join(dir, 'r1'), join(dir, 'r1', 'leaf'), join(dir, 'r2', 'leaf')].sort());
+  assert.deepEqual(readdirSync(dir).sort(), ['h', 'other', 'r1', 'r2']);
+
+  // A failing ACL call cleans up every staging directory.
+  assert.throws(
+    () =>
+      createPrivateMany([join(dir, 'fail-a', 'x'), join(dir, 'fail-b', 'y')], {
+        rename,
+        secure: () => {
+          throw new Error('acl refused');
+        }
+      }),
+    /acl refused/
+  );
+  assert.deepEqual(readdirSync(dir).sort(), ['h', 'other', 'r1', 'r2']);
+  assert.deepEqual(privateDirectories([join(dir, 'pd', 'a'), join(dir, 'pd', 'b')]).length, 2);
 });
 
 test('the Windows boot identity is computed without PowerShell, in the LastBootUpTime tick form', () => {

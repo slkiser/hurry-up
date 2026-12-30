@@ -54,7 +54,7 @@
     "test:product": "node test/run-suite.mjs product",
     "test:ci": "node test/run-suite.mjs product --tap=node_modules/.test-results.tap",
     "test:pre-push": "node test/run-suite.mjs pre-push",
-    "test:windows-gate": "node test/run-suite.mjs windows-gate --concurrency=2",
+    "test:windows-gate": "node test/run-suite.mjs windows-gate",
     "test:bench": "node test/run-suite.mjs bench --concurrency=1",
     "test:evals": "node test/run-suite.mjs evals",
     "test:concurrency": "node test/run-suite.mjs concurrency --concurrency=1",
