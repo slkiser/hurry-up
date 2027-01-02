@@ -44,6 +44,26 @@ function recordHelper(db, native, text, instance = 'claudeAgent') {
   turn(db, { thread, native, run: 'run-' + native, text, instance, createdBy: 'agent', creationSource: 'mcp', senderThreadId: 'thread-a' });
 }
 
+test('T3 handoffs quoting an earlier agent register the parent request for delegate_task', async t => {
+  const dir = temp(t),
+    store = t3(dir),
+    c = controller(dir, store);
+  const text = 'HURRY UP 10m\nShip it.';
+  const history = 'Context from Codex:\n[T3 Code: the agent in T3 thread "earlier" sent this message, not the user.]\n\nOld task.';
+  turn(store, { text });
+  await prompt(c, 'session-a', 'p1', history + '\n\nUser message:\n' + text);
+  const task = 'Write the tests.';
+  const delegate = await tool(c, 'session-a', 'p1', 'mcp__t3_code__delegate_task', { task });
+  assert.equal(delegate.hookSpecificOutput?.permissionDecision, undefined);
+  recordHelper(store, 'session-b', task);
+  const child = await prompt(c, 'session-b', 'q1', task);
+  assert.notEqual(child.decision, 'block', child.reason);
+  const root = c.t3Root('thread-a', 'run-1').root;
+  assert.deepEqual(root, c.lookup('session-a').root);
+  assert.deepEqual(c.lookup('session-b').root, root);
+  assert.equal(limited(c, 'session-b').intent.limits.timeMs, 600000);
+});
+
 test("T3 Code: matching words cannot join a limit until T3's records verify the helper", async t => {
   const dir = temp(t),
     store = t3(dir),

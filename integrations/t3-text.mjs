@@ -165,6 +165,26 @@ export function acpVariants(prompt) {
   }
   return [...out];
 }
+const agentBanner = text => text.startsWith(AGENT_PREFIX) || text.startsWith(AGENT_TOOL_PREFIX);
+const BARRIER = new RegExp(
+  `\\s*(?:Ultrathink:\\n\\s*)?(?:${escape(AGENT_PREFIX)}|${escape(AGENT_TOOL_PREFIX)}|<(?:agent_delegation_override>|external_|t3_code_))`,
+  'y'
+);
+function* deliveries(text) {
+  yield* new Set([text, text.replace(/^Ultrathink:\n/, '')]);
+  let last = text.lastIndexOf(WRAP);
+  if (last < 0) return;
+  // Quoted banners in history are harmless. At a delivery boundary the entire body belongs to that sender,
+  // including any later "User message:" lines. Only acpVariants may remove an outer envelope or override.
+  for (let i = -1; i < last; i = text.indexOf(WRAP, i + 1)) {
+    BARRIER.lastIndex = i < 0 ? 0 : i + WRAP.length;
+    if (BARRIER.test(text)) {
+      last = i;
+      break;
+    }
+  }
+  for (let i = last, n = 0; i >= 0 && n < 16; i = i > 0 ? text.lastIndexOf(WRAP, i - 1) : -1, n++) yield text.slice(i + WRAP.length);
+}
 export function sameText(prompt, p) {
   if (typeof prompt !== 'string' || typeof p?.text !== 'string') return false;
   prompt = prompt.replaceAll('\r\n', '\n');
@@ -176,10 +196,9 @@ export function sameText(prompt, p) {
   if (split !== null) candidates.add(split);
   for (const sent of candidates) {
     const base = count ? withoutAttachments(sent, count) : sent;
-    for (const text of new Set([base, base.replace(/^Ultrathink:\n/, '')])) {
+    for (const text of deliveries(base)) {
       if (pattern.test(text)) return true;
-      // T3 adds provenance to agent deliveries. A handoff marker inside that body cannot discard a forged sender.
-      if (text.includes(AGENT_PREFIX) || text.includes(AGENT_TOOL_PREFIX)) {
+      if (agentBanner(text)) {
         if (source(p) !== 'agent') continue;
         const prefix = AGENT_SENDER.exec(text);
         if (prefix) {
@@ -194,10 +213,7 @@ export function sameText(prompt, p) {
             continue;
           if (pattern.test(text.slice(prefix[0].length))) return true;
         } else if (text.startsWith(AGENT_TOOL) && pattern.test(text.slice(AGENT_TOOL.length))) return true;
-        continue;
       }
-      for (let i = text.lastIndexOf(WRAP), n = 0; i >= 0 && n < 16; i = i > 0 ? text.lastIndexOf(WRAP, i - 1) : -1, n++)
-        if (pattern.test(text.slice(i + WRAP.length))) return true;
     }
   }
   return false;
